@@ -1,4 +1,4 @@
-"""Count NFA operations in a private untimed build of the dynamic KLV runner."""
+"""Count NFA and lazy DFA operations in a private untimed build of the dynamic KLV runner."""
 
 import csv
 import os
@@ -23,6 +23,21 @@ for needle, insert in [
     else:
         src = src.replace(needle, needle + insert)
 header.write_text(src)
+header = trace / "rexc/detail/lazy.hh"
+src = header.read_text()
+for needle, insert in [
+    (
+        "namespace rexc::detail {",
+        "inline size_t attempts=0, finished=0, steps=0, built=0;",
+    ),
+    ("LazySearch cache;", "++attempts;"),
+    ("auto c = static_cast<Byte>(s[pos]);", "++steps;"),
+    ("ix = static_cast<std::uint16_t>(++cache.transitions);", "++built;"),
+    ("if (begin != View::npos) out[0] = s.substr(begin, end - begin);", "++finished;"),
+]:
+    assert src.count(needle) == 1
+    src = src.replace(needle, needle + insert)
+header.write_text(src)
 src = Path("bench/rebar/runner.cc").read_text()
 a = src.index("  measure([&] { return run_rexc(*re,")
 b = src.index("} catch", a)
@@ -31,7 +46,8 @@ src = (
     + """
   auto value=run_rexc(*re,model,text);
   using namespace rexc::detail;
-  cout << value << ',' << visits << ',' << copies << ',' << bytes << '\\n';
+  cout << value << ',' << visits << ',' << copies << ',' << bytes << ','
+       << attempts << ',' << finished << ',' << steps << ',' << built << '\\n';
 """
     + src[b:]
 )
@@ -49,11 +65,22 @@ subprocess.run(
     check=True,
 )
 out = csv.writer(sys.stdout, lineterminator="\n")
-out.writerow(["case", "visits", "copies", "logical_bytes"])
+out.writerow(
+    [
+        "case",
+        "visits",
+        "copies",
+        "logical_bytes",
+        "lazy_attempts",
+        "lazy_completed",
+        "lazy_steps",
+        "lazy_edges",
+    ]
+)
 with (root / "cases.csv").open() as handle:
     for row in csv.DictReader(handle):
         with (root / (row["name"] + ".klv")).open("rb") as data:
             result = subprocess.check_output([trace / "count"], stdin=data, text=True)
-        value, visits, copies, size = map(int, result.split(","))
+        value, *counts = map(int, result.split(","))
         assert value == int(row["expected"])
-        out.writerow([row["name"], visits, copies, size])
+        out.writerow([row["name"], *counts])

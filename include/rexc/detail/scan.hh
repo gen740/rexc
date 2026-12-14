@@ -73,6 +73,14 @@ struct ClassRun {
   constexpr explicit ClassRun(const auto& p) {
     auto first = p.code[p.entry];
     if (first.op != Op::byte) return;
+    if (!first.b) {
+      // For a standalone class the mask marks rejected bytes, so an
+      // all-valid vector can be skipped. Non-ASCII blocks are rechecked.
+      tail = first.a;
+      for (int i = 0; i < 128; ++i)
+        if (!p.sets[tail].has(i)) masks[i & 15] |= 1u << (i >> 4);
+      return;
+    }
     auto split = p.code[first.b];
     if (split.op != Op::alt || split.b != 0) return;
     auto loop = p.code[split.a];
@@ -148,6 +156,23 @@ struct ClassRun {
 #else
   static constexpr bool simd = false;
 #endif
+  constexpr size_t locate(const auto& p, View s, size_t start) const {
+    while (start < s.size()) {
+#if defined(REXC_NEON_SCAN) || defined(REXC_WASM_SCAN) || \
+    defined(REXC_SSSE3_SCAN)
+      if (!std::is_constant_evaluated() && s.size() - start >= 16 &&
+          vector_test(s.substr(start, 16))) {
+        start += 16;
+        continue;
+      }
+#endif
+      auto end = start + std::min<size_t>(16, s.size() - start);
+      for (; start < end; ++start)
+        if (p.sets[tail].has(static_cast<unsigned char>(s[start]))) return start;
+    }
+    return View::npos;
+  }
+
   constexpr bool test(const auto& p, View s) const {
     if (s.empty() || !p.sets[head].has(static_cast<unsigned char>(s.front())))
       return false;
@@ -174,6 +199,9 @@ struct Alternatives {
   bool common = true;
   Bits first_bytes;
   ClassRun rejected;
+  // All branches may share a greedy, non-empty trailing class.
+  Bits trailing{};
+  bool extended = false;
 
   constexpr bool collect(const auto& p, int pc) {
     auto n = p.code[pc];
@@ -182,15 +210,27 @@ struct Alternatives {
     if (n.op == Op::alt)
       return n.a < pc && n.b < pc && collect(p, n.a) && collect(p, n.b);
     auto first = used;
+    bool has_tail = false;
     while (pc) {
       n = p.code[pc];
       if (n.op != Op::byte || used == limit) return false;
+      auto branch = p.code[n.b];
+      if (branch.op == Op::alt && branch.b == 0) {
+        auto loop = p.code[branch.a];
+        if (loop.op != Op::byte || loop.b != n.b || loop.a != n.a) return false;
+        if (count && trailing != p.sets[n.a]) return false;
+        trailing = p.sets[n.a];
+        has_tail = true;
+        common = false;
+        break;
+      }
       Interval range(p.sets[n.a]);
       if (range.lo != range.hi) return false;
       bytes[used++] = static_cast<char>(range.lo);
       pc = n.b;
     }
-    if (used == first) return false;
+    if (used == first || (count && extended != has_tail)) return false;
+    extended = has_tail;
     if (count && bytes[used - 1] != suffix) common = false;
     first_bytes.set(static_cast<unsigned char>(bytes[first]));
     suffix = bytes[used - 1];
@@ -229,8 +269,15 @@ struct Alternatives {
         size_t offset = 0;
         for (int i = 0; i < count; ++i) {
           View token(bytes + offset, lengths[i]);
-          if (text.substr(start).starts_with(token))
-            return text.substr(start, token.size());
+          if (text.substr(start).starts_with(token)) {
+            if (!extended) return text.substr(start, token.size());
+            auto end = start + token.size();
+            while (end < text.size() &&
+                   trailing.has(static_cast<unsigned char>(text[end])))
+              ++end;
+            if (end > start + token.size())
+              return text.substr(start, end - start);
+          }
           offset += lengths[i];
         }
       }

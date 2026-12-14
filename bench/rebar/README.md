@@ -29,7 +29,7 @@ memory to `docs/benchmarks/memory.csv`. Prefix both names with `x86-` for
 the Intel run. Keep one copy of `cases.csv` as `external-cases.csv` and one
 of `trace.csv` as `trace.csv`. The trace counts depend on the algorithm
 and word size. The report uses the 64-bit ARM trace for both hosts.
-Retain the historical `external-before.csv` and `pre-scan.csv` files for
+Retain the historical `external-before.csv`, `pre-lazy.csv` and `pre-scan.csv` files for
 each host. Rebuild the report with `python3 -B bench/comparison/report.py`.
 
 ## Standalone runner
@@ -75,5 +75,5 @@ build/rexc-klv < build/external/name-whitespace.klv
 - The separate memory build reports peak process RSS after validation via
   macOS getrusage or Linux VmHWM. It includes the common binary, runtime,
   data and code pages. The untimed [trace](trace.py) instruments a private
-  header copy and checks every aggregate again. Timing builds contain no
-  counters.
+  header copy and checks every aggregate again. The trace counts lazy DFA attempts, completed searches, byte steps and
+  transitions built across all calls. Timing builds contain no counters.

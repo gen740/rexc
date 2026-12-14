@@ -29,7 +29,15 @@ int main() {
   auto many = rexc::compile("(a)(b)(c)(d)(e)(f)(g)(h)(i+)");
   rexc::Captures caps;
   assert(many->search("abcdefghi", caps));
+  std::string long_input(1024, 'x');
+  long_input += " abac singing Holms";
+  auto ambiguous = rexc::compile("(?:ab|a)+c|ab");
   auto before = allocations;
+  assert(ambiguous->search(long_input).view() == "abac");
+  assert(rexc::regex<"(?:ab|a)+c|ab">.search(long_input).view() == "abac");
+  assert(rexc::regex<"[a-z]+ing">.search(long_input).view() == "singing");
+  assert(rexc::regex<"Sher[a-z]+|Hol[a-z]+">.search(long_input).view() ==
+         "Holms");
   for (int i = 0; i < 100; ++i) {
     assert(small.test("aaab"));
     assert(small.match("aaab").group<"a">() == "aaa");

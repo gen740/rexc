@@ -1,5 +1,8 @@
 # API reference
 
+The [public header](../include/rexc/rexc.hh) groups the class declarations
+and their data members above the out-of-class implementations.
+
 Include `<rexc/rexc.hh>` and compile with C++20. All inputs are
 `std::string_view` values. Offsets and lengths count bytes.
 

@@ -87,10 +87,10 @@ summary{cursor:pointer;color:var(--blue);font-weight:650;margin:16px 0}
 <div><a href="#external">Rebar</a> · <a href="#assembly">Assembly</a> · <a href="#overview">Micro</a> · <a href="#cost">JIT cost</a> · <a href="#memory">Memory</a></div></div>
 <article id="external">
 <div class="sectiontitle"><h2>Independent workloads</h2><a href="external-cases.csv">Cases and expected results ↓</a></div>
-<p>Each score is the geometric mean of the engine’s time divided by the fastest median in each shared case. Lower is better. A score of 1.00× means the engine led every case. Compare scores within a group only.</p>
+<p>Each score is the geometric mean of the engine’s time divided by the fastest median in each shared case. Lower is better. Scores are rounded, so a displayed 1.00× can include small losses. Compare scores within a group only.</p>
 <p>These selected <a href="https://github.com/BurntSushi/rebar/tree/463d00f31887e84c38467805b9e3122c314b9521/benchmarks/definitions">rebar definitions</a> cover English prose, source code, synthetic needles and adversarial inputs. Each case contributes equally, including related variants. The subset emphasizes byte-oriented search and iteration. It cannot establish a general engine ranking.</p>
 {{EXTERNAL}}
-<p>Visits count calls to the ordered NFA, including visits rejected as duplicates. Copies count transfers of capture offsets into the next state bank. These are algorithmic counts from a separate, untimed 64-bit run. A zero means this path was bypassed. <a href="trace.csv">Operation counts ↓</a></p>
+<p>Visits count calls to the ordered NFA, including visits rejected as duplicates. Copies count transfers of capture offsets into the next state bank. These are algorithmic counts from a separate, untimed 64-bit run. A zero means this path was bypassed. The trace also records lazy DFA searches, byte steps and new transitions. <a href="trace.csv">Operation counts ↓</a></p>
 <p>Our C++ harness checks the upstream aggregate before timing and again in each batch. Each sample uses a fresh process, with compilation and I/O excluded. The batch doubles until it takes at least 5 ms. Medians use seven shuffled rounds. Timings cover a full input, including iteration over non-overlapping matches. Count reports matches, count-spans sums their byte lengths and grep counts matching lines.</p>
 <p>The static subset uses 17 shared specializations. The dynamic set compares four engines through C or C++ APIs. This uses rebar inputs and expected counts with local adapters. It is separate from the upstream timing harness. See the <a href="../../bench/rebar/README.md">selection and reproduction guide</a>.</p>
 </article>
@@ -98,9 +98,9 @@ summary{cursor:pointer;color:var(--blue);font-weight:650;margin:16px 0}
 <div class="notes">
 <div><b>Mandatory bytes</b>Find the delimiter with memchr, then walk back over disjoint character runs. A URL candidate must pass two slash checks before full verification.</div>
 <div><b>Variable captures</b>For unambiguous sequences, record offsets at field boundaries. Static patterns can turn literal and range tests into direct comparisons.</div>
-<div><b>Slow path</b>Overlapping alternatives can still require the ordered NFA. It tracks visited states and copies capture registers for each surviving thread.</div>
+<div><b>Search specialization</b>Scan multiple literal prefixes together or locate a required suffix before checking the surrounding class. Eligible ambiguous searches cache ordered DFA transitions on demand.</div>
 </div>
-<p>Speedup is the previous median divided by the current median. Values below 1 indicate a slowdown. These separate runs include normal measurement variation. <a href="assembly.md">Read the assembly analysis</a> · <a href="../../bench/rebar/probes.cc">Compiler probes</a></p>
+<p>The synthetic baseline predates the sequence scanner. The external table covers the later changes to prefix, suffix, character class and lazy DFA search. Dashes mark cases outside the static subset. Speedup is the previous median divided by the current median. Values below 1 indicate a slowdown. These separate runs include normal measurement variation. <a href="assembly.md">Read the assembly analysis</a> · <a href="../../bench/rebar/probes.cc">Compiler probes</a></p>
 {{SCAN_CHANGES}}
 </article>
 <article id="overview">

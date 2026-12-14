@@ -44,7 +44,7 @@ The runner checks first-match and capture offsets, including unmatched
 groups. This is a subset of the upstream repository's tests.
 
 With the fixture generated and `em++` and Node.js on PATH, run
-`tests/wasm.sh` to execute the core and Fowler tests twice, once with
+`tests/wasm.sh` to execute the core, search and Fowler tests twice, once with
 scalar code and once with `-msimd128`. Wasm uses the portable backend.
 For standalone Emscripten builds use `-fexceptions` and link with
 `-sSTACK_SIZE=2097152`, as in the test script.

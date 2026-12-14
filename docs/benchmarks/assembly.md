@@ -71,28 +71,66 @@ writes to all tags before enabling the scanner, so these stores disappear.
   This works particularly well on RSC's long near-matching prefixes. A
   corpus with frequent final bytes can reverse this advantage.
 
-## Where time still goes
+## Search plans and remaining costs
 
-The [operation counts](trace.csv) come from a separate dynamic run. A visit
-includes calls that return immediately after a duplicate-state check. Bytes
-count logical offset copies. They are neither measured DRAM traffic nor a
-cycle attribution.
+The [previous trace](pre-lazy-trace.csv) and [current trace](trace.csv)
+count visits to the Thompson runner in a separate dynamic build. They include
+visits that stop immediately at a duplicate-state check. A zero indicates that
+the runner was bypassed. The lazy DFA still examines instructions when it
+builds a transition. Those operations are outside the Thompson visit count.
 
-| External case | Visits | Bank copies | Logical bytes |
-|---|---:|---:|---:|
-| ing-suffix-limited-space | 15,368,169 | 4,343,170 | 69,490,720 |
-| quotes | 6,677,976 | 1,993,543 | 31,896,688 |
-| name-alt4 | 1,790,241 | 5,536 | 88,576 |
-| ip | 48,107,780 | 225,093 | 3,601,488 |
+| External case | Previous visits | Current visits | Current search path |
+|---|---:|---:|---|
+| name-alt4 | 1,790,241 | 0 | Multiple prefixes and a greedy class |
+| ing-suffix | 2,302,556 | 0 | Last suffix in the earliest eligible run |
+| ing-suffix-limited-space | 15,368,169 | 0 | Bounded reverse check |
+| match-class | 0 | 0 | SIMD class rejection |
+| quotes | 6,677,976 | 0 | Lazy DFA |
+| ip | 48,107,780 | 0 | Lazy DFA |
 
-The largest relative gap on both CPUs is `\s[a-zA-Z]{0,12}ing\s`.
-The bounded letters can consume the same bytes as the required suffix.
-The scanner conservatively declines this ambiguous exit. On 594,933 bytes
-the ordinary matcher makes about 26 visits per byte. Searching for `ing`
-and checking a bounded left window is a promising next experiment.
-The quote pattern has a similar overlap. In contrast, the alternatives in
-`Sher[a-z]+|Hol[a-z]+` cause many visits and relatively few copies. A
-shared scan for the candidate prefixes is a better experiment there.
+**Multiple prefixes.** The branches in `Sher[a-z]+|Hol[a-z]+` share a
+trailing class. Blocks containing neither initial can be rejected together.
+After finding an initial, the engine tests prefixes in source order and
+consumes at least one trailing character. The old timing similarity between
+static and dynamic alone could not identify this path. The trace provides
+a direct check.
+
+**Suffix verification.** For `[a-zA-Z]+ing`, the ARM probe calls
+`_memchr` for the last byte and `_memcmp` to check the literal. It rewinds
+within the class and chooses the last valid suffix in that run. This keeps
+the match greedy even for repeated or overlapping suffixes. For the bounded
+variant the two delimiters are disjoint from the repeated class. The scanner
+checks the right delimiter and looks back at most 12 letters before testing
+the left delimiter.
+
+**Single character classes.** This case already used a fixed-width loop.
+The updated scanner skips 16 bytes when every byte fails the class test.
+On ARM, two `tbl.16b` instructions look up the low and high nibbles.
+On Intel, GCC generated the following sequence in `one_class`.
+
+```asm
+vpshufb    %xmm0, %xmm4, %xmm0
+vpshufb    %xmm1, %xmm5, %xmm1
+vpand      %xmm1, %xmm0, %xmm0
+vpcmpeqb   %xmm3, %xmm0, %xmm0
+vpmovmskb  %xmm0, %eax
+testl      %eax, %eax
+jne        .L246
+addq       $16, %rdx
+```
+
+CTRE still edged out rexc on the Intel 81-byte match-class case. There
+are only five full vectors before the final byte. Loop setup and the scalar
+tail remain relevant on such small inputs.
+
+**Lazy DFA.** Ordered instruction subsets retain a mapping of start offsets
+across transitions. A cache hit needs the byte class, an edge lookup and
+offset propagation. In the ARM probe a halfword load (`ldrh`) selects the
+cached edge and indexed loads recover the starts. The quote workload still
+builds 40,688 edges across 768 independent searches. IPv4 builds 720 across
+six. Reusing the cache across iterations is a potential improvement for
+dense workloads. The source-code grep case still uses the general matcher
+for captures and makes 260,548,077 visits.
 
 The timing changes combine multiple optimizations. No hardware counters
 were recorded, so these observations cannot assign a percentage of cycles

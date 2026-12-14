@@ -129,13 +129,44 @@ def render(hosts, read, stats, duration, table, cells):
             rows,
         )
         scans += f'<a href="{prefix}pre-scan.csv">Earlier microbenchmarks ↓</a>'
+        previous = samples(read(prefix + "pre-lazy.csv"), cases)
+        rows = ""
+        for k in (
+            "name-alt4",
+            "ing-suffix",
+            "match-class",
+            "ing-suffix-limited-space",
+            "quotes",
+            "ip",
+            "ing",
+            "tom-sawyer-huckle-finn",
+        ):
+            values = []
+            for e in ("static", "rexc"):
+                if (k, e) in times:
+                    values += delta(previous[k, e], times[k, e])
+                else:
+                    values += ["—"] * 3
+            rows += cells(k, values)
+        scans += "<h3>Search optimizations · external workloads</h3>"
+        scans += table(
+            [
+                "Case",
+                "Static before",
+                "After",
+                "Speedup",
+                "Dynamic before",
+                "After",
+                "Speedup",
+            ],
+            rows,
+        )
+        scans += f'<a href="{prefix}pre-lazy.csv">Before search optimizations ↓</a>'
         rows = ""
         for k in cases:
             a, b = old[k, "rexc"], times[k, "rexc"]
             rows += cells(k, delta(a, b))
-        scans += (
-            "<details><summary>All 50 dynamic changes, including regressions</summary>"
-        )
+        scans += "<details><summary>All 50 dynamic changes since the first run, including regressions</summary>"
         scans += (
             table(["External case", "Before", "After", "Speedup"], rows)
             + "</details></div>"

@@ -20,3 +20,19 @@ auto access_fields(S text) {
 S dynamic_search(const rexc::Regex& re, S text) {
   return re.search(text).view();
 }
+
+S multi_prefix(S text) {
+  return rexc::regex<"Sher[a-z]+|Hol[a-z]+">.search(text).view();
+}
+
+S greedy_suffix(S text) {
+  return rexc::regex<"[a-zA-Z]+ing">.search(text).view();
+}
+
+S one_class(S text) {
+  return rexc::regex<"[abcdw]">.search(text).view();
+}
+
+S ambiguous(S text) {
+  return rexc::regex<"[abc]{2,8}bc|a+b">.search(text).view();
+}

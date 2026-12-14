@@ -3,6 +3,7 @@
 #include <iterator>
 #include <optional>
 
+#include "lazy.hh"
 #include "sequence.hh"
 
 namespace rexc::detail {
@@ -180,6 +181,13 @@ template <size_t N>
 [[gnu::noinline]] constexpr void simulate(const auto& p, View text, Mode mode,
                                           size_t start, Capture* out,
                                           Candidate candidate) {
+  // Prefer existing literal filters. Short searches seldom amortize the
+  // subset cache. Constant evaluation continues to use the ordered runner.
+  if (!std::is_constant_evaluated() && mode == Mode::search &&
+      start < text.size() && text.size() - start >= 512 && !candidate.anchored &&
+      candidate.byte < 0 && p.names.size() == 1 &&
+      LazySearch::search(p, text, start, out))
+    return;
   size_t scratch[N];
   execute(p, text, mode, start, scratch, out, candidate);
 }
@@ -224,26 +232,6 @@ struct Range {
   constexpr Iterator begin() const { return {this, regex.search(text)}; }
 
   constexpr std::default_sentinel_t end() const { return {}; }
-};
-
-template <class R>
-struct Operations {
-  constexpr auto match(View s) const { return self().run(s, Mode::full, 0); }
-
-  constexpr auto prefix(View s) const { return self().run(s, Mode::prefix, 0); }
-
-  constexpr auto search(View s) const { return search_from(s, 0); }
-
-  constexpr auto search_from(View s, size_t start) const {
-    return self().run(s, Mode::search, start);
-  }
-
-  constexpr auto find_all(View s) const { return Range<R>{self(), s}; }
-
-  constexpr bool operator()(View s) const { return self().test(s); }
-
- private:
-  constexpr const R& self() const { return static_cast<const R&>(*this); }
 };
 
 }  // namespace rexc::detail

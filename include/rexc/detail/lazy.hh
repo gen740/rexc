@@ -1,0 +1,124 @@
+#pragma once
+#include "compiler.hh"
+
+namespace rexc::detail {
+
+// Ordered subsets for unanchored, capture-free searches. Each transition
+// records which old start offset survives at each new instruction. This
+// preserves greedy and leftmost-first semantics when several starts merge.
+// The cache is private to one search, including for shared dynamic patterns.
+struct LazySearch {
+  using Byte = std::uint8_t;
+  static constexpr int slots = 32, states = 48, edges = 256;
+
+  struct State {
+    Byte pc[slots];
+    Byte count;
+    bool locked;
+  };
+
+  struct Edge {
+    Byte origin[slots];
+    Byte dest;
+  };
+
+  State state[states];
+  Edge edge[edges];
+  std::uint16_t lookup[states][64];
+  int used = 0, transitions = 0;
+
+  // An accept blocks lower priority paths, including later starts. Keep
+  // higher priority paths alive until they fail or replace the match.
+  static bool close(const auto& p, State& dst, Edge& e, Bits& seen, int pc,
+                    Byte origin) {
+    if (seen.has(pc)) return true;
+    seen.set(pc);
+    auto n = p.code[pc];
+    if (n.op == Op::alt) {
+      if (!close(p, dst, e, seen, n.a, origin)) return false;
+      return (dst.count && !dst.pc[dst.count - 1]) ||
+             close(p, dst, e, seen, n.b, origin);
+    }
+    if ((n.op != Op::byte && n.op != Op::accept) || dst.count == slots)
+      return false;
+    dst.pc[dst.count] = Byte(pc);
+    e.origin[dst.count++] = origin;
+    if (!pc) dst.locked = true;
+    return true;
+  }
+
+  int intern(const State& s, int width) {
+    for (int i = 0; i < used; ++i) {
+      const auto& t = state[i];
+      if (t.count == s.count && t.locked == s.locked &&
+          std::equal(s.pc, s.pc + s.count, t.pc))
+        return i;
+    }
+    if (used == states) return -1;
+    state[used] = s;
+    std::fill_n(lookup[used], width, 0);
+    return used++;
+  }
+
+  bool advance(const auto& p, int id, Byte c, Edge& e) {
+    const auto& src = state[id];
+    State dst{};
+    dst.locked = src.locked;
+    Bits seen;
+    for (int i = 0; i < src.count && src.pc[i]; ++i) {
+      auto n = p.code[src.pc[i]];
+      if (!p.sets[n.a].has(c)) continue;
+      if (!close(p, dst, e, seen, n.b, Byte(i))) return false;
+      if (dst.count && !dst.pc[dst.count - 1]) break;
+    }
+    if (!dst.locked && !close(p, dst, e, seen, p.entry, slots)) return false;
+    int next = intern(dst, p.width);
+    if (next < 0) return false;
+    e.dest = Byte(next);
+    return true;
+  }
+
+  // False requests a fresh Thompson search from the original offset.
+  // Never publish a partial result on a cache or unsupported-op miss.
+  [[gnu::noinline]] static bool search(const auto& p, View s, size_t start,
+                                       auto* out) {
+    LazySearch cache;
+    State initial{};
+    Edge seed;
+    Bits seen;
+    if (p.width > 64 || p.names.size() != 1 || start > s.size() ||
+        !close(p, initial, seed, seen, p.entry, slots))
+      return false;
+    int id = cache.intern(initial, p.width);
+    size_t offsets[2][slots + 1];
+    std::fill_n(offsets[0], initial.count, start);
+    size_t bank = 0, begin = View::npos, end = 0;
+    for (size_t pos = start;; ++pos) {
+      const auto& current = cache.state[id];
+      if (current.count && !current.pc[current.count - 1]) {
+        begin = offsets[bank][current.count - 1];
+        end = pos;
+        if (current.count == 1) break;
+      }
+      if (pos == s.size() || !current.count) break;
+      auto c = static_cast<Byte>(s[pos]);
+      auto& ix = cache.lookup[id][p.classes[c]];
+      if (!ix) {
+        if (cache.transitions == edges ||
+            !cache.advance(p, id, c, cache.edge[cache.transitions]))
+          return false;
+        ix = static_cast<std::uint16_t>(++cache.transitions);
+      }
+      const auto& e = cache.edge[ix - 1];
+      id = e.dest;
+      offsets[bank][slots] = pos + 1;
+      for (int j = 0; j < cache.state[id].count; ++j)
+        offsets[1 - bank][j] = offsets[bank][e.origin[j]];
+      bank = 1 - bank;
+    }
+    if (begin != View::npos) out[0] = s.substr(begin, end - begin);
+    return true;
+  }
+};
+
+}  // namespace rexc::detail

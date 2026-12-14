@@ -1,0 +1,191 @@
+#pragma once
+#include <string>
+
+#include "jit.hh"
+#include "run.hh"
+#include "suffix.hh"
+
+namespace rexc::detail {
+
+struct Shape {
+  size_t names, sets, code, rows, edges;
+};
+
+template <auto P>
+consteval Shape shape() {
+  auto p = Compiler{P.view()}.build();
+  return {p.names.size(), p.sets.size(), p.code.size(), p.rows.size(),
+          p.edges.size()};
+}
+
+template <Shape S>
+struct Frozen {
+  std::array<Name, S.names> names;
+  std::array<Bits, S.sets> sets;
+  std::array<Node, S.code> code;
+  std::array<Row, S.rows> rows;
+  std::array<std::uint16_t, S.edges> edges;
+  std::array<unsigned char, 256> classes;
+  int entry, width;
+  bool straight;
+  size_t length;
+  int run_set;
+  size_t minimum;
+
+  consteval Frozen(Program p)
+      : classes(p.classes),
+        entry(p.entry),
+        width(p.width),
+        straight(p.straight),
+        length(p.length),
+        run_set(p.run_set),
+        minimum(p.minimum) {
+    std::copy(p.names.begin(), p.names.end(), names.begin());
+    std::copy(p.sets.begin(), p.sets.end(), sets.begin());
+    std::copy(p.code.begin(), p.code.end(), code.begin());
+    std::copy(p.rows.begin(), p.rows.end(), rows.begin());
+    std::copy(p.edges.begin(), p.edges.end(), edges.begin());
+  }
+};
+
+template <auto P>
+inline constexpr Frozen<shape<P>()> program{Compiler{P.view()}.build()};
+
+// Specialize small fixed-width patterns into independent byte tests.
+// Positions of captures (including the last iteration of a repeated
+// group) can be resolved at compile time.
+template <auto P>
+struct Fixed {
+  static constexpr auto& p = program<P>;
+  static constexpr auto sets = [] {
+    std::array<int, p.length> result{};
+    size_t pos = 0;
+    for (int pc = p.entry; pc; pc = p.code[pc].b) {
+      auto n = p.code[pc];
+      if (n.op == Op::byte) result[pos++] = n.a;
+    }
+    return result;
+  }();
+  std::array<size_t, 2 * p.names.size()> offsets{};
+  bool begin = false, end = false, possible = true;
+
+  consteval Fixed() {
+    offsets.fill(View::npos);
+    size_t pos = 0;
+    for (int pc = p.entry; pc; pc = p.code[pc].b) {
+      auto n = p.code[pc];
+      if (n.op == Op::byte) ++pos;
+      if (n.op == Op::save) offsets[n.a] = pos;
+      if (n.op == Op::begin) {
+        begin = true;
+        possible &= pos == 0;
+      }
+      if (n.op == Op::end) {
+        end = true;
+        possible &= pos == p.length;
+      }
+    }
+  }
+
+  template <size_t I>
+  constexpr bool check(unsigned char c) const {
+    constexpr int id = sets[I];
+    constexpr Interval range(p.sets[id]);
+    if constexpr (range.hi >= 0)
+      return unsigned(c - range.lo) <= unsigned(range.hi - range.lo);
+    else
+      return p.sets[id].has(c);
+  }
+
+  template <size_t... I>
+  constexpr bool accepts(View s, size_t start, std::index_sequence<I...>) const {
+    return (check<I>(static_cast<unsigned char>(s[start + I])) && ...);
+  }
+
+  constexpr size_t locate(View s, Mode mode, size_t start) const {
+    if (!possible || s.size() < p.length ||
+        (mode == Mode::full && s.size() != p.length))
+      return View::npos;
+    auto last = mode == Mode::search && !begin ? s.size() - p.length : 0;
+    if (end) start = std::max(start, s.size() - p.length);
+    constexpr auto filter = fixed_filter(p);
+    for (; start <= last; ++start) {
+      if (mode == Mode::search && !begin && !end) {
+        start = filter.next(s, start, last);
+        if (start == View::npos) return start;
+      }
+      if (accepts(s, start, std::make_index_sequence<p.length>{})) return start;
+    }
+    return View::npos;
+  }
+
+  constexpr void capture(View s, size_t pos, Capture* out) const {
+    if (pos == View::npos) return;
+    out[0] = s.substr(pos, p.length);
+    for (size_t i = 2; i < offsets.size(); i += 2)
+      if (offsets[i] != View::npos)
+        out[i / 2] = s.substr(pos + offsets[i], offsets[i + 1] - offsets[i]);
+  }
+};
+
+template <auto P>
+inline constexpr Fixed<P> fixed{};
+
+struct Compiled {
+  std::string group_names;
+  Program program;
+  Native native;
+  Direct direct;
+  Filter filter;
+  Alternatives alternatives;
+  ClassRun run;
+  Sequence sequence;
+  Suffix suffix;
+  std::array<size_t, 18> offsets{};
+
+  // Only names survive compilation. Short names fit in the string's
+  // inline storage even when the source pattern is much longer.
+  void save_names(View s) {
+    for (size_t i = 1; i < program.names.size(); ++i) {
+      auto& name = program.names.entries[i];
+      auto offset = group_names.size();
+      group_names.append(s.substr(name.offset, name.length));
+      name.offset = offset;
+    }
+  }
+
+  explicit Compiled(View s, bool native_enabled) {
+    Compiler cursor{s};
+    if (direct.parse(cursor, filter, offsets)) {
+      program.names = cursor.p.names;
+      program.length = direct.length;
+      save_names(s);
+      if (native_enabled) native.build(program, direct);
+      return;
+    }
+    filter = {};
+    program = Compiler{s}.build();
+    save_names(s);
+    alternatives = Alternatives(program);
+    run = ClassRun(program);
+    if (!program.straight) {
+      sequence = Sequence(program);
+      if (!sequence.valid) suffix = Suffix(program);
+    }
+    if (program.straight) {
+      filter = fixed_filter(program);
+      if (program.names.size() <= offsets.size() / 2) {
+        offsets.fill(View::npos);
+        size_t pos = 0;
+        for (int pc = program.entry; pc; pc = program.code[pc].b) {
+          auto n = program.code[pc];
+          if (n.op == Op::byte) ++pos;
+          if (n.op == Op::save) offsets[n.a] = pos;
+        }
+      }
+    }
+    if (native_enabled) native.build(program, direct);
+  }
+};
+
+}  // namespace rexc::detail

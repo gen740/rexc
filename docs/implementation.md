@@ -53,3 +53,37 @@ Static patterns use C++20 constant evaluation to determine array sizes.
   searches, declare `rexc::Captures caps;` outside the loop and call
   `re->search(text, caps)` to reuse the storage. **Consume each result
   before reusing or destroying `caps`.**
+
+## Search plans
+
+Static and dynamic searches share these optimizations. They preserve source
+order for alternatives and greedy repetition within a match.
+
+- [Prefix scanning](../include/rexc/detail/scan.hh) handles literal alternatives
+  followed by the same non-empty class run. SIMD skips blocks with no possible
+  first byte. Candidate prefixes are checked in source order. A standalone
+  byte class can also skip blocks with no matching ASCII bytes. Bytes outside
+  ASCII force scalar verification.
+- [Suffix scanning](../include/rexc/detail/suffix.hh) handles a class repeated
+  one or more times followed by a literal from that class. It finds the
+  earliest eligible run and uses its last matching suffix. For a bounded
+  optional run between disjoint delimiters, it checks the right delimiter
+  and walks left no farther than the repeat limit.
+- [Lazy DFA search](../include/rexc/detail/lazy.hh) builds transitions for
+  ordered sets of instructions as new byte classes appear. Each transition
+  records the source of every surviving start offset. An accepting path
+  suppresses new starts and lower-priority paths while higher-priority
+  paths continue. This matters for nested alternatives and greedy repeats.
+
+The lazy cache is local to a single runtime search, with no heap allocation
+or shared mutable state. It holds up to 48 states, 32 instructions per state,
+64 byte classes and 256 transitions. The cache and offset banks occupy
+about 16.5 KiB of stack on a 64-bit build. Each search in `find_all` starts
+with a fresh cache. Its setup cost can outweigh reuse on dense matches.
+
+Eligible capture-free searches with at least 512 bytes remaining can use
+this cache when other scanners do not apply. Constant evaluation, captures
+and short inputs keep their existing paths. On an unsupported instruction
+or cache overflow, the matcher discards tentative results and restarts the
+ordered Thompson simulation at the original byte offset. The existing
+full-match DFA and native JIT remain separate.
