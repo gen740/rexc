@@ -72,6 +72,8 @@ struct LargePlan {
       return;
     }
     size_t width = p.code.size(), stride = 2 * p.names.size();
+    if (!width || width > program_limit || !stride || stride > 66)
+      throw Error{0, "invalid large program"};
     scratch.resize(width * (5 + 2 * stride));
     auto seen = scratch.data();
     std::fill_n(seen, width, 0);
@@ -117,6 +119,8 @@ struct LargePlan {
               case Op::byte:
                 if (pos < text.size() &&
                     p.sets[n.a].has((unsigned char)text[pos])) {
+                  if (count >= width)
+                    throw Error{0, "pending thread limit exceeded"};
                   auto dst = next + count++ * (stride + 1);
                   *dst++ = n.b;
                   std::copy_n(regs, stride, dst);
@@ -124,11 +128,14 @@ struct LargePlan {
                 break;
               case Op::alt:
               case Op::lazy:
+                if (top >= 2 * width) throw Error{0, "worklist limit exceeded"};
                 todo[top++] = n.op == Op::alt ? n.b : n.a;
                 todo[top++] = 0;
                 pc = n.op == Op::alt ? n.a : n.b;
                 continue;
               case Op::save:
+                if (top >= 2 * width || !valid_tag(n.a, p.names.size()))
+                  throw Error{0, "invalid saved tag"};
                 todo[top++] = width + n.a;
                 todo[top++] = regs[n.a];
                 regs[n.a] = pos;

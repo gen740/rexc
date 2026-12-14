@@ -20,7 +20,8 @@ struct Emitter {
   };
 
   Byte* dst;
-  size_t used = 0, count = 0;
+  static_assert(capacity > 0 && capacity <= UINT16_MAX);
+  size_t used = 0, count = 0, bound = 0;
   std::uint16_t labels[514];
   Fix fixes[(capacity + 4) / 5];  // minimum five bytes per branch
 
@@ -40,21 +41,24 @@ struct Emitter {
   }
 
   void branch(unsigned cc, size_t target) {
-    if (used >= capacity) return;
+    if (used >= capacity || target >= std::size(labels) ||
+        count >= std::size(fixes)) {
+      used = capacity;
+      return;
+    }
     if (cc)
       emit(0x0f, cc);
     else
       put(0xe9);
-    if (count == std::size(fixes)) {
-      used = capacity;
-      return;
-    }
     fixes[count++] = {static_cast<std::uint16_t>(used),
                       static_cast<std::uint16_t>(target)};
     emit(0, 0, 0, 0);
   }
 
   size_t finish(size_t states) {
+    if (states > std::size(labels) - 2 || states != bound || used >= capacity ||
+        count > std::size(fixes))
+      return 0;
     labels[states + 1] = used;
     emit(0xb8, 1, 0, 0, 0, 0xc3);  // return true
     labels[states] = used;
@@ -62,13 +66,21 @@ struct Emitter {
     if (used >= capacity) return 0;
     for (size_t i = 0; i < count; ++i) {
       auto [at, target] = fixes[i];
-      auto rel = std::uint32_t(labels[target]) - at - 4;
+      std::uint32_t rel;
+      if (at > used || used - at < 4 || target > states + 1 ||
+          labels[target] >= used ||
+          !displacement<32>(at + 4, labels[target], rel))
+        return 0;
       for (int b = 0; b < 4; ++b) dst[at + b] = rel >> (8 * b);
     }
     return used;
   }
 
   void range(Direct::Range r, unsigned pos, size_t fail) {
+    if (pos > 127 || r.lo > r.hi) {
+      used = capacity;
+      return;
+    }
     if (r.lo == r.hi) {
       emit(0x80, 0x7f, pos, r.lo);  // cmp byte [rdi+pos],imm8
       branch(0x85, fail);
@@ -81,10 +93,14 @@ struct Emitter {
   }
 
   size_t fixed(const Direct& p) {
+    if (p.length > std::size(p.ranges) || p.length > 127 ||
+        (p.run && p.length > 1))
+      return 0;
     if (p.run) {
       emit(0x48, 0x85, 0xf6);  // test rsi,rsi
       branch(0x84, p.length ? 1 : 2);
       labels[0] = used;
+      bound = 1;
       range(p.ranges[0], 0, 1);
       emit(0x48, 0xff, 0xc7, 0x48, 0xff, 0xce);  // inc rdi; dec rsi
       branch(0x85, 0);
@@ -111,13 +127,12 @@ struct Emitter {
 
   size_t dfa(const Program& p) {
     auto done = p.rows.size();
-    if (done > 512) return 0;
-    unsigned ends[256];
-    for (unsigned i = 0; i < 255; ++i)
-      if (p.classes[i] != p.classes[i + 1]) ends[p.classes[i]] = i;
+    unsigned ends[256]{};
+    if (done > std::size(labels) - 2 || !native_rows(p, ends)) return 0;
     for (size_t i = 0; i < done; ++i) {
       if (used >= capacity) return 0;
       labels[i] = used;
+      ++bound;
       auto row = p.edges.data() + i * p.width;
       emit(0x48, 0x85, 0xf6);
       branch(0x84, done + p.rows[i].accept);
@@ -146,12 +161,15 @@ struct LoopEmitter : KernelCode {
                                            : c == below     ? 0x82
                                                             : 0x83)});
     word(0);
-    return code.size() - 4;
+    return failed ? View::npos : code.size() - 4;
   }
 
   void patch(size_t at, size_t target) {
-    auto delta = std::int32_t(target) - std::int32_t(at);
-    auto v = std::uint32_t(delta - 4);
+    std::uint32_t v;
+    if (!patchable(at, target) || !displacement<32>(at + 4, target, v)) {
+      failed = true;
+      return;
+    }
     std::memcpy(code.data() + at, &v, 4);
   }
 
@@ -166,6 +184,10 @@ struct LoopEmitter : KernelCode {
   }
 
   size_t need(unsigned width) {
+    if (width > 4095) {
+      failed = true;
+      return View::npos;
+    }
     emit({0x49, 0x89, 0xf0, 0x49, 0x29, 0xc0, 0x49, 0x81, 0xf8});
     word(width);
     return branch(below);
@@ -175,7 +197,10 @@ struct LoopEmitter : KernelCode {
 
   // Returns the branch condition that means 'not a member'.
   Condition predicate(unsigned table, int literal = -1) {
-    if (table >= 16 || literal > 255) throw rexc::Error{0, "native table limit"};
+    if (table >= 16 || literal > 255) {
+      failed = true;
+      return equal;
+    }
     if (literal < 0) {
       emit({0x44, 0x0f, 0xb6, 0x04, 0x07, 0x42, 0x80, 0xbc, 0x02});
       word(table * 256);
@@ -186,7 +211,10 @@ struct LoopEmitter : KernelCode {
   }
 
   void save(unsigned slot) {
-    if (slot >= 66) throw rexc::Error{0, "native tag limit"};
+    if (slot >= inline_tags) {
+      failed = true;
+      return;
+    }
     emit({0x48, 0x89, 0x81});
     word(slot * 8);
   }

@@ -60,7 +60,10 @@ struct Staged {
     // tables are small and are still needed by the compiler itself.
     c.parse();
     if (!History::supports(c.p))
-      c.determinize([&](int state) { data.edges[size.edges++] = state; });
+      c.determinize([&](int state) {
+        c.check(size.edges < data.edges.size(), "DFA edge limit exceeded");
+        data.edges[size.edges++] = state;
+      });
     size.names = c.p.names.size();
     size.sets = c.p.sets.size();
     size.code = c.p.code.size();
@@ -102,7 +105,11 @@ struct Fixed {
     for (int pc = p.entry; pc; pc = p.code[pc].b) {
       auto n = p.code[pc];
       if (n.op == Op::byte) ++pos;
-      if (n.op == Op::save) offsets[n.a] = pos;
+      if (n.op == Op::save) {
+        if (!valid_tag(n.a, p.names.size()))
+          throw Error{0, "invalid static tag"};
+        offsets[n.a] = pos;
+      }
       if (n.op == Op::begin) {
         begin = true;
         possible &= pos == 0;

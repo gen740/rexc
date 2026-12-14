@@ -11,7 +11,7 @@ namespace rexc::detail {
 struct Compiler {
   static constexpr size_t state_limit = 512;
 
-  static constexpr size_t dynamic_limit = 16384;
+  static constexpr size_t dynamic_limit = program_limit;
   static constexpr size_t dynamic_states = 2048;
   View pattern;
   bool dynamic = false;
@@ -296,6 +296,8 @@ struct Compiler {
   int nesting = 0;
 
   constexpr int emit(Node n) {
+    if (n.op == Op::save)
+      check(valid_tag(n.a, p.names.size()), "invalid capture slot");
     check(p.code.size() < (dynamic ? dynamic_limit : limit),
           "expanded program too large");
     if (n.op == Op::alt || n.op == Op::lazy || n.op == Op::boundary)
@@ -397,7 +399,21 @@ struct Compiler {
 
   struct DfaOverflow {};
 
+  // State zero carries begin-of-input context. Never intern it as an
+  // ordinary destination, even if its raw PCs and left context recur.
+  static constexpr size_t state_hash(const Bits& raw, bool left) {
+    auto x = raw.words[0] ^ std::rotl(raw.words[1], 13) ^
+             std::rotl(raw.words[2], 31) ^ std::rotl(raw.words[3], 47);
+    x ^= left ? 0x9e3779b97f4a7c15ULL : 0;
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+    return size_t(x ^ (x >> 31));
+  }
+
   constexpr void determinize(auto emit_edge) {
+    check(!p.code.empty() && p.code.size() <= limit && p.width == 0 &&
+              size_t(p.entry) < p.code.size(),
+          "invalid DFA input");
     // A one-bit difference from the preceding byte starts a new class.
     // Merge all such boundaries a machine word at a time.
     Bits boundaries;
@@ -416,7 +432,10 @@ struct Compiler {
       for (int c = 1; c < 256; ++c)
         if (word(c) != word(c - 1)) boundaries.set(c);
     int reps[256];
-    for_each(boundaries, [&](int c) { reps[p.width++] = c; });
+    for_each(boundaries, [&](int c) {
+      check(size_t(p.width) < std::size(reps), "DFA class limit exceeded");
+      reps[p.width++] = c;
+    });
     for (int i = 0; i < p.width; ++i) {
       int end = i + 1 == p.width ? 256 : reps[i + 1];
       std::fill(p.classes.begin() + reps[i], p.classes.begin() + end,
@@ -430,18 +449,44 @@ struct Compiler {
     std::vector<Bits> states;
     states.reserve(estimate);
     std::array<bool, dynamic_states> previous{};
-    auto intern = [&](Bits raw, bool left) {
-      for (size_t i = 1; i < states.size(); ++i)
-        if (states[i] == raw && previous[i] == left) return int(i);
-      if (dynamic && states.size() >= dynamic_states) throw DfaOverflow{};
-      check(dynamic || states.size() < state_limit, "DFA state limit exceeded");
-      previous[states.size()] = left;
-      states.push_back(raw);
-      return int(states.size() - 1);
-    };
     Bits first;
     first.set(p.entry);
-    intern(first, false);
+    states.push_back(first);
+    static_assert(dynamic_states <= UINT16_MAX && state_limit <= dynamic_states);
+    // Keep small patterns allocation-free here. Double at half capacity.
+    // Compare the full key on collisions and bound hostile probe chains.
+    std::uint16_t small[256]{};
+    std::vector<std::uint16_t> table;
+    auto index = small;
+    size_t capacity = std::size(small);
+    auto find = [&](const Bits& raw, bool left) {
+      auto slot = state_hash(raw, left) & (capacity - 1);
+      for (size_t probes = 0;; ++probes) {
+        auto id = index[slot];
+        if (!id || (states[id] == raw && previous[id] == left)) return slot;
+        if (dynamic && probes >= 63) throw DfaOverflow{};
+        slot = (slot + 1) & (capacity - 1);
+      }
+    };
+    auto intern = [&](const Bits& raw, bool left) {
+      auto slot = find(raw, left);
+      if (index[slot]) return int(index[slot]);
+      auto id = states.size();
+      if (dynamic && id >= dynamic_states) throw DfaOverflow{};
+      check(dynamic || id < state_limit, "DFA state limit exceeded");
+      if (id > capacity / 2) {
+        capacity *= 2;
+        table.assign(capacity, 0);
+        index = table.data();
+        for (size_t j = 1; j < id; ++j)
+          index[find(states[j], previous[j])] = static_cast<std::uint16_t>(j);
+        slot = find(raw, left);
+      }
+      previous[id] = left;
+      states.push_back(raw);
+      index[slot] = static_cast<std::uint16_t>(id);
+      return int(id);
+    };
     for (size_t i = 0; i < states.size(); ++i) {
       Bits active, crossing, final;
       for_each(states[i], [&](int j) {

@@ -9,11 +9,15 @@ namespace rexc::detail {
 struct Tagged {
   Kernel k;
   unsigned char tables[4096]{};
-  size_t tags[18]{};
+  size_t tags[inline_tags]{};
 
   bool build(const Program& p, bool prefix = false) {
+    if (!k.code.empty() || p.names.size() == 0 ||
+        p.names.size() > std::size(tags) / 2 || p.code.empty() ||
+        p.code.size() > limit)
+      return false;
     Sequence plan(p);
-    if (!plan.valid || plan.end_run.length || p.names.size() > 9) return false;
+    if (!plan.valid || plan.end_run.length) return false;
     // Literal and negated-literal predicates use immediate operands.
     // Only more complex classes consume a table slot.
     int sets[16];
@@ -25,6 +29,7 @@ struct Tagged {
     for (int pc = p.entry; pc; pc = p.code[pc].b) {
       auto n = p.code[pc];
       if (n.op == Op::save) {
+        if (!valid_tag(n.a, p.names.size())) return false;
         k.save(n.a);
         continue;
       }
@@ -56,7 +61,7 @@ struct Tagged {
       if (literal < 0) {
         while (table < used && sets[table] != n.a) ++table;
         if (table == used) {
-          if (used == 16) return false;
+          if (size_t(used) >= std::size(sets)) return false;
           sets[used++] = n.a;
           for (int b = 0; b < 256; ++b)
             tables[256 * table + b] = p.sets[n.a].has(b);

@@ -31,7 +31,8 @@ struct Emitter {
   };
 
   Word* dst;
-  size_t used = 0, count = 0;
+  static_assert(capacity > 0 && capacity <= UINT16_MAX);
+  size_t used = 0, count = 0, bound = 0;
   std::uint16_t labels[514];
   Patch patches[capacity];
 
@@ -49,13 +50,20 @@ struct Emitter {
   }
 
   void branch(Word opcode, size_t target) {
-    if (used >= capacity) return;
+    if (used >= capacity || target >= std::size(labels) ||
+        count >= std::size(patches)) {
+      used = capacity;
+      return;
+    }
     patches[count++] = {static_cast<std::uint16_t>(used),
                         static_cast<std::uint16_t>(target)};
     put(opcode);
   }
 
   size_t finish(size_t done) {
+    if (done > std::size(labels) - 2 || done != bound || used >= capacity ||
+        count > std::size(patches))
+      return 0;
     labels[done + 1] = used;
     block(success);
     labels[done] = used;
@@ -63,9 +71,15 @@ struct Emitter {
     if (used >= capacity) return 0;
     for (size_t i = 0; i < count; ++i) {
       auto [at, target] = patches[i];
-      auto delta = Word(labels[target]) - Word(at);
-      dst[at] |=
-          dst[at] == jump ? (delta & 0x3ffffff) : ((delta & 0x7ffff) << 5);
+      if (at >= used || target > done + 1 || labels[target] >= used) return 0;
+      Word delta;
+      if (dst[at] == jump) {
+        if (!displacement<26>(at, labels[target], delta)) return 0;
+        dst[at] |= delta;
+      } else {
+        if (!displacement<19>(at, labels[target], delta)) return 0;
+        dst[at] |= delta << 5;
+      }
     }
     return used * sizeof(Word);
   }
@@ -73,7 +87,8 @@ struct Emitter {
   // LDUR permits unaligned loads. The full-length guard dominates every
   // access, and the last chunk is never rounded up to a wider load.
   void literal(const Direct& plan, unsigned pos, unsigned width) {
-    if (pos > 255) {
+    if (pos > 255 || (width != 2 && width != 4 && width != 8) ||
+        pos > std::size(plan.ranges) || width > std::size(plan.ranges) - pos) {
       used = capacity;
       return;
     }
@@ -96,6 +111,7 @@ struct Emitter {
     auto [lo, high] = plan.ranges[0];
     branch(0xb4000001, plan.length ? 1 : 2);  // cbz x1, result
     labels[0] = used;
+    bound = 1;
     put(step[0]);
     if (lo) put(range_check[1] | (Word(lo) << 10));
     put(range_check[2] | (Word(high - lo) << 10));
@@ -106,6 +122,9 @@ struct Emitter {
   }
 
   size_t fixed(const Direct& plan) {
+    if (plan.length > std::size(plan.ranges) || plan.length > 4095 ||
+        (plan.run && plan.length > 1))
+      return 0;
     if (plan.run) return repeated(plan);
     put(length_check[0] | (Word(plan.length) << 10));
     branch(length_check[1], 0);
@@ -138,13 +157,12 @@ struct Emitter {
 
   size_t dfa(const Program& p) {
     size_t done = p.rows.size();
-    if (done > 512) return 0;
-    unsigned ends[256];
-    for (unsigned c = 0; c < 255; ++c)
-      if (p.classes[c] != p.classes[c + 1]) ends[p.classes[c]] = c;
+    unsigned ends[256]{};
+    if (done > std::size(labels) - 2 || !native_rows(p, ends)) return 0;
     for (size_t i = 0; i < done; ++i) {
       if (used >= capacity) return 0;
       labels[i] = used;
+      ++bound;
       auto first = p.edges.data() + i * p.width;
       if (!p.rows[i].accept && std::all_of(first, first + p.width,
                                            [&](auto dst) { return dst == i; })) {
@@ -172,14 +190,19 @@ struct LoopEmitter : KernelCode {
 
   size_t branch(Condition c) {
     word(0x54000000u + unsigned(c));
-    return code.size() - 4;
+    return failed ? View::npos : code.size() - 4;
   }
 
   void patch(size_t at, size_t target) {
-    auto delta = std::int32_t(target) - std::int32_t(at);
-    std::uint32_t v = 0;
+    Word delta;
+    if (!patchable(at, target) || (at | target) % 4 ||
+        !displacement<19>(at / 4, target / 4, delta)) {
+      failed = true;
+      return;
+    }
+    Word v;
     std::memcpy(&v, code.data() + at, 4);
-    v |= ((std::uint32_t(delta / 4) & 0x7ffff) << 5);
+    v |= delta << 5;
     std::memcpy(code.data() + at, &v, 4);
   }
 
@@ -194,6 +217,10 @@ struct LoopEmitter : KernelCode {
   }
 
   size_t need(unsigned width) {
+    if (width > 4095) {
+      failed = true;
+      return View::npos;
+    }
     word(0xcb040025);                  // sub x5,x1,x4
     word(0xf10000bf | (width << 10));  // cmp x5,#width
     return branch(below);
@@ -203,7 +230,10 @@ struct LoopEmitter : KernelCode {
 
   // Returns the branch condition that means 'not a member'.
   Condition predicate(unsigned table, int literal = -1) {
-    if (table >= 16 || literal > 255) throw rexc::Error{0, "native table limit"};
+    if (table >= 16 || literal > 255) {
+      failed = true;
+      return equal;
+    }
     word(0x38646805);  // ldrb w5,[x0,x4]
     if (literal < 0) {
       word(0x8b050045);  // add x5,x2,x5
@@ -214,7 +244,10 @@ struct LoopEmitter : KernelCode {
   }
 
   void save(unsigned slot) {
-    if (slot >= 66) throw rexc::Error{0, "native tag limit"};
+    if (slot >= inline_tags) {
+      failed = true;
+      return;
+    }
     word(0xf9000064 | (slot << 10));
   }
 

@@ -16,6 +16,12 @@ namespace detail {
 using std::size_t;
 using View = std::string_view;
 constexpr int limit = 256;
+constexpr size_t inline_tags = 18;
+constexpr size_t program_limit = 16384;
+
+constexpr bool valid_tag(int tag, size_t groups) {
+  return tag >= 2 && size_t(tag) / 2 < groups;
+}
 
 struct Bits {
   std::uint64_t words[4]{};
@@ -78,7 +84,10 @@ struct Names {
 
   constexpr Name operator[](size_t i) const { return entries[i]; }
 
-  constexpr void push_back(Name name) { entries[count++] = name; }
+  constexpr void push_back(Name name) {
+    if (count >= entries.size()) throw Error{0, "capture limit exceeded"};
+    entries[count++] = name;
+  }
 };
 
 struct Program {

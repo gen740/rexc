@@ -163,7 +163,7 @@ struct Sequence {
           continue;
         }
         Interval r(p.sets[n.a]);
-        if (r.lo != r.hi || used == sizeof(bytes)) return;
+        if (r.lo != r.hi || used >= sizeof(bytes)) return;
         if (body < 0)
           filter.add(r.lo, used);
         else if (used == left && p.sets[body].has(r.lo))
@@ -216,7 +216,11 @@ struct Sequence {
     unsigned saved = 0;
     for (int pc = p.entry; pc; pc = p.code[pc].b) {
       auto n = p.code[pc];
-      if (n.op == Op::save) saved |= 1u << n.a;
+      if (n.op == Op::save) {
+        if (!valid_tag(n.a, p.names.size()) || size_t(n.a) >= inline_tags)
+          return;
+        saved |= 1u << n.a;
+      }
       if (n.op == Op::byte || n.op == Op::save) continue;
       if (n.op != Op::alt) return;
       auto child = p.code[n.a];
@@ -276,7 +280,7 @@ struct Sequence {
   struct Cursor {
     View text;
     size_t pos;
-    size_t tags[18];
+    size_t tags[inline_tags];
 
     [[gnu::always_inline]] constexpr bool step(const auto& p, int pc) {
       auto n = p.code[pc];

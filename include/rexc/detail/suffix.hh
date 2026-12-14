@@ -68,7 +68,7 @@ struct Suffix {
         break;
       }
       Interval r(p.sets[b.a]);
-      if (r.lo != r.hi || !p.sets[body].has(r.lo) || used == sizeof(literal))
+      if (r.lo != r.hi || !p.sets[body].has(r.lo) || used >= sizeof(literal))
         return;
       literal[used++] = char(r.lo);
       pc = b.b;

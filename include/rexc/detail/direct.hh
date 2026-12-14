@@ -31,9 +31,9 @@ struct Direct {
       auto rest = c.pattern.substr(c.pos);
       if (rest.starts_with(R"(\b)") || rest.starts_with("(?i")) return false;
       if (c.take('(')) {
-        if (depth == 63) return false;
+        if (depth >= std::size(stack)) return false;
         int id = c.open_group();
-        if (id > 8) return false;
+        if (size_t(id) >= offsets.size() / 2) return false;
         if (id) offsets[2 * id] = length;
         stack[depth++] = id;
         continue;
@@ -68,7 +68,8 @@ struct Direct {
         repeat = c.number();
         if (!c.take('}')) return false;
       }
-      if (repeat > 64 - length) return false;
+      if (length > std::size(ranges) || repeat > std::size(ranges) - length)
+        return false;
       if (repeat && r.lo == r.hi)
         filter.add(r.lo, length);
       else

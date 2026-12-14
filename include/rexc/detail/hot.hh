@@ -15,6 +15,7 @@ struct HotLoops {
     unsigned char members[4][256];
 
     void build(const Program& p, const unsigned char* classes, unsigned length) {
+      if (!length || length > std::size(members)) return;
       kernel.begin();
       auto top = kernel.code.size();
       size_t exits[5];
@@ -47,8 +48,12 @@ struct HotLoops {
 
   [[gnu::noinline]] size_t skip(const Program& p, const unsigned char* classes,
                                 unsigned length, View tail) {
+    if (!length || length > 4 || p.width <= 0 || p.width > 64) return 0;
     std::uint32_t key = 1;
-    for (unsigned i = 0; i < length; ++i) key = key * 64 + classes[i];
+    for (unsigned i = 0; i < length; ++i) {
+      if (classes[i] >= p.width) return 0;
+      key = key * 64 + classes[i];
+    }
     auto& slot = entries[(key * 2654435761u) >> 28];
     auto entry = slot.load(std::memory_order_acquire);
     if (!entry) {

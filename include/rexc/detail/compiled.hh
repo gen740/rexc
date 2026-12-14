@@ -66,7 +66,7 @@ struct Compiled {
     size_t n = 0;
     while (pc && Candidate::plus(program, pc) < 0) {
       auto inst = program.code[pc];
-      if (inst.op != Op::byte || n == sizeof(literal)) return;
+      if (inst.op != Op::byte || n >= sizeof(literal)) return;
       Interval r(program.sets[inst.a]);
       if (r.lo != r.hi) return;
       literal[n++] = char(r.lo);
@@ -350,7 +350,7 @@ struct Compiled {
   // capture offsets. On budget exhaustion resume at the next untried start.
   bool tagged_match(View s, Mode mode, size_t& start, Capture* out) const {
     if (start > s.size()) return true;
-    size_t tags[18];
+    size_t tags[inline_tags];
     size_t budget = s.size() - start;
     while (start <= s.size()) {
       if (mode == Mode::search) {
@@ -493,7 +493,11 @@ struct Compiled {
         for (int pc = program.entry; pc; pc = program.code[pc].b) {
           auto n = program.code[pc];
           if (n.op == Op::byte) ++pos;
-          if (n.op == Op::save) offsets[n.a] = pos;
+          if (n.op == Op::save) {
+            if (!valid_tag(n.a, program.names.size()))
+              throw Error{0, "invalid fixed tag"};
+            offsets[n.a] = pos;
+          }
         }
       }
     }

@@ -32,7 +32,9 @@ struct Kernel : TargetCode {
 
   bool publish() {
 #ifdef REXC_DETAIL_NATIVE
-    if (image || code.empty() || code.size() > pages::mapping_size) return false;
+    if (image || failed || furthest >= code.size() || code.empty() ||
+        code.size() > pages::mapping_size)
+      return false;
     bool failed = false;
     image = pages::publish(code.data(), code.size(), failed);
     return image != nullptr;

@@ -28,7 +28,7 @@ struct Alternatives {
     bool has_tail = false;
     while (pc) {
       n = p.code[pc];
-      if (n.op != Op::byte || used == limit) return false;
+      if (n.op != Op::byte || used >= std::size(bytes)) return false;
       auto branch = p.code[n.b];
       if (branch.op == Op::alt && branch.b == 0) {
         auto loop = p.code[branch.a];
@@ -44,7 +44,9 @@ struct Alternatives {
       bytes[used++] = static_cast<char>(range.lo);
       pc = n.b;
     }
-    if (used == first || (count && extended != has_tail)) return false;
+    if (size_t(count) >= std::size(lengths) || used - first > UINT8_MAX ||
+        used == first || (count && extended != has_tail))
+      return false;
     extended = has_tail;
     if (count && bytes[used - 1] != suffix) common = false;
     first_bytes.set(static_cast<unsigned char>(bytes[first]));
@@ -63,7 +65,7 @@ struct Alternatives {
     bool ready = false, capitals = false;
 
     constexpr void build(const Alternatives& a) {
-      if (a.count > 8) return;
+      if (size_t(a.count) > std::size(offsets)) return;
       capitals = true;
       int offset = 0;
       for (int i = 0; i < a.count; ++i) {

@@ -39,7 +39,7 @@ struct LazySearch {
       return (dst.count && !dst.pc[dst.count - 1]) ||
              close(p, dst, e, seen, n.b, origin);
     }
-    if ((n.op != Op::byte && n.op != Op::accept) || dst.count == slots)
+    if ((n.op != Op::byte && n.op != Op::accept) || dst.count >= slots)
       return false;
     dst.pc[dst.count] = Byte(pc);
     e.origin[dst.count++] = origin;
@@ -54,7 +54,7 @@ struct LazySearch {
           std::equal(s.pc, s.pc + s.count, t.pc))
         return i;
     }
-    if (used == states) return -1;
+    if (used >= states || width < 1 || width > 64) return -1;
     state[used] = s;
     std::fill_n(lookup[used], width, 0);
     return used++;
@@ -128,8 +128,9 @@ struct LazySearch {
     int next = id;
     unsigned length = 0;
     do {
-      if (length == 4) return 0;
+      if (length >= std::size(path) || tail.size() < 4 * (length + 1)) return 0;
       auto cls = p.classes[Byte(tail[length])];
+      if (cls >= p.width) return 0;
       auto ix = lookup[next][cls];
       if (!ix) return 0;
       path[length] = &edge[ix - 1];
@@ -183,7 +184,8 @@ struct LazySearch {
     State initial{};
     Edge seed;
     Bits seen;
-    if (p.width > 64 || p.names.size() != 1 || start > s.size() ||
+    if (p.code.size() > limit || p.width < 1 || p.width > 64 ||
+        p.names.size() != 1 || start > s.size() ||
         !close(p, initial, seed, seen, p.entry, slots))
       return false;
     Bits initials;
@@ -200,6 +202,7 @@ struct LazySearch {
     if (!skip || starts.a >= 0 || !delimiter.inspect(p, p.entry, range, 0))
       delimiter.byte = -1;
     int id = cache.intern(initial, p.width);
+    if (id < 0) return false;
     size_t offsets[2][slots + 1];
     std::fill_n(offsets[0], initial.count, start);
     size_t bank = 0, begin = View::npos, end = 0;
@@ -225,9 +228,10 @@ struct LazySearch {
         }
       }
       auto c = static_cast<Byte>(s[pos]);
+      if (p.classes[c] >= p.width) return false;
       auto& ix = cache.lookup[id][p.classes[c]];
       if (!ix) {
-        if (cache.transitions == edges ||
+        if (cache.transitions >= edges ||
             !cache.advance(p, id, c, cache.edge[cache.transitions])) {
           if (resume) {
             resume->pos = pos;

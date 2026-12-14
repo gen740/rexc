@@ -61,7 +61,7 @@ struct Delimited {
     while (p.code[pc].op == Op::byte && Candidate::plus(p, pc) < 0) {
       auto n = p.code[pc];
       Interval r(p.sets[n.a]);
-      if (used == sizeof(marker) || r.lo != r.hi) return;
+      if (used >= sizeof(marker) || r.lo != r.hi) return;
       marker[used++] = char(r.lo);
       pc = n.b;
     }
@@ -91,7 +91,7 @@ struct Delimited {
     if (!Candidate::disjoint(p.sets[body], outside)) return;
     for (pc = next; pc; pc = p.code[pc].b) {
       auto opt = p.code[pc];
-      if (opt.op != Op::alt || count == 4) return;
+      if (opt.op != Op::alt || count >= std::size(fields)) return;
       auto open = p.code[opt.a];
       if (open.op != Op::byte) return;
       int content = star(p, open.b);

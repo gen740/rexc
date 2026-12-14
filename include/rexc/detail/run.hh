@@ -51,6 +51,9 @@ constexpr void straight_match(const auto& p, View text, Mode mode, size_t start,
         auto n = p.code[j];
         if (n.op == Op::byte) ++pos;
         if (n.op == Op::save) {
+          if (!valid_tag(n.a, p.names.size()) ||
+              size_t(n.a) / 2 >= std::size(opens))
+            throw Error{0, "invalid straight tag"};
           auto id = n.a / 2;
           if (n.a % 2 == 0)
             opens[id] = pos;
@@ -132,6 +135,7 @@ struct Runner {
       case Op::alt:
         return visit(n.a, regs) || visit(n.b, regs);
       case Op::save: {
+        if (!valid_tag(n.a, p.names.size())) throw Error{0, "invalid NFA tag"};
         auto old = regs[n.a];
         regs[n.a] = pos;
         bool stop = visit(n.b, regs);
@@ -141,6 +145,8 @@ struct Runner {
       case Op::byte:
         if (pos < text.size() &&
             p.sets[n.a].has(static_cast<unsigned char>(text[pos]))) {
+          if (size_t(count) >= p.code.size())
+            throw Error{0, "pending thread limit exceeded"};
           std::copy_n(regs, stride,
                       banks + ((1 - bank) * p.code.size() + count) * stride);
           pending[1 - bank][count++] = n.b;
@@ -222,10 +228,15 @@ constexpr void execute(const P& p, View text, Mode mode, size_t start,
                        size_t* scratch, Capture* out, Candidate candidate = {},
                        const LazySearch::Resume* resume = nullptr) {
   if (start > text.size()) return;
+  if (!p.names.size() || p.names.size() > 33 || p.code.size() > limit)
+    throw Error{0, "invalid small program"};
   Runner<P> runner{p, text, mode, scratch, out, 2 * p.names.size(), start, {}};
   if (resume && resume->pos != View::npos) {
     // Only capture-free searches enter the lazy cache. Restore the
     // higher-priority threads and keep any lower-priority accepted span.
+    if (p.names.size() != 1 || size_t(resume->count) > std::size(resume->pc) ||
+        size_t(resume->count) > p.code.size() || resume->pos > text.size())
+      throw Error{0, "invalid NFA resume"};
     runner.pos = resume->pos;
     runner.count = resume->count;
     for (int i = 0; i < resume->count; ++i) {

@@ -8,14 +8,16 @@ namespace rexc::detail {
 // The DFA verifies correlations between alternatives after filtering.
 struct Window {
   Filter filter;
-  unsigned char tags[18]{};
+  unsigned char tags[inline_tags]{};
   unsigned char length = 0;
   bool anchored = false;
 
   constexpr Window() = default;
 
   constexpr explicit Window(const auto& p) {
-    if (p.straight || p.names.size() > 9 || p.names.size() == 1) return;
+    if (p.code.size() > limit || p.straight ||
+        p.names.size() > std::size(tags) / 2 || p.names.size() <= 1)
+      return;
     auto entry = p.entry;
     if (p.code[entry].op == Op::begin) {
       anchored = true;
@@ -33,6 +35,7 @@ struct Window {
       if (n.op == Op::byte)
         ++widths[i];
       else if (n.op == Op::save) {
+        if (!valid_tag(n.a, p.names.size())) return;
         auto bit = 1u << n.a;
         if (saved[i] & bit) return;
         saved[i] |= bit;
