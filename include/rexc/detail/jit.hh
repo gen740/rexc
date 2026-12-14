@@ -23,25 +23,43 @@ namespace rexc::detail {
 namespace pages {
 
 constexpr size_t mapping_size = 16384;
+
 // One idle RX mapping per process. A writer takes exclusive ownership before
 // switching to RW. A live regex never shares its page with another writer.
-inline constinit std::atomic<void*> idle{nullptr};
+// Keep the old code size and mapping together. Never wait on another
+// compiler or hold the guard while asking the OS to change permissions.
+struct Page {
+  void* address = nullptr;
+  size_t dirty = mapping_size;
+};
 
-inline void* acquire() {
-  if (auto* mem = idle.exchange(nullptr, std::memory_order_acquire)) {
-    if (mprotect(mem, mapping_size, PROT_READ | PROT_WRITE) == 0) return mem;
-    munmap(mem, mapping_size);
+inline constinit Page idle;
+inline constinit std::atomic_flag busy{};
+
+inline Page acquire() {
+  if (!busy.test_and_set(std::memory_order_acquire)) {
+    auto page = idle;
+    idle = {};
+    busy.clear(std::memory_order_release);
+    if (page.address) {
+      if (mprotect(page.address, mapping_size, PROT_READ | PROT_WRITE) == 0)
+        return page;
+      munmap(page.address, mapping_size);
+    }
   }
   void* mem = mmap(nullptr, mapping_size, PROT_READ | PROT_WRITE,
                    MAP_PRIVATE | MAP_ANON, -1, 0);
-  return mem == MAP_FAILED ? nullptr : mem;
+  return {mem == MAP_FAILED ? nullptr : mem, mapping_size};
 }
 
-inline void recycle(void* mem) {
-  void* empty = nullptr;
-  if (!idle.compare_exchange_strong(empty, mem, std::memory_order_release,
-                                    std::memory_order_relaxed))
-    munmap(mem, mapping_size);
+inline void recycle(void* mem, size_t bytes) {
+  if (!busy.test_and_set(std::memory_order_acquire)) {
+    bool available = !idle.address;
+    if (available) idle = {mem, bytes};
+    busy.clear(std::memory_order_release);
+    if (available) return;
+  }
+  munmap(mem, mapping_size);
 }
 
 }  // namespace pages
@@ -231,7 +249,7 @@ class Native {
 
   void reset() {
 #ifdef REXC_NATIVE_DFA
-    if (image) pages::recycle(image);
+    if (image) pages::recycle(image, bytes);
 #endif
     image = nullptr;
     bytes = 0;
@@ -243,7 +261,7 @@ class Native {
     reset();
     state = JitStatus::unsupported;
 #ifdef REXC_NATIVE_DFA
-    void* mem = pages::acquire();
+    auto [mem, dirty] = pages::acquire();
     if (!mem) {
       state = JitStatus::allocation_failed;
       return;
@@ -259,14 +277,15 @@ class Native {
       munmap(mem, pages::mapping_size);
       return;
     }
-    // A reused image may contain a longer previous program. Trap on any
-    // accidental fall-through before publishing the new RX mapping.
+    // A new page needs a full trap tail. Reused bytes beyond the previous
+    // code are already traps. Only overwrite and flush the changed prefix.
+    size_t changed = std::max(n, dirty);
 #if defined(__x86_64__)
-    std::fill_n(static_cast<unsigned char*>(mem) + n, pages::mapping_size - n,
+    std::fill_n(static_cast<unsigned char*>(mem) + n, changed - n,
                 0xcc);  // int3
 #else
     std::fill(static_cast<arm64::Word*>(mem) + n / sizeof(arm64::Word),
-              static_cast<arm64::Word*>(mem) + arm64::capacity,
+              static_cast<arm64::Word*>(mem) + changed / sizeof(arm64::Word),
               0xd4200000u);  // brk #0
 #endif
     if (mprotect(mem, pages::mapping_size, PROT_READ | PROT_EXEC) != 0) {
@@ -275,7 +294,7 @@ class Native {
       return;
     }
     __builtin___clear_cache(static_cast<char*>(mem),
-                            static_cast<char*>(mem) + pages::mapping_size);
+                            static_cast<char*>(mem) + changed);
     image = mem;
     bytes = n;
     state = JitStatus::ready;

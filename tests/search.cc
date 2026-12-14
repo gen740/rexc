@@ -36,6 +36,44 @@ void compare(const std::string& text, size_t start) {
 }
 
 int main() {
+  // Compare offsets and every capture with the unfiltered ordered runner.
+  static_assert(rexc::regex<"^.bc(d|e)">.search("xbcdZ").group<1>() == "d");
+  static_assert(!rexc::regex<"^zbc(d|e)">.search_from("zbcd", 1));
+  static_assert(
+      rexc::regex<"((?:ABCA|ACBA)([01]{2}))">.search("ABBA10ACBA01").group<2>() ==
+      "01");
+  static_assert(rexc::regex<".*.*=.*">.search("x\na=b\nc").view() == "a=b");
+  static_assert(rexc::regex<R"([a-z]+://[a-z]+[a-z/]+(?:\?[0-9]*)?)">.search("x://q x://a/?12!").view()=="x://a/?12");
+  for (auto text : {"", "abc", "zbce!", "zbcf", "zbcde", "Xabcde",
+                    "x\na=b=c\nzz", "==\nx", "x://q x://a/?12!", "x://zz?#z",
+                    "aa://zz//?#", "ba://a/c?12#qq", "x://zz//zz://a/"}) {
+    for (size_t start = 0; start <= View(text).size() + 1; ++start) {
+      compare<"^zbc(d|e)">(text, start);
+      compare<"^.bc(d|e)">(text, start);
+      compare<"a(b|(c))">(text, start);
+      compare<"a(b|cd)">(text, start);
+      compare<"a(b|c){2}">(text, start);
+      compare<".*.*=.*">(text, start);
+      compare<"[abc]*b[abc]*">(text, start);
+      compare<R"([a-z]+://[a-z]+[a-z/]+(?:\?[0-9]*)?(?:#[a-z]*)?)">(text, start);
+      compare<"a+:b+c+">(text, start);
+    }
+  }
+  for (size_t n = 0; n < 96; ++n) {
+    std::string s(n, '!');
+    s += "axxaACCA11ABCA10aBcAbC";
+    compare<"((?:ABCA|ACBA)([01]{2}))">(s, n / 2);
+    compare<"(?i)abc">(s, n / 2);
+    compare<"(?i)[A-Z]a.c">(s, 0);
+    compare<"(?i)(abc)">(s, 0);
+    compare<"(?i)aa">(std::string(n, 'a') + "AA", n / 2);
+    std::string sparse(600 + n, 'x');
+    sparse += "42z55b";
+    compare<"(?:[0-4]a|[5-9]b)">(sparse, 0);
+    compare<"(?:[0-4]+|[5-9]+)b">(sparse, 7);
+    compare<"(?:[0-4]a|[6-9]b)">(sparse, 15);
+    compare<"(?:[0-4]a|[5-9]b)?">(sparse, 0);
+  }
   // Exhaust every lane, including overlapping false hits, the last legal
   // two-stream load, and a high byte that is negative on signed-char hosts.
   for (size_t width : {15, 16, 17, 31, 32, 33, 63, 64, 65, 128, 129}) {

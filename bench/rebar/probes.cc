@@ -29,17 +29,13 @@ S greedy_suffix(S text) {
   return rexc::regex<"[a-zA-Z]+ing">.search(text).view();
 }
 
-S one_class(S text) {
-  return rexc::regex<"[abcdw]">.search(text).view();
-}
+S one_class(S text) { return rexc::regex<"[abcdw]">.search(text).view(); }
 
 S ambiguous(S text) {
   return rexc::regex<"[abc]{2,8}bc|a+b">.search(text).view();
 }
 
-S pair_filter(S text) {
-  return rexc::regex<"aqj">.search(text).view();
-}
+S pair_filter(S text) { return rexc::regex<"aqj">.search(text).view(); }
 
 S bounded_quotes(S text) {
   return rexc::regex<R"(["'][^"']{0,30}[?!.]["'])">.search(text).view();
@@ -48,3 +44,15 @@ S bounded_quotes(S text) {
 S captured_tail(S text) {
   return rexc::regex<".bc(d|e)*$">.search(text).group<1>();
 }
+
+S folded(S text) { return rexc::regex<"(?i)Sherlock">.search(text).view(); }
+
+S tagged_window(S text) {
+  return rexc::regex<"((?:ASIA|AKIA|AROA|AIDA)([A-Z0-7]{16}))">.search(text).group<2>();
+}
+
+S digit_start(S text) {
+  return rexc::regex<"(?:[0-4]a|[5-9]b)">.search(text).view();
+}
+
+S delimited(S text) { return rexc::regex<".*.*=.*">.search(text).view(); }

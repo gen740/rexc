@@ -1,9 +1,11 @@
 #pragma once
 #include <string>
 
+#include "delimited.hh"
 #include "jit.hh"
 #include "run.hh"
 #include "suffix.hh"
+#include "window.hh"
 
 namespace rexc::detail {
 
@@ -139,6 +141,8 @@ struct Compiled {
   Filter filter;
   Alternatives alternatives;
   ClassRun run;
+  Window window;
+  Delimited delimited;
   Sequence sequence;
   Suffix suffix;
   std::array<size_t, 18> offsets{};
@@ -170,7 +174,13 @@ struct Compiled {
     run = ClassRun(program);
     if (!program.straight) {
       sequence = Sequence(program);
-      if (!sequence.valid) suffix = Suffix(program);
+      if (!sequence.valid) {
+        suffix = Suffix(program);
+        if (!suffix.length) {
+          window = Window(program);
+          delimited = Delimited(program);
+        }
+      }
     }
     if (program.straight) {
       filter = fixed_filter(program);

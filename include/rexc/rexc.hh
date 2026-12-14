@@ -63,6 +63,8 @@ struct StaticRegex {
   static constexpr detail::ClassRun class_run{program};
   static constexpr detail::Sequence sequence{program};
   static constexpr detail::Suffix suffix{program};
+  static constexpr detail::Window window{program};
+  static constexpr detail::Delimited delimited{program};
   static constexpr bool specialize = program.straight && program.length <= 32;
   constexpr StaticMatch<P> run(std::string_view, detail::Mode,
                                std::size_t) const;
@@ -344,6 +346,11 @@ constexpr StaticMatch<P> StaticRegex<P>::run(std::string_view s,
   } else if constexpr (program.straight) {
     constexpr auto filter = detail::fixed_filter(program);
     detail::straight_match(program, s, mode, start, m.values.data(), filter);
+  } else if (window.length) {
+    window.match(program, s, mode, start, m.values.data());
+  } else if (mode == detail::Mode::search && delimited.length) {
+    auto v = delimited.search(program, s, start);
+    if (!v.empty()) m.values[0] = v;
   } else if (mode == detail::Mode::search && suffix.length) {
     auto v = suffix.search(program, s, start);
     if (!v.empty()) m.values[0] = v;
@@ -381,8 +388,13 @@ inline bool Regex::test(std::string_view s) const {
 inline Match Regex::run(std::string_view s, detail::Mode mode, std::size_t start,
                         Captures* caps) const {
   Match m;
-  m.owner = data;
   const auto& p = data->program;
+  if (data->window.length) {
+    data->window.match(p, s, mode, start, m.small.data());
+    if (m.small[0]) m.owner = data;
+    return m;
+  }
+  m.owner = data;
   auto n = p.names.size();
   if (mode == detail::Mode::full &&
       (n == 1 || (p.straight && n <= m.small.size()))) {
@@ -419,6 +431,9 @@ inline Match Regex::run(std::string_view s, detail::Mode mode, std::size_t start
              data->run.tail >= 0 && p.straight && data->filter.byte < 0) {
     auto pos = data->run.locate(p, s, start);
     if (pos != std::string_view::npos) m.small[0] = s.substr(pos, 1);
+  } else if (mode == detail::Mode::search && data->delimited.length) {
+    auto v = data->delimited.search(p, s, start);
+    if (!v.empty()) m.small[0] = v;
   } else if (mode == detail::Mode::search && data->suffix.length) {
     auto v = data->suffix.search(p, s, start);
     if (!v.empty()) m.small[0] = v;

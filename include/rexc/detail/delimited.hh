@@ -1,0 +1,130 @@
+#pragma once
+#include "sequence.hh"
+
+namespace rexc::detail {
+
+// Recognize two capture-free shapes in which a required byte determines
+// the earliest eligible start, with no need to retry a variable-length body.
+struct Delimited {
+  int head = -1, body = -1, rest = -1;
+
+  struct Field {
+    int opener, content;
+  };
+
+  Field fields[4]{};
+  unsigned count = 0;
+  char marker[8]{};
+  unsigned length = 0;
+  int excluded = -1;
+
+  static constexpr int star(const auto& p, int pc) {
+    auto n = p.code[pc];
+    if (n.op != Op::alt) return -1;
+    auto child = p.code[n.a];
+    return child.op == Op::byte && child.b == pc ? child.a : -1;
+  }
+
+  constexpr Delimited() = default;
+
+  constexpr explicit Delimited(const auto& p) {
+    if (p.straight || p.names.size() != 1) return;
+    int pc = p.entry;
+    // C* C* ... x C* where x is in C. Consecutive stars over the
+    // same class consume exactly the same spans as a single greedy star.
+    head = star(p, pc);
+    if (head >= 0) {
+      do {
+        pc = p.code[pc].b;
+      } while (star(p, pc) == head);
+      auto x = p.code[pc];
+      if (x.op != Op::byte || star(p, x.b) != head || p.code[x.b].b) return;
+      Interval r(p.sets[x.a]);
+      if (r.lo == r.hi && p.sets[head].has(r.lo)) {
+        auto outside = p.sets[head];
+        outside.invert();
+        Interval stop(outside);
+        if (stop.lo == stop.hi) excluded = stop.lo;
+        marker[0] = char(r.lo);
+        length = 1;
+      }
+      return;
+    }
+    // A+ literal B+ C+ (D E*)?... with B a subset of C. The body
+    // succeeds iff the first two bytes match B and C. Later fields are
+    // optional, so consuming the maximal C run never precludes success.
+    int next = Candidate::plus(p, pc);
+    if (next < 0) return;
+    head = p.code[pc].a;
+    pc = next;
+    unsigned used = 0;
+    while (p.code[pc].op == Op::byte && Candidate::plus(p, pc) < 0) {
+      auto n = p.code[pc];
+      Interval r(p.sets[n.a]);
+      if (used == sizeof(marker) || r.lo != r.hi) return;
+      marker[used++] = char(r.lo);
+      pc = n.b;
+    }
+    if (!used || p.sets[head].has((unsigned char)marker[0])) return;
+    next = Candidate::plus(p, pc);
+    if (next < 0) return;
+    body = p.code[pc].a;
+    pc = next;
+    next = Candidate::plus(p, pc);
+    if (next < 0) return;
+    rest = p.code[pc].a;
+    auto outside = p.sets[rest];
+    outside.invert();
+    if (!Candidate::disjoint(p.sets[body], outside)) return;
+    for (pc = next; pc; pc = p.code[pc].b) {
+      auto opt = p.code[pc];
+      if (opt.op != Op::alt || count == 4) return;
+      auto open = p.code[opt.a];
+      if (open.op != Op::byte) return;
+      int content = star(p, open.b);
+      if (content < 0 || p.code[open.b].b != opt.b) return;
+      fields[count++] = {open.a, content};
+    }
+    length = used;
+  }
+
+  constexpr View search(const auto& p, View s, size_t start) const {
+    auto in = [&](int set, size_t i) {
+      return p.sets[set].has((unsigned char)s[i]);
+    };
+    for (size_t i = start; i < s.size(); ++i) {
+      i = s.find(marker[0], i);
+      if (i == View::npos) break;
+      size_t first = i;
+      if (body < 0) {
+        if (excluded >= 0) {
+          auto before = s.substr(start, i - start).rfind(char(excluded));
+          first = before == View::npos ? start : start + before + 1;
+          auto end = s.find(char(excluded), i + 1);
+          return s.substr(first, end == View::npos ? View::npos : end - first);
+        }
+        while (first > start && in(head, first - 1)) --first;
+        size_t end = i + 1;
+        while (end < s.size() && in(head, end)) ++end;
+        return s.substr(first, end - first);
+      }
+      if (i == start || s.size() - i < length + 2 || !in(head, i - 1) ||
+          !s.substr(i).starts_with(View(marker, length)))
+        continue;
+      size_t end = i + length;
+      if (!in(body, end) || !in(rest, end + 1)) continue;
+      while (first > start && in(head, first - 1)) --first;
+      end += 2;
+      while (end < s.size() && in(rest, end)) ++end;
+      for (unsigned j = 0; j < count && end < s.size(); ++j) {
+        if (!in(fields[j].opener, end)) continue;
+        ++end;
+        while (end < s.size() && in(fields[j].content, end)) ++end;
+      }
+      return s.substr(first, end - first);
+    }
+    return {};
+  }
+};
+
+}  // namespace rexc::detail

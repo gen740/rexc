@@ -38,10 +38,32 @@ struct Interval {
 
 // With a gap, both bytes must match at their respective offsets. Without
 // a gap, either byte starts a candidate. The caller bounds both loads.
-template <bool Either>
+template <bool Either, bool Fold = false>
 inline size_t scan_pair(View s, size_t i, size_t last, int a, int b,
                         size_t gap = 0) {
   const char x = char(a), y = char(b);
+  constexpr int bit = Fold ? 32 : 0;
+#ifdef REXC_NEON_SCAN
+  auto load = [](const std::uint8_t* p) {
+    return vorrq_u8(vld1q_u8(p), vdupq_n_u8(Fold ? 32 : 0));
+  };
+#elif defined(REXC_SSSE3_SCAN)
+  auto load = [](const char* p) {
+    return _mm_or_si128(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p)),
+                        _mm_set1_epi8(Fold ? 32 : 0));
+  };
+#ifdef __AVX2__
+  auto wide = [](const char* p) {
+    return _mm256_or_si256(
+        _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p)),
+        _mm256_set1_epi8(Fold ? 32 : 0));
+  };
+#endif
+#elif defined(REXC_WASM_SCAN)
+  auto load = [](const char* p) {
+    return wasm_v128_or(wasm_v128_load(p), wasm_i8x16_splat(Fold ? 32 : 0));
+  };
+#endif
 #if defined(REXC_NEON_SCAN) || defined(REXC_SSSE3_SCAN) || \
     defined(REXC_WASM_SCAN)
 #if defined(REXC_NEON_SCAN)
@@ -49,8 +71,8 @@ inline size_t scan_pair(View s, size_t i, size_t last, int a, int b,
     // Reduce four independent blocks together on long candidate-free spans.
     // Recheck a positive block in order below to recover the exact lane.
     auto mask = [&](const std::uint8_t* ptr) {
-      return vandq_u8(vceqq_u8(vld1q_u8(ptr), vdupq_n_u8(a)),
-                      vceqq_u8(vld1q_u8(ptr + gap), vdupq_n_u8(b)));
+      return vandq_u8(vceqq_u8(load(ptr), vdupq_n_u8(a)),
+                      vceqq_u8(load(ptr + gap), vdupq_n_u8(b)));
     };
     for (; i <= last && last - i >= 63; i += 64) {
       auto ptr = reinterpret_cast<const std::uint8_t*>(s.data() + i);
@@ -62,10 +84,8 @@ inline size_t scan_pair(View s, size_t i, size_t last, int a, int b,
 #elif defined(REXC_SSSE3_SCAN) && defined(__AVX2__)
   for (; i <= last && last - i >= 31; i += 32) {
     const char* ptr = s.data() + i;
-    auto lo = _mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i*)ptr),
-                                _mm256_set1_epi8(x));
-    auto hi = _mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i*)(ptr + gap)),
-                                _mm256_set1_epi8(y));
+    auto lo = _mm256_cmpeq_epi8(wide(ptr), _mm256_set1_epi8(x));
+    auto hi = _mm256_cmpeq_epi8(wide(ptr + gap), _mm256_set1_epi8(y));
     unsigned bits = _mm256_movemask_epi8(Either ? _mm256_or_si256(lo, hi)
                                                 : _mm256_and_si256(lo, hi));
     if (bits) return i + std::countr_zero(bits);
@@ -74,23 +94,21 @@ inline size_t scan_pair(View s, size_t i, size_t last, int a, int b,
   for (; i <= last && last - i >= 15; i += 16) {
     const char* ptr = s.data() + i;
 #ifdef REXC_NEON_SCAN
-    auto lo = vceqq_u8(vld1q_u8((const uint8_t*)ptr), vdupq_n_u8(a));
-    auto hi = vceqq_u8(vld1q_u8((const uint8_t*)ptr + gap), vdupq_n_u8(b));
+    auto lo = vceqq_u8(load((const uint8_t*)ptr), vdupq_n_u8(a));
+    auto hi = vceqq_u8(load((const uint8_t*)ptr + gap), vdupq_n_u8(b));
     auto mask = Either ? vorrq_u8(lo, hi) : vandq_u8(lo, hi);
     auto bits = vget_lane_u64(
         vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(mask), 4)), 0);
     if (bits) return i + std::countr_zero(bits) / 4;
 #elif defined(REXC_WASM_SCAN)
-    auto lo = wasm_i8x16_eq(wasm_v128_load(ptr), wasm_i8x16_splat(x));
-    auto hi = wasm_i8x16_eq(wasm_v128_load(ptr + gap), wasm_i8x16_splat(y));
+    auto lo = wasm_i8x16_eq(load(ptr), wasm_i8x16_splat(x));
+    auto hi = wasm_i8x16_eq(load(ptr + gap), wasm_i8x16_splat(y));
     auto bits = wasm_i8x16_bitmask(Either ? wasm_v128_or(lo, hi)
                                           : wasm_v128_and(lo, hi));
     if (bits) return i + std::countr_zero(bits);
 #else
-    auto lo =
-        _mm_cmpeq_epi8(_mm_loadu_si128((const __m128i*)ptr), _mm_set1_epi8(x));
-    auto hi = _mm_cmpeq_epi8(_mm_loadu_si128((const __m128i*)(ptr + gap)),
-                             _mm_set1_epi8(y));
+    auto lo = _mm_cmpeq_epi8(load(ptr), _mm_set1_epi8(x));
+    auto hi = _mm_cmpeq_epi8(load(ptr + gap), _mm_set1_epi8(y));
     unsigned bits =
         _mm_movemask_epi8(Either ? _mm_or_si128(lo, hi) : _mm_and_si128(lo, hi));
     if (bits) return i + std::countr_zero(bits);
@@ -98,7 +116,8 @@ inline size_t scan_pair(View s, size_t i, size_t last, int a, int b,
   }
 #endif
   for (; i <= last; ++i)
-    if (Either ? (s[i] == x || s[i] == y) : (s[i] == x && s[i + gap] == y))
+    if (Either ? (s[i] == x || s[i] == y)
+               : (char(s[i] | bit) == x && char(s[i + gap] | bit) == y))
       return i;
   return View::npos;
 }
@@ -136,6 +155,7 @@ struct Filter {
   size_t offset = 0;
   int second = -1;
   size_t gap = 0;
+  bool fold = false;
 
   constexpr void add(int value, size_t pos) {
     if (byte < 0) {
@@ -149,6 +169,12 @@ struct Filter {
 
   constexpr size_t next(View s, size_t start, size_t last) const {
     if (byte < 0 || start > last) return start;
+    if (fold) {
+      if (std::is_constant_evaluated()) return start;
+      auto hit = scan_pair<false, true>(s, start + offset, last + offset, byte,
+                                        second, gap);
+      return hit == View::npos ? hit : hit - offset;
+    }
     // Two alternatives at one position use OR instead of two constraints.
     if (second >= 0 && !gap) {
       if (std::is_constant_evaluated()) return start;
@@ -194,8 +220,20 @@ constexpr Filter fixed_filter(const auto& p) {
       auto n = p.code[pc];
       if (n.op != Op::byte) continue;
       Starts starts(p.sets[n.a]);
-      if (starts.b >= 0) return {starts.a, 0, starts.b, 0};
-      break;
+      if (starts.b < 0) break;
+      if (starts.a >= 'A' && starts.a <= 'Z' && starts.b == starts.a + 32) {
+        size_t i = 1;
+        for (int j = n.b; j; j = p.code[j].b) {
+          auto t = p.code[j];
+          if (t.op != Op::byte) continue;
+          Starts pair(p.sets[t.a]);
+          if (pair.a >= 'A' && pair.a <= 'Z' && pair.b == pair.a + 32)
+            filter = {starts.b, 0, pair.b, i, true};
+          ++i;
+        }
+        if (filter.fold) return filter;
+      }
+      return {starts.a, 0, starts.b, 0};
     }
   }
   return filter;
