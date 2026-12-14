@@ -1,5 +1,5 @@
 #pragma once
-#include "compiler.hh"
+#include "scan.hh"
 
 namespace rexc::detail {
 
@@ -89,6 +89,9 @@ struct LazySearch {
     if (p.width > 64 || p.names.size() != 1 || start > s.size() ||
         !close(p, initial, seed, seen, p.entry, slots))
       return false;
+    Starts starts;
+    if (initial.count == 1 && initial.pc[0])
+      starts = Starts(p.sets[p.code[initial.pc[0]].a]);
     int id = cache.intern(initial, p.width);
     size_t offsets[2][slots + 1];
     std::fill_n(offsets[0], initial.count, start);
@@ -101,6 +104,12 @@ struct LazySearch {
         if (current.count == 1) break;
       }
       if (pos == s.size() || !current.count) break;
+      // State zero has a single fresh start when the filter is active.
+      if (!id && starts.a >= 0 && offsets[bank][0] == pos) {
+        pos = starts.next(s, pos);
+        if (pos == View::npos) break;
+        offsets[bank][0] = pos;
+      }
       auto c = static_cast<Byte>(s[pos]);
       auto& ix = cache.lookup[id][p.classes[c]];
       if (!ix) {

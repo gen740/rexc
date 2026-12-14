@@ -10,6 +10,8 @@ struct Suffix {
   char literal[32]{};
   int body = -1, head = -1, tail = -1;
   size_t length = 0, maximum = 0;
+  int marker = -1;
+  Starts delimiters;
   constexpr Suffix() = default;
 
   constexpr explicit Suffix(const auto& p) {
@@ -33,6 +35,25 @@ struct Suffix {
         pc = choice.b;
       }
       if (!maximum || !Candidate::disjoint(p.sets[head], p.sets[body])) return;
+    }
+    // H C{0,n} M T with M a single class inside C. A closing delimiter
+    // identifies the only possible M and no earlier start can cross T.
+    if (head >= 0 && p.code[pc].op == Op::byte) {
+      auto m = p.code[pc];
+      auto t = p.code[m.b];
+      if (t.op == Op::byte && !t.b &&
+          Candidate::disjoint(p.sets[t.a], p.sets[body])) {
+        auto outside = p.sets[body];
+        outside.invert();
+        Starts ends(p.sets[t.a]);
+        if (ends.a >= 0 && Candidate::disjoint(outside, p.sets[m.a])) {
+          marker = m.a;
+          delimiters = ends;
+          tail = t.a;
+          length = 1;
+          return;
+        }
+      }
     }
     size_t used = 0;
     while (pc) {
@@ -58,6 +79,23 @@ struct Suffix {
     auto in = [&](int set, size_t i) {
       return p.sets[set].has(static_cast<unsigned char>(s[i]));
     };
+    if (marker >= 0) {
+      if (s.size() - start < 3) return {};
+      for (size_t i = start + 2; i < s.size(); ++i) {
+        if (!std::is_constant_evaluated()) {
+          i = delimiters.next(s, i);
+          if (i == View::npos) break;
+        } else if (!in(tail, i))
+          continue;
+        if (!in(marker, i - 1)) continue;
+        size_t first = i - 1;
+        while (first > start && i - 1 - first < maximum && in(body, first - 1))
+          --first;
+        if (first > start && in(head, first - 1))
+          return s.substr(first - 1, i + 2 - first);
+      }
+      return {};
+    }
     // Probe the final byte, then verify the complete literal. The search
     // window never extends to the left of the caller's starting position.
     if (s.size() - start < length) return {};

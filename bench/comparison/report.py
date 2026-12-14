@@ -211,4 +211,8 @@ assert "{{" not in page
 if history:
     print(page)
 else:
+    # The standalone report is also opened directly from a checkout.
+    # Its navigation must lead to rendered docs even without tools/site.py.
+    nav = page.split('<nav aria-label="Site">', 1)[1].split("</nav>", 1)[0]
+    assert '.md"' not in nav and 'href="https://gen740.github.io/rexc/">Guide' in nav
     (out / "index.html").write_text(page)

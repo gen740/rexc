@@ -79,11 +79,67 @@ struct Candidate {
   }
 };
 
+// A fixed prefix followed by a repeated, captured byte and an end anchor.
+// When the last prefix byte cannot be in the loop, the maximal trailing
+// run determines a unique alignment, even for an unanchored search.
+struct EndRun {
+  Bits members;
+  int first = 0, length = 0;
+
+  constexpr void build(const auto& p) {
+    if (p.names.size() != 2) return;
+    int pc = p.entry;
+    if (p.code[pc].op == Op::begin) pc = p.code[pc].b;
+    first = pc;
+    int count = 0, last = -1;
+    while (p.code[pc].op == Op::byte) {
+      last = p.code[pc].a;
+      pc = p.code[pc].b;
+      ++count;
+    }
+    auto loop = p.code[pc];
+    if (!count || loop.op != Op::alt || p.code[loop.b].op != Op::end ||
+        p.code[loop.b].b)
+      return;
+    auto open = p.code[loop.a];
+    if (open.op != Op::save || open.a != 2) return;
+    auto branch = p.code[open.b];
+    if (branch.op != Op::alt) return;
+    auto left = p.code[branch.a], right = p.code[branch.b];
+    if (left.op != Op::byte || right.op != Op::byte || left.b != right.b) return;
+    auto close = p.code[left.b];
+    if (close.op != Op::save || close.a != 3 || close.b != pc) return;
+    members = p.sets[left.a];
+    for (int i = 0; i < 4; ++i) members.words[i] |= p.sets[right.a].words[i];
+    if (Candidate::disjoint(p.sets[last], members)) length = count;
+  }
+
+  constexpr void match(const auto& p, View s, bool search, size_t start,
+                       auto* out) const {
+    if (start > s.size() || s.size() - start < size_t(length)) return;
+    size_t boundary = s.size();
+    while (boundary > start + length &&
+           members.has((unsigned char)s[boundary - 1]))
+      --boundary;
+    size_t pos = boundary - length;
+    if ((!search || first != p.entry) && pos != 0) return;
+    int pc = first;
+    for (size_t i = pos; i < boundary; ++i) {
+      auto n = p.code[pc];
+      if (!p.sets[n.a].has((unsigned char)s[i])) return;
+      pc = n.b;
+    }
+    out[0] = s.substr(pos);
+    if (boundary < s.size()) out[1] = s.substr(s.size() - 1);
+  }
+};
+
 // A sequence of bytes, capture tags and greedy single-byte loops/options
 // needs no backtracking if every exit is unambiguous. Reject adjacent
 // nullable choices and any overlap with the next required character.
 struct Sequence {
   Candidate candidate;
+  EndRun end_run;
   bool valid = false;
   // A literal following one optional byte has only two possible offsets.
   unsigned prefix = 0;
@@ -93,6 +149,11 @@ struct Sequence {
 
   constexpr explicit Sequence(const auto& p) : candidate(p) {
     if (p.names.size() > 9 || p.straight || p.run_set >= 0) return;
+    end_run.build(p);
+    if (end_run.length) {
+      valid = true;
+      return;
+    }
     unsigned saved = 0;
     for (int pc = p.entry; pc; pc = p.code[pc].b) {
       auto n = p.code[pc];
@@ -231,6 +292,10 @@ struct Sequence {
   [[gnu::always_inline]] constexpr bool match(const auto& p, View s, bool search,
                                               bool full, size_t start, auto* out,
                                               auto walk) const {
+    if (end_run.length) {
+      end_run.match(p, s, search, start, out);
+      return true;
+    }
     if (!valid || (search && candidate.byte < 0)) return false;
     if (start > s.size()) return true;
     size_t budget = s.size() - start;

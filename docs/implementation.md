@@ -59,6 +59,14 @@ Static patterns use C++20 constant evaluation to determine array sizes.
 Static and dynamic searches share these optimizations. They preserve source
 order for alternatives and greedy repetition within a match.
 
+- [Fixed-width filters](../include/rexc/detail/scan.hh) can compare two
+  required bytes at a fixed distance. The scanner combines their equality
+  masks and verifies surviving windows in order. It checks 32 candidate
+  starts with AVX2 or 16 with NEON, SSSE3 or Wasm SIMD128. The tail uses
+  scalar comparisons. Short windows keep the single-byte filter. If a
+  fixed-width sequence has no mandatory literal and starts with a two-byte
+  class such as `[Ss]`, the filter accepts either initial and then verifies
+  the entire candidate.
 - [Prefix scanning](../include/rexc/detail/scan.hh) handles literal alternatives
   followed by the same non-empty class run. SIMD skips blocks with no possible
   first byte. Candidate prefixes are checked in source order. A standalone
@@ -68,12 +76,20 @@ order for alternatives and greedy repetition within a match.
   one or more times followed by a literal from that class. It finds the
   earliest eligible run and uses its last matching suffix. For a bounded
   optional run between disjoint delimiters, it checks the right delimiter
-  and walks left no farther than the repeat limit.
+  and walks left no farther than the repeat limit. A single required class
+  before the closing delimiter can also use this check when it is a subset
+  of the repeated class.
+- [End-anchored runs](../include/rexc/detail/sequence.hh) recognize a fixed
+  prefix followed by a captured, repeated choice of two single-byte classes
+  and the end anchor. The last prefix byte must be disjoint from the loop.
+  This lets the matcher walk backward once to align the prefix. The capture
+  holds the last iteration and remains unmatched after zero iterations.
 - [Lazy DFA search](../include/rexc/detail/lazy.hh) builds transitions for
   ordered sets of instructions as new byte classes appear. Each transition
   records the source of every surviving start offset. An accepting path
   suppresses new starts and lower-priority paths while higher-priority
-  paths continue. This matters for nested alternatives and greedy repeats.
+  paths continue. When only a fresh start remains and it accepts one or
+  two bytes, the scanner skips directly to the next possible start.
 
 The lazy cache is local to a single runtime search, with no heap allocation
 or shared mutable state. It holds up to 48 states, 32 instructions per state,

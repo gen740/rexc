@@ -21,7 +21,7 @@ before-after-holmes,0,0,0,0,0,0,0
 repeated-class-negation,0,0,0,0,0,0,0
 ing-suffix,0,0,0,0,0,0,0
 ing-suffix-limited-space,0,0,0,0,0,0,0
-quotes,0,0,0,768,768,594933,40688
+quotes,0,0,0,0,0,0,0
 literal,0,0,0,0,0,0,0
 not-literal,0,0,0,0,0,0,0
 match-class,0,0,0,0,0,0,0
@@ -30,8 +30,8 @@ anchored-literal-short-non-match,2,0,0,0,0,0,0
 anchored-literal-long-non-match,2,0,0,0,0,0,0
 anchored-literal-short-match,13,4,128,0,0,0,0
 anchored-literal-long-match,13,4,128,0,0,0,0
-one-pass-short,125,17,544,0,0,0,0
-one-pass-short-not,140,33,1056,0,0,0,0
+one-pass-short,0,0,0,0,0,0,0
+one-pass-short-not,0,0,0,0,0,0,0
 long-needle1,0,0,0,0,0,0,0
 long-needle2,0,0,0,0,0,0,0
 easy0-32,0,0,0,0,0,0,0

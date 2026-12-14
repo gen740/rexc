@@ -29,8 +29,8 @@ memory to `docs/benchmarks/memory.csv`. Prefix both names with `x86-` for
 the Intel run. Keep one copy of `cases.csv` as `external-cases.csv` and one
 of `trace.csv` as `trace.csv`. The trace counts depend on the algorithm
 and word size. The report uses the 64-bit ARM trace for both hosts.
-Retain the historical `external-before.csv`, `pre-lazy.csv` and `pre-scan.csv` files for
-each host. Rebuild the report with `python3 -B bench/comparison/report.py`.
+Retain the historical `external-before.csv`, `pre-lazy.csv`, `pre-pair.csv` and
+`pre-scan.csv` files for each host. Rebuild the report with `python3 -B bench/comparison/report.py`.
 
 ## Standalone runner
 

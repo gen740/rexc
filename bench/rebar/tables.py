@@ -141,6 +141,30 @@ def render(hosts, read, stats, duration, table, cells):
             rows,
         )
         scans += f'<a href="{prefix}pre-scan.csv">Earlier microbenchmarks ↓</a>'
+        prior = samples(read(prefix + "pre-pair.csv"), cases)
+        scans += "<h3>Paired bytes, delimiters and end anchors · dynamic</h3>"
+        rows = ""
+        for k in (
+            "no-match-common",
+            "no-match-really-common",
+            "quotes",
+            "one-pass-short",
+            "one-pass-short-not",
+            "no-match-uncommon",
+            "easy0-32k",
+            "easy0-1mb",
+            "name-sherlock-casei",
+            "the-casei",
+            "twain-insensitive",
+        ):
+            rows += cells(k, delta(prior[k, "rexc"], times[k, "rexc"]))
+        scans += table(["Case", "Before", "After", "Speedup"], rows)
+        scans += f'<a href="{prefix}pre-pair.csv">Previous seven rounds ↓</a>'
+        scans += "<details><summary>All 50 dynamic changes since the previous run</summary>"
+        rows = "".join(
+            cells(k, delta(prior[k, "rexc"], times[k, "rexc"])) for k in cases
+        )
+        scans += table(["Case", "Before", "After", "Speedup"], rows) + "</details>"
         previous = samples(read(prefix + "pre-lazy.csv"), cases)
         rows = ""
         for k in (

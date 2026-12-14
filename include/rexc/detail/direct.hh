@@ -66,7 +66,7 @@ struct Direct {
         if (!c.take('}')) return false;
       }
       if (repeat > 64 - length) return false;
-      if (repeat && filter.byte < 0 && r.lo == r.hi) filter = {r.lo, length};
+      if (repeat && r.lo == r.hi) filter.add(r.lo, length);
       for (size_t i = 0; i < repeat; ++i) ranges[length++] = byte;
     }
     // Prefer a distinct last byte to a long uniform prefix.

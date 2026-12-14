@@ -1,6 +1,8 @@
 # Search bottlenecks on ARM64 and x86-64
 
-The [report](index.html#external) shows current timings. See [search changes](#assembly) and [historical baselines](#history) for before-and-after measurements. The snippets below are
+The [report](index.html#external) shows current timings. See
+[search changes](#assembly) and [historical baselines](#history) for
+before-and-after measurements. The snippets below are
 selected instructions from the [compiler probes](../../bench/rebar/probes.cc).
 The probes use the public APIs and the same patterns as the extraction tests.
 The comparison uses Apple Clang 21 on M3 Max and GCC 15.2 on i9-9880H.
@@ -85,8 +87,46 @@ builds a transition. Those operations are outside the Thompson visit count.
 | ing-suffix | 2,302,556 | 0 | Last suffix in the earliest eligible run |
 | ing-suffix-limited-space | 15,368,169 | 0 | Bounded reverse check |
 | match-class | 0 | 0 | SIMD class rejection |
-| quotes | 6,677,976 | 0 | Lazy DFA |
+| quotes | 6,677,976 | 0 | Closing delimiter and bounded reverse check |
+| one-pass-short | 125 | 0 | Anchored trailing run |
+| one-pass-short-not | 140 | 0 | Trailing run with an unanchored prefix |
 | ip | 48,107,780 | 0 | Lazy DFA |
+
+**Two-byte filters.** The first byte of both `aqj` and `aei` is common in
+English prose. Testing the first and last bytes at the same time leaves
+only candidate windows with both bytes in the right positions. The middle
+byte must still match. This can help on a dense first byte and do extra
+work when a single byte would have been selective enough.
+
+The ARM64 loop combines four 16-byte blocks before testing whether any
+candidate survived. Clang emits `cmeq.16b` for both streams, `and.16b`
+for each pair and `orr.16b` to combine the masks. A single `umaxv.16b`
+then tests all 64 starts. The scanner rechecks a positive block in order
+to recover the earliest possible start. On x86-64 the scanner first calls the library's
+single-byte search. A miss ends the search. A nearby hit with a mismatched
+second byte switches the rest of the scan to paired comparisons. GCC emits two
+`vpcmpeqb` instructions, `vpand` and `vpmovmskb` for 32 candidate positions.
+The `easy0` cases measure the cost of the filter when the first byte is rare.
+A nearby false hit can mislead this heuristic. On Intel the dynamic
+`no-match-uncommon` case took 1.63 times its previous median.
+
+For ASCII case-insensitive patterns such as `(?i)Sherlock`, no single
+initial byte is mandatory. The scanner can still test for `S` or `s` with
+two comparisons on the same input vector. The full verifier decides which
+candidates match.
+
+**Bounded quotes.** The closing quote must follow a punctuation mark.
+The scanner tests both quote bytes in parallel, checks the preceding
+punctuation, then walks back at most 30 non-quote bytes to find the opener.
+Neither quote belongs to the body class, so a failed opener cannot hide an
+earlier valid start for that closing delimiter.
+
+**Repeated capture before the end anchor.** In `.bc(d|e)*$`, the prefix
+ends with `c`, which cannot belong to the trailing run. Scanning backward
+over `d` and `e` gives a unique boundary. The matcher checks the prefix
+there and requires offset zero for the variant with `^`. Only the last
+iteration supplies the capture. If the classes overlap, this shortcut
+cannot establish a unique boundary and the general matcher remains available.
 
 **Multiple prefixes.** The branches in `Sher[a-z]+|Hol[a-z]+` share a
 trailing class. Blocks containing neither initial can be rejected together.
@@ -126,9 +166,11 @@ tail remain relevant on such small inputs.
 **Lazy DFA.** Ordered instruction subsets retain a mapping of start offsets
 across transitions. A cache hit needs the byte class, an edge lookup and
 offset propagation. In the ARM probe a halfword load (`ldrh`) selects the
-cached edge and indexed loads recover the starts. The quote workload still
-builds 40,688 edges across 768 independent searches. IPv4 builds 720 across
-six. Reusing the cache across iterations is a potential improvement for
+cached edge and indexed loads recover the starts. The [earlier trace](pre-pair-trace.csv)
+recorded 40,688 new edges across 768 independent searches for quotes.
+Skipping to either possible opening byte in the fresh start state still
+leaves the DFA processing each potential quoted span. The current bounded
+scanner bypasses that work. IPv4 still uses the lazy cache. Reusing the cache across iterations is a potential improvement for
 dense workloads. The source-code grep case still uses the general matcher
 for captures and makes 260,548,077 visits.
 

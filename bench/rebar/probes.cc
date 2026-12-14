@@ -36,3 +36,15 @@ S one_class(S text) {
 S ambiguous(S text) {
   return rexc::regex<"[abc]{2,8}bc|a+b">.search(text).view();
 }
+
+S pair_filter(S text) {
+  return rexc::regex<"aqj">.search(text).view();
+}
+
+S bounded_quotes(S text) {
+  return rexc::regex<R"(["'][^"']{0,30}[?!.]["'])">.search(text).view();
+}
+
+S captured_tail(S text) {
+  return rexc::regex<".bc(d|e)*$">.search(text).group<1>();
+}

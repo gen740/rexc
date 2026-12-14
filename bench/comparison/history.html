@@ -4,7 +4,7 @@
 <p><b>Variable captures.</b> For unambiguous sequences, record offsets at field boundaries. Static patterns can turn literal and range tests into direct comparisons.</p>
 <p><b>Search specialization.</b> Scan multiple literal prefixes together or locate a required suffix before checking the surrounding class. Eligible ambiguous searches cache ordered DFA transitions on demand.</p>
 </div>
-<p>The synthetic baseline predates the sequence scanner. The external table covers the later changes to prefix, suffix, character class and lazy DFA search. Dashes mark cases outside the static subset. Speedup is the previous median divided by the current median. Values below 1 indicate a slowdown. These separate runs include normal measurement variation. <a href="../../bench/rebar/probes.cc">Compiler probes</a></p>
+<p>The synthetic baseline predates the sequence scanner. The external tables compare the current build with two earlier runs. The paired-byte table uses the immediately preceding run. The broader search table starts before prefix, suffix, character class and lazy DFA changes. Dashes mark cases outside the static subset. Speedup is the previous median divided by the current median. Values below 1 indicate a slowdown. These separate runs include normal measurement variation. <a href="../../bench/rebar/probes.cc">Compiler probes</a></p>
 {{SCAN_CHANGES}}
 </article>
 <details id="history"><summary>Historical ARM64 compilation and matching baselines</summary>

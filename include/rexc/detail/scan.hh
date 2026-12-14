@@ -11,7 +11,7 @@
 #include <wasm_simd128.h>
 #define REXC_WASM_SCAN
 #elif defined(__SSSE3__) && !defined(REXC_DISABLE_SIMD)
-#include <tmmintrin.h>
+#include <immintrin.h>
 #define REXC_SSSE3_SCAN
 #endif
 
@@ -36,29 +36,169 @@ struct Interval {
   }
 };
 
+// With a gap, both bytes must match at their respective offsets. Without
+// a gap, either byte starts a candidate. The caller bounds both loads.
+template <bool Either>
+inline size_t scan_pair(View s, size_t i, size_t last, int a, int b,
+                        size_t gap = 0) {
+  const char x = char(a), y = char(b);
+#if defined(REXC_NEON_SCAN) || defined(REXC_SSSE3_SCAN) || \
+    defined(REXC_WASM_SCAN)
+#if defined(REXC_NEON_SCAN)
+  if constexpr (!Either) {
+    // Reduce four independent blocks together on long candidate-free spans.
+    // Recheck a positive block in order below to recover the exact lane.
+    auto mask = [&](const std::uint8_t* ptr) {
+      return vandq_u8(vceqq_u8(vld1q_u8(ptr), vdupq_n_u8(a)),
+                      vceqq_u8(vld1q_u8(ptr + gap), vdupq_n_u8(b)));
+    };
+    for (; i <= last && last - i >= 63; i += 64) {
+      auto ptr = reinterpret_cast<const std::uint8_t*>(s.data() + i);
+      auto lo = vorrq_u8(mask(ptr), mask(ptr + 16));
+      auto hi = vorrq_u8(mask(ptr + 32), mask(ptr + 48));
+      if (vmaxvq_u8(vorrq_u8(lo, hi))) break;
+    }
+  }
+#elif defined(REXC_SSSE3_SCAN) && defined(__AVX2__)
+  for (; i <= last && last - i >= 31; i += 32) {
+    const char* ptr = s.data() + i;
+    auto lo = _mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i*)ptr),
+                                _mm256_set1_epi8(x));
+    auto hi = _mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i*)(ptr + gap)),
+                                _mm256_set1_epi8(y));
+    unsigned bits = _mm256_movemask_epi8(Either ? _mm256_or_si256(lo, hi)
+                                                : _mm256_and_si256(lo, hi));
+    if (bits) return i + std::countr_zero(bits);
+  }
+#endif
+  for (; i <= last && last - i >= 15; i += 16) {
+    const char* ptr = s.data() + i;
+#ifdef REXC_NEON_SCAN
+    auto lo = vceqq_u8(vld1q_u8((const uint8_t*)ptr), vdupq_n_u8(a));
+    auto hi = vceqq_u8(vld1q_u8((const uint8_t*)ptr + gap), vdupq_n_u8(b));
+    auto mask = Either ? vorrq_u8(lo, hi) : vandq_u8(lo, hi);
+    auto bits = vget_lane_u64(
+        vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(mask), 4)), 0);
+    if (bits) return i + std::countr_zero(bits) / 4;
+#elif defined(REXC_WASM_SCAN)
+    auto lo = wasm_i8x16_eq(wasm_v128_load(ptr), wasm_i8x16_splat(x));
+    auto hi = wasm_i8x16_eq(wasm_v128_load(ptr + gap), wasm_i8x16_splat(y));
+    auto bits = wasm_i8x16_bitmask(Either ? wasm_v128_or(lo, hi)
+                                          : wasm_v128_and(lo, hi));
+    if (bits) return i + std::countr_zero(bits);
+#else
+    auto lo =
+        _mm_cmpeq_epi8(_mm_loadu_si128((const __m128i*)ptr), _mm_set1_epi8(x));
+    auto hi = _mm_cmpeq_epi8(_mm_loadu_si128((const __m128i*)(ptr + gap)),
+                             _mm_set1_epi8(y));
+    unsigned bits =
+        _mm_movemask_epi8(Either ? _mm_or_si128(lo, hi) : _mm_and_si128(lo, hi));
+    if (bits) return i + std::countr_zero(bits);
+#endif
+  }
+#endif
+  for (; i <= last; ++i)
+    if (Either ? (s[i] == x || s[i] == y) : (s[i] == x && s[i + gap] == y))
+      return i;
+  return View::npos;
+}
+
+struct Starts {
+  int a = -1, b = -1;
+
+  constexpr Starts() = default;
+
+  constexpr explicit Starts(Bits set) {
+    for (int k = 0; k < 4; ++k) {
+      for (auto w = set.words[k]; w; w &= w - 1) {
+        int byte = k * 64 + std::countr_zero(w);
+        if (a < 0)
+          a = byte;
+        else if (b < 0)
+          b = byte;
+        else {
+          a = b = -1;
+          return;
+        }
+      }
+    }
+  }
+
+  size_t next(View s, size_t i) const {
+    if (i >= s.size()) return View::npos;
+    return b < 0 ? s.find(char(a), i)
+                 : scan_pair<true>(s, i, s.size() - 1, a, b);
+  }
+};
+
 struct Filter {
   int byte = -1;
   size_t offset = 0;
+  int second = -1;
+  size_t gap = 0;
 
-  // Return possible match starts, never reading beyond the last full window.
+  constexpr void add(int value, size_t pos) {
+    if (byte < 0) {
+      byte = value;
+      offset = pos;
+    } else if (value != byte || second < 0) {
+      second = value;
+      gap = pos - offset;
+    }
+  }
+
   constexpr size_t next(View s, size_t start, size_t last) const {
     if (byte < 0 || start > last) return start;
+    // Two alternatives at one position use OR instead of two constraints.
+    if (second >= 0 && !gap) {
+      if (std::is_constant_evaluated()) return start;
+      auto hit = scan_pair<true>(s, start + offset, last + offset, byte, second);
+      return hit == View::npos ? hit : hit - offset;
+    }
+    if (!std::is_constant_evaluated() && second >= 0 && last - start >= 32) {
+#ifdef REXC_SSSE3_SCAN
+      // On x86 the system memchr is particularly efficient on sparse
+      // prefixes. Switch to two streams only for a nearby false hit.
+      auto first =
+          s.substr(0, last + offset + 1).find(char(byte), start + offset);
+      if (first == View::npos) return first;
+      if (first - (start + offset) >= 64 || s[first + gap] == char(second))
+        return first - offset;
+      start = first - offset + 1;
+#endif
+      auto hit =
+          scan_pair<false>(s, start + offset, last + offset, byte, second, gap);
+      return hit == View::npos ? hit : hit - offset;
+    }
     const auto end = last + offset + 1;
     auto hit = s.substr(0, end).find(static_cast<char>(byte), start + offset);
-    return hit == View::npos ? View::npos : hit - offset;
+    return hit == View::npos ? hit : hit - offset;
   }
 };
 
 constexpr Filter fixed_filter(const auto& p) {
+  Filter filter;
   size_t pos = 0;
   for (int pc = p.entry; pc; pc = p.code[pc].b) {
     auto n = p.code[pc];
     if (n.op != Op::byte) continue;
     Interval range(p.sets[n.a]);
-    if (range.lo == range.hi) return {range.lo, pos};
+    if (range.lo == range.hi) filter.add(range.lo, pos);
     ++pos;
   }
-  return {};
+  // No singleton survived (for example an ASCII case-folded literal).
+  // A pair of possible starts still rejects most windows without decoding
+  // a single instruction. Standalone classes have their own scanner.
+  if (filter.byte < 0 && pos > 1) {
+    for (int pc = p.entry; pc; pc = p.code[pc].b) {
+      auto n = p.code[pc];
+      if (n.op != Op::byte) continue;
+      Starts starts(p.sets[n.a]);
+      if (starts.b >= 0) return {starts.a, 0, starts.b, 0};
+      break;
+    }
+  }
+  return filter;
 }
 
 // Recognize a required leading byte followed by one repeated ASCII class.
