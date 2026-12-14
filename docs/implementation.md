@@ -3,7 +3,13 @@
 Static and dynamic patterns share [syntax handling](../include/rexc/detail/compiler.hh).
 Both use the same [program representation](../include/rexc/detail/program.hh).
 The [static plan](../include/rexc/detail/static_plan.hh) uses C++20 constant
-evaluation to size its arrays. The
+evaluation to build the program once per pattern in a translation unit.
+A bounded intermediate holds the result after the compiler's temporary vectors
+are destroyed. The compiler writes DFA transitions directly into that storage.
+For patterns without word boundaries, each active byte instruction adds its
+destination only to the classes it accepts. Patterns with word boundaries
+use the runtime compiler's per-class traversal to account for left and right
+context. Only the used entries go into the final arrays. The
 [runtime plan](../include/rexc/detail/compiled.hh) owns the compiled program, search filters and native code.
 
 - **Full-match tests.** `test` uses a DFA with a transition table compressed

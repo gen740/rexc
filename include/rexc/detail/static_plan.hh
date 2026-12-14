@@ -9,20 +9,13 @@ struct Shape {
   size_t names, sets, code, rows, edges;
 };
 
-template <auto P>
-consteval Shape shape() {
-  auto p = Compiler{P.view()}.build();
-  return {p.names.size(), p.sets.size(), p.code.size(), p.rows.size(),
-          p.edges.size()};
-}
-
 template <Shape S>
 struct Frozen {
-  std::array<Name, S.names> names;
-  std::array<Bits, S.sets> sets;
-  std::array<Node, S.code> code;
-  std::array<Row, S.rows> rows;
-  std::array<std::uint16_t, S.edges> edges;
+  std::array<Name, S.names> names{};
+  std::array<Bits, S.sets> sets{};
+  std::array<Node, S.code> code{};
+  std::array<Row, S.rows> rows{};
+  std::array<std::uint16_t, S.edges> edges{};
   std::array<unsigned char, 256> classes;
   int entry, width;
   bool straight;
@@ -30,24 +23,56 @@ struct Frozen {
   int run_set;
   size_t minimum;
 
-  consteval Frozen(Program p)
-      : classes(p.classes),
-        entry(p.entry),
-        width(p.width),
-        straight(p.straight),
-        length(p.length),
-        run_set(p.run_set),
-        minimum(p.minimum) {
-    std::copy(p.names.begin(), p.names.end(), names.begin());
-    std::copy(p.sets.begin(), p.sets.end(), sets.begin());
-    std::copy(p.code.begin(), p.code.end(), code.begin());
-    std::copy(p.rows.begin(), p.rows.end(), rows.begin());
-    std::copy(p.edges.begin(), p.edges.end(), edges.begin());
+  constexpr void copy_program(const auto& p, Shape used) {
+    classes = p.classes;
+    entry = p.entry;
+    width = p.width;
+    straight = p.straight;
+    length = p.length;
+    run_set = p.run_set;
+    minimum = p.minimum;
+    std::copy_n(p.names.begin(), used.names, names.begin());
+    std::copy_n(p.sets.begin(), used.sets, sets.begin());
+    std::copy_n(p.code.begin(), used.code, code.begin());
+    std::copy_n(p.rows.begin(), used.rows, rows.begin());
+  }
+
+  constexpr Frozen() = default;
+
+  constexpr Frozen(const auto& p, Shape used) {
+    copy_program(p, used);
+    std::copy_n(p.edges.begin(), used.edges, edges.begin());
+  }
+};
+
+// A constexpr vector cannot outlive its evaluation. Save the result once
+// in bounded storage, then copy only the used entries into the final plan.
+// Each set needs a syntax node and each DFA row has at most 256 columns.
+struct Staged {
+  static constexpr Shape capacity{Names{}.entries.size(), limit, limit,
+                                  Compiler::state_limit,
+                                  Compiler::state_limit * 256};
+  Shape size;
+  Frozen<capacity> data;
+
+  constexpr explicit Staged(Compiler c) : size{}, data{} {
+    // Write transitions directly into the staging array. The other
+    // tables are small and are still needed by the compiler itself.
+    c.parse();
+    c.determinize([&](int state) { data.edges[size.edges++] = state; });
+    size.names = c.p.names.size();
+    size.sets = c.p.sets.size();
+    size.code = c.p.code.size();
+    size.rows = c.p.rows.size();
+    data.copy_program(c.p, size);
   }
 };
 
 template <auto P>
-inline constexpr Frozen<shape<P>()> program{Compiler{P.view()}.build()};
+inline constexpr Staged staged{Compiler{P.view()}};
+
+template <auto P>
+inline constexpr Frozen<staged<P>.size> program{staged<P>.data, staged<P>.size};
 
 // Specialize small fixed-width patterns into independent byte tests.
 // Positions of captures (including the last iteration of a repeated

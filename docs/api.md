@@ -1,10 +1,11 @@
 # API reference
 
-The [public header](../include/rexc/rexc.hh) groups the class declarations
-and their data members above the out-of-class implementations.
+Compile with C++20. Include [`<rexc/rexc.hh>`](../include/rexc/rexc.hh)
+for both static and dynamic patterns. If you only use fixed patterns,
+[`<rexc/static.hh>`](../include/rexc/static.hh) skips the runtime compiler
+wrapper and JIT headers. Both headers provide the same static API.
 
-Include `<rexc/rexc.hh>` and compile with C++20. All inputs are
-`std::string_view` values. Offsets and lengths count bytes.
+All inputs are `std::string_view` values. Offsets and lengths count bytes.
 
 ## Creating a pattern
 

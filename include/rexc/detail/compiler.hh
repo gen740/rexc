@@ -8,6 +8,8 @@
 namespace rexc::detail {
 
 struct Compiler {
+  static constexpr size_t state_limit = 512;
+
   View pattern;
   size_t pos = 0;
   Program p{};
@@ -341,7 +343,7 @@ struct Compiler {
     }
   }
 
-  constexpr void determinize() {
+  constexpr void determinize(auto emit_edge) {
     // A one-bit difference from the preceding byte starts a new class.
     // Merge all such boundaries a machine word at a time.
     Bits boundaries;
@@ -368,16 +370,16 @@ struct Compiler {
     }
     auto estimate = p.length + 2;
     p.rows.reserve(estimate);
-    p.edges.reserve(estimate * p.width);
+    if (!std::is_constant_evaluated()) p.edges.reserve(estimate * p.width);
     // Intern the destinations before epsilon expansion. Many byte classes
     // share a destination, especially the rejecting state.
     std::vector<Bits> states;
     states.reserve(estimate);
-    std::array<bool, 512> previous{};
+    std::array<bool, state_limit> previous{};
     auto intern = [&](Bits raw, bool left) {
       for (size_t i = 1; i < states.size(); ++i)
         if (states[i] == raw && previous[i] == left) return int(i);
-      check(states.size() < 512, "DFA state limit exceeded");
+      check(states.size() < state_limit, "DFA state limit exceeded");
       previous[states.size()] = left;
       states.push_back(raw);
       return int(states.size() - 1);
@@ -393,6 +395,20 @@ struct Compiler {
         close(final, j, i == 0, true, previous[i]);
       });
       p.rows.push_back({final.has(0)});
+      // At compile time visit only the classes accepted by each active
+      // instruction. Keep the original class order for state numbering.
+      if (std::is_constant_evaluated() && !has_boundary) {
+        Bits targets[256]{};
+        for_each(active, [&](int j) {
+          auto n = p.code[j];
+          if (n.op != Op::byte) return;
+          auto mask = p.sets[n.a];
+          for (int w = 0; w < 4; ++w) mask.words[w] &= boundaries.words[w];
+          for_each(mask, [&](int c) { targets[p.classes[c]].set(n.b); });
+        });
+        for (int k = 0; k < p.width; ++k) emit_edge(intern(targets[k], false));
+        continue;
+      }
       for (int k = 0; k < p.width; ++k) {
         int c = reps[k];
         Bits raw;
@@ -401,12 +417,12 @@ struct Compiler {
           auto n = p.code[j];
           if (n.op == Op::byte && p.sets[n.a].has(c)) raw.set(n.b);
         });
-        p.edges.push_back(intern(raw, right));
+        emit_edge(intern(raw, right));
       }
     }
   }
 
-  constexpr Program build() {
+  [[gnu::always_inline]] constexpr void parse() {
     auto bound = std::min<size_t>(limit, pattern.size());
     tree.reserve(std::min<size_t>(limit, 2 * bound + 1));
     p.sets.reserve(std::min<size_t>(bound, 32));
@@ -421,7 +437,11 @@ struct Compiler {
       p.minimum = n.b;
     }
     p.entry = lower(root, 0);
-    determinize();
+  }
+
+  constexpr Program build() {
+    parse();
+    determinize([&](int state) { p.edges.push_back(state); });
     return std::move(p);
   }
 };
