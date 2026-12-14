@@ -166,7 +166,7 @@ struct Starts {
 
   size_t next(View s, size_t i) const {
     if (i >= s.size()) return View::npos;
-    return b < 0 ? s.find(char(a), i)
+    return b < 0 ? sparse_byte(s, i, char(a))
                  : scan_pair<true>(s, i, s.size() - 1, a, b);
   }
 };

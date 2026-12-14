@@ -219,6 +219,12 @@ constexpr std::optional<std::string_view> StaticMatch<P>::operator[](
 
 template <Literal P>
 constexpr StaticMatch<P> StaticRegex<P>::match(std::string_view text) const {
+  if constexpr (specialize) {
+    StaticMatch<P> m;
+    constexpr auto& plan = detail::fixed<P>;
+    if (plan.full(text)) plan.capture(text, 0, m.values.data());
+    return m;
+  }
   return run(text, detail::Mode::full, 0);
 }
 
@@ -294,9 +300,18 @@ inline Match Regex::search_from(std::string_view text, std::size_t start) const 
 
 inline void Regex::advance(std::string_view text, std::size_t start,
                            Match& current) const {
-  if (data->simple == detail::Compiled::Simple::none)
+  if (data->simple == detail::Compiled::Simple::none) {
+    // A non-empty fixed window cannot match again at end of input.
+    // Only clear inline results here. Larger capture banks use run().
+    if (start >= text.size() &&
+        data->program.names.size() <= current.small.size() &&
+        (data->window.length || data->sequence.end_run.length ||
+         (data->program.straight && data->program.length))) {
+      current.small[0].reset();
+      return;
+    }
     current = run(text, detail::Mode::search, start);
-  else if (start >= text.size())
+  } else if (start >= text.size())
     current.small[0].reset();
   else
     current.small[0] = data->scan_simple(text, start);
@@ -336,9 +351,7 @@ inline Error Result::error() const { return failure; }
 
 template <Literal P>
 constexpr bool StaticRegex<P>::test(std::string_view s) const {
-  if constexpr (specialize)
-    return detail::fixed<P>.locate(s, detail::Mode::full, 0) !=
-           std::string_view::npos;
+  if constexpr (specialize) return detail::fixed<P>.full(s);
   if constexpr (class_run.head >= 0) return class_run.test(program, s);
   return detail::test(program, s);
 }
@@ -411,8 +424,8 @@ inline Match Regex::run(std::string_view s, detail::Mode mode, std::size_t start
     if (m.small[0]) m.owner = data;
     return m;
   }
-  m.owner = data;
   auto n = p.names.size();
+  if (n > 1) m.owner = data;
   if (mode == detail::Mode::full &&
       (n == 1 || (p.straight && n <= m.small.size()))) {
     if (test(s)) {

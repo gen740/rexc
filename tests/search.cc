@@ -120,6 +120,18 @@ int main() {
     execute(p, s, Mode::search, start, scratch.data(), expected);
     assert(!expected[0]);
   }
+  auto saved = rexc::compile("abc")->search("abc");
+  assert(saved && saved[0] == "abc" && !saved[1] && !saved["name"]);
+  for (auto pattern : {"a*", "(a*)", "a?", "a|", "[ab]*"}) {
+    auto re = rexc::compile(pattern);
+    assert(re);
+    size_t hits = 0;
+    for (auto m : re->find_all("a")) {
+      assert(m.view() == (hits == 0 ? "a" : ""));
+      ++hits;
+    }
+    assert(hits == 2);
+  }
   // Compare offsets and every capture with the unfiltered ordered runner.
   static_assert(rexc::regex<"^.bc(d|e)">.search("xbcdZ").group<1>() == "d");
   static_assert(!rexc::regex<"^zbc(d|e)">.search_from("zbcd", 1));

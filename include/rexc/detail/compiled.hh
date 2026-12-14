@@ -104,6 +104,13 @@ struct Fixed {
     return (check<I>(static_cast<unsigned char>(s[start + I])) && ...);
   }
 
+  // Full matches never need a candidate filter. Keep this path small
+  // enough to inline into callers even when the search plan grows.
+  constexpr bool full(View s) const {
+    return possible && s.size() == p.length &&
+           accepts(s, 0, std::make_index_sequence<p.length>{});
+  }
+
   constexpr size_t locate(View s, Mode mode, size_t start) const {
     if (!possible || s.size() < p.length ||
         (mode == Mode::full && s.size() != p.length))
@@ -121,7 +128,8 @@ struct Fixed {
     return View::npos;
   }
 
-  constexpr void capture(View s, size_t pos, Capture* out) const {
+  [[gnu::always_inline]] constexpr void capture(View s, size_t pos,
+                                                Capture* out) const {
     if (pos == View::npos) return;
     out[0] = s.substr(pos, p.length);
     for (size_t i = 2; i < offsets.size(); i += 2)
