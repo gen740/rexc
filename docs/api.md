@@ -21,6 +21,23 @@ Include `<rexc/rexc.hh>` and compile with C++20. All inputs are
   whether native code exists. `re->code_size()` gives the emitted byte count.
   A specialized scan may handle an operation even when JIT is enabled.
 
+### JIT status
+
+`re->jit_status()` returns a `rexc::JitStatus`. A successful compilation
+always gives you a usable expression. If native generation fails, matching
+continues with the portable backend.
+
+| Status | Meaning |
+| --- | --- |
+| `ready` | The expression owns executable code. |
+| `disabled` | The caller requested the portable backend. |
+| `unsupported` | This build or target has no native backend. |
+| `allocation_failed` | A writable code mapping was unavailable. |
+| `emission_failed` | The emitter could not encode the program within its limits. |
+| `protection_failed` | The OS refused the transition to executable memory. |
+
+### Compile a runtime pattern
+
 ```cpp
 #include <iostream>
 #include <rexc/rexc.hh>
@@ -56,10 +73,6 @@ result of a successful call to `rexc::compile`.
 The free functions `rexc::match(re, s)`, `rexc::prefix(re, s)`,
 `rexc::search(re, s)`, `rexc::find_all(re, s)` and `rexc::test(re, s)` accept
 either kind of expression. A search offset past the end yields no match.
-
-In a HOSQ pipeline, use
-`hosq::validate::predicate<rexc::regex<"[A-Z]{2}">>` to validate a two-letter
-code. See the [JSON integration test](../tests/hosq.cc).
 
 ### Captures and lifetimes
 
@@ -116,7 +129,10 @@ int main() {
 
 ### Match order
 
-Alternatives take priority from left to right, and repetitions are greedy.
+Alternatives take priority from left to right. Repetitions are greedy by
+default. Add `?` to prefer fewer repetitions while still satisfying the rest
+of the pattern. For example, `<.*?>` finds `<a>` first in `<a><b>`, while
+`<.*>` finds the entire input.
 For example, with pattern `a|ab` and input `ab`, `prefix` returns `a` and
 `match` returns `ab`.
 
@@ -131,7 +147,9 @@ Use `a|b` for alternation and `ab` for concatenation.
 
 | Syntax | Meaning |
 | --- | --- |
-| `(?i)` | ASCII case-insensitive matching at the start of the pattern |
+| `(?i)` | Ignore ASCII case from this point to the end of the enclosing group or pattern |
+| `(?i:...)` | Ignore ASCII case inside this non-capturing group |
+| `\b` | Word boundary between a `\w` byte and a non-word byte or input edge. Inside a class it matches backspace. |
 | `\xHH` | Byte specified by two hexadecimal digits |
 | `[[:alpha:]]` | ASCII classes include `alpha`, `alnum`, `digit`, `lower`, `upper` and `space` |
 | `.` | Any byte except LF |
@@ -144,8 +162,14 @@ Use `a|b` for alternation and `ab` for concatenation.
 | `ab` | Concatenation |
 | `(...)`, `(?:...)`, `(?<name>...)` | Capturing, non-capturing, and named groups |
 | `*`, `+`, `?`, `{n}`, `{n,}`, `{n,m}` | Greedy repetition |
+| `*?`, `+?`, `??`, `{n,}?`, `{n,m}?` | Lazy repetition |
 
-Backreferences, lookahead, lookbehind, lazy quantifiers, and Unicode character
+For example, `a(?i:b)c` matches `aBc` and rejects `aBC`. The unscoped
+`a(?i)bc` accepts both. A search with a starting offset checks word
+boundaries against the original input, so `\bword` cannot match inside
+`sword` even if the search starts at offset 1.
+
+Backreferences, lookahead, lookbehind, and Unicode character
 properties are unsupported.
 
 ### Compilation limits

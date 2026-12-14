@@ -74,6 +74,7 @@ inline constexpr StaticRegex<Pattern> regex{};
 
 // Runtime compilation and matching
 enum class Backend { automatic, portable };
+using JitStatus = detail::JitStatus;
 class Result;
 
 // Scratch space for large matches. Consume each match before reusing this
@@ -112,6 +113,7 @@ class Regex {
   std::size_t capture_count() const;
   std::size_t code_size() const;
   bool jit_enabled() const;
+  JitStatus jit_status() const;
 
  private:
   friend Result compile(std::string_view, Backend);
@@ -296,6 +298,8 @@ inline std::size_t Regex::capture_count() const {
 }
 
 inline std::size_t Regex::code_size() const { return data->native.size(); }
+
+inline JitStatus Regex::jit_status() const { return data->native.status(); }
 
 inline bool Regex::jit_enabled() const { return data->native.get() != nullptr; }
 

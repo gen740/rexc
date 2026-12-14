@@ -27,6 +27,8 @@ struct Direct {
     size_t depth = 0;
     begin = c.take('^');
     while (c.peek() != -1) {
+      auto rest = c.pattern.substr(c.pos);
+      if (rest.starts_with(R"(\b)") || rest.starts_with("(?i")) return false;
       if (c.take('(')) {
         if (depth == 63) return false;
         int id = c.open_group();

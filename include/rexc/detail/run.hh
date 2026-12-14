@@ -120,6 +120,14 @@ struct Runner {
         return pos == 0 && visit(n.b, regs);
       case Op::end:
         return pos == text.size() && visit(n.b, regs);
+      case Op::boundary: {
+        bool left = pos && word(static_cast<unsigned char>(text[pos - 1]));
+        bool right =
+            pos < text.size() && word(static_cast<unsigned char>(text[pos]));
+        return left != right && visit(n.b, regs);
+      }
+      case Op::lazy:
+        return visit(n.b, regs) || visit(n.a, regs);
       case Op::alt:
         return visit(n.a, regs) || visit(n.b, regs);
       case Op::save: {

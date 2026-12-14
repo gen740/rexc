@@ -41,7 +41,21 @@ struct Bits {
 struct Name {
   size_t offset = 0, length = 0;
 };
-enum class Op { empty, seq, alt, repeat, group, byte, begin, end, save, accept };
+enum class Op {
+  empty,
+  seq,
+  alt,
+  repeat,
+  group,
+  byte,
+  begin,
+  end,
+  save,
+  accept,
+  boundary,
+  lazy,
+  lazy_repeat
+};
 
 struct Node {
   Op op;
@@ -90,6 +104,8 @@ constexpr bool letter(int c) {
   return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
 }
 
+constexpr bool word(int c) { return digit(c) || letter(c); }
+
 struct Compiler {
   View pattern;
   size_t pos = 0;
@@ -134,6 +150,7 @@ struct Compiler {
     int c = peek();
     check(c >= 0, "trailing escape");
     ++pos;
+    if (c == 'b') return '\b';  // Backspace inside a bracket expression.
     if (c == 'n') return '\n';
     if (c == 'r') return '\r';
     if (c == 't') return '\t';
@@ -264,11 +281,26 @@ struct Compiler {
     return b;
   }
 
+  bool has_boundary = false;
+
   constexpr int atom() {
+    if (pattern.substr(pos, 2) == R"(\b)") {
+      pos += 2;
+      has_boundary = true;
+      return node({Op::boundary});
+    }
     if (take('(')) {
-      int id = open_group();
+      bool saved = insensitive;
+      int id = 0;
+      if (pattern.substr(pos, 3) == "?i:") {
+        insensitive = true;
+        pos += 3;
+      } else {
+        id = open_group();
+      }
       int child = expression();
       check(take(')'), "expected )");
+      insensitive = saved;
       return id ? node({Op::group, child, id}) : child;
     }
     if (take('^')) return node({Op::begin});
@@ -286,6 +318,11 @@ struct Compiler {
     do {
       int seq = 0;
       while (peek() != -1 && peek() != ')' && peek() != '|') {
+        if (pattern.substr(pos, 4) == "(?i)") {
+          pos += 4;
+          insensitive = true;
+          continue;
+        }
         int x = atom(), lo = 0, hi = -1;
         bool repeat = true;
         if (take('+'))
@@ -299,9 +336,10 @@ struct Compiler {
         } else
           repeat = take('*');
         if (repeat) {
-          check(tree[x].op != Op::begin && tree[x].op != Op::end,
+          check(tree[x].op != Op::begin && tree[x].op != Op::end &&
+                    tree[x].op != Op::boundary,
                 "quantified anchor");
-          x = node({Op::repeat, x, lo, hi});
+          x = node({take('?') ? Op::lazy_repeat : Op::repeat, x, lo, hi});
         }
         seq = seq ? node({Op::seq, seq, x}) : x;
       }
@@ -315,7 +353,8 @@ struct Compiler {
 
   constexpr int emit(Node n) {
     check(p.code.size() < limit, "expanded program too large");
-    if (n.op == Op::alt) p.straight = false;
+    if (n.op == Op::alt || n.op == Op::lazy || n.op == Op::boundary)
+      p.straight = false;
     if (n.op == Op::byte) ++p.length;
     p.code.push_back(n);
     return int(p.code.size()) - 1;
@@ -330,6 +369,7 @@ struct Compiler {
         return nullable(n.a) || nullable(n.b);
       case Op::group:
         return nullable(n.a);
+      case Op::lazy_repeat:
       case Op::repeat:
         return !n.b || nullable(n.a);
       default:
@@ -353,17 +393,20 @@ struct Compiler {
         int end = emit({Op::save, 2 * n.b + 1, next});
         return emit({Op::save, 2 * n.b, lower(n.a, end)});
       }
+      case Op::lazy_repeat:
       case Op::repeat: {
+        // Keep the exit on edge b so greedy scanners cannot follow a cycle.
+        auto split = n.op == Op::lazy_repeat ? Op::lazy : Op::alt;
         if (n.c < 0) {
-          int loop = emit({Op::alt, 0, next});
+          int loop = emit({split, 0, next});
           int child = lower(n.a, loop);
           p.code[loop].a = child;
           // Split the initial choice from the loop back-edge for a
           // nullable star. Its first empty capture must outrank skipping it.
-          next = !n.b && nullable(n.a) ? emit({Op::alt, child, next}) : loop;
+          next = !n.b && nullable(n.a) ? emit({split, child, next}) : loop;
         } else
           for (int i = n.b; i < n.c; ++i)
-            next = emit({Op::alt, lower(n.a, next), next});
+            next = emit({split, lower(n.a, next), next});
         for (int i = 0; i < n.b; ++i) next = lower(n.a, next);
         return next;
       }
@@ -373,14 +416,17 @@ struct Compiler {
   }
 
   // Epsilon closure. End assertions are traversed only to decide acceptance.
-  constexpr void close(Bits& seen, int pc, bool start, bool end) const {
+  constexpr void close(Bits& seen, int pc, bool start, bool end,
+                       bool boundary) const {
     if (seen.has(pc)) return;
     seen.set(pc);
     auto n = p.code[pc];
-    if (n.op == Op::alt) close(seen, n.a, start, end);
-    if (n.op == Op::alt || n.op == Op::save || (n.op == Op::begin && start) ||
+    if (n.op == Op::alt || n.op == Op::lazy)
+      close(seen, n.a, start, end, boundary);
+    if (n.op == Op::alt || n.op == Op::lazy || n.op == Op::save ||
+        (n.op == Op::boundary && boundary) || (n.op == Op::begin && start) ||
         (n.op == Op::end && end))
-      close(seen, n.b, start, end);
+      close(seen, n.b, start, end, boundary);
   }
 
   template <class F>
@@ -407,6 +453,11 @@ struct Compiler {
         carry = w >> 63;
       }
     }
+    // A boundary needs one bit of left context. Split the alphabet so
+    // every transition has a consistent word classification on the right.
+    if (has_boundary)
+      for (int c = 1; c < 256; ++c)
+        if (word(c) != word(c - 1)) boundaries.set(c);
     int reps[256];
     for_each(boundaries, [&](int c) { reps[p.width++] = c; });
     for (int i = 0; i < p.width; ++i) {
@@ -421,31 +472,35 @@ struct Compiler {
     // share a destination, especially the rejecting state.
     std::vector<Bits> states;
     states.reserve(estimate);
-    auto intern = [&](Bits raw) {
+    std::array<bool, 512> previous{};
+    auto intern = [&](Bits raw, bool left) {
       for (size_t i = 1; i < states.size(); ++i)
-        if (states[i] == raw) return int(i);
+        if (states[i] == raw && previous[i] == left) return int(i);
       check(states.size() < 512, "DFA state limit exceeded");
+      previous[states.size()] = left;
       states.push_back(raw);
       return int(states.size() - 1);
     };
     Bits first;
     first.set(p.entry);
-    intern(first);
+    intern(first, false);
     for (size_t i = 0; i < states.size(); ++i) {
-      Bits active, final;
+      Bits active, crossing, final;
       for_each(states[i], [&](int j) {
-        close(active, j, i == 0, false);
-        close(final, j, i == 0, true);
+        close(active, j, i == 0, false, false);
+        if (has_boundary) close(crossing, j, i == 0, false, true);
+        close(final, j, i == 0, true, previous[i]);
       });
       p.rows.push_back({final.has(0)});
       for (int k = 0; k < p.width; ++k) {
         int c = reps[k];
         Bits raw;
-        for_each(active, [&](int j) {
+        bool right = has_boundary && word(c);
+        for_each(previous[i] != right ? crossing : active, [&](int j) {
           auto n = p.code[j];
           if (n.op == Op::byte && p.sets[n.a].has(c)) raw.set(n.b);
         });
-        p.edges.push_back(intern(raw));
+        p.edges.push_back(intern(raw, right));
       }
     }
   }
@@ -457,10 +512,6 @@ struct Compiler {
     p.code.reserve(std::min<size_t>(limit, bound + 2));
     tree.push_back({Op::empty});
     p.code.push_back({Op::accept});
-    if (pattern.starts_with("(?i)")) {
-      insensitive = true;
-      pos = 4;
-    }
     int root = expression();
     check(pos == pattern.size(), "unexpected )");
     auto n = tree[root];

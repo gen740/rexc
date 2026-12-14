@@ -13,10 +13,6 @@ ctest --test-dir build --output-on-failure
 ./build/rexc_compile_bench
 ```
 
-If HOSQ is checked out alongside rexc, add
-`-DREXC_HOSQ_INCLUDE="$PWD/../hosq/include"` to the configure command to
-enable the integration test.
-
 The benchmark cycles through four date strings and measures full-match tests
 and year extraction separately. It excludes pattern compilation time.
 

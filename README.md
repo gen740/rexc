@@ -67,15 +67,22 @@ Keep the input alive and unchanged while using matches and ranges.
 
 ## Scope and platforms
 
-Patterns use byte semantics with ASCII character classes. Backreferences,
+Patterns use byte semantics with ASCII character classes. The engine supports
+lazy repetition (`.*?`), word boundaries (`\b`) and case-insensitive groups
+(`(?i:...)`). Backreferences,
 lookaround and Unicode properties are unsupported. See the
 [syntax and limits](docs/api.md#pattern-syntax) before porting patterns.
 
 The optional native JIT targets ARM64 and x86-64 on macOS and Linux.
 WebAssembly uses the portable engine with optional SIMD128. For a one-off
 pattern, use `rexc::compile(pattern, rexc::Backend::portable)`. For repeated
-checks, compile once and reuse the result.
+checks, compile once and reuse the result. Use `re->jit_status()` to see
+which backend is available and why native compilation might have fallen back.
 
 - [Engine and memory use](docs/implementation.md)
 - [Build, test and benchmark](docs/testing.md)
 - [Assembly analysis](docs/benchmarks/assembly.md)
+
+## License
+
+[MIT](LICENSE) © 2026 gen740.

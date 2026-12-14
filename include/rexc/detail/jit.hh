@@ -109,6 +109,10 @@ struct Emitter {
   // LDUR permits unaligned loads. The full-length guard dominates every
   // access, and the last chunk is never rounded up to a wider load.
   void literal(const Direct& plan, unsigned pos, unsigned width) {
+    if (pos > 255) {
+      used = capacity;
+      return;
+    }
     Word load = width == 8 ? 0xf8400002 : width == 4 ? 0xb8400002 : 0x78400002;
     put(load | (pos << 12));  // ldur x2/w2 or ldurh w2, [x0,#pos]
     for (unsigned i = 0; i < width; i += 2) {
@@ -201,6 +205,15 @@ struct Emitter {
 #endif
 #endif
 
+enum class JitStatus {
+  disabled,
+  unsupported,
+  allocation_failed,
+  emission_failed,
+  protection_failed,
+  ready
+};
+
 class Native {
  public:
   using Function = bool (*)(const char*, size_t);
@@ -212,35 +225,65 @@ class Native {
 
   size_t size() const { return bytes; }
 
-  ~Native() {
+  JitStatus status() const { return state; }
+
+  ~Native() { reset(); }
+
+  void reset() {
 #ifdef REXC_NATIVE_DFA
     if (image) pages::recycle(image);
 #endif
+    image = nullptr;
+    bytes = 0;
+    state = JitStatus::disabled;
   }
 
   void build([[maybe_unused]] const Program& p,
              [[maybe_unused]] const Direct& plan) {
+    reset();
+    state = JitStatus::unsupported;
 #ifdef REXC_NATIVE_DFA
     void* mem = pages::acquire();
-    if (!mem) return;
+    if (!mem) {
+      state = JitStatus::allocation_failed;
+      return;
+    }
 #if defined(__x86_64__)
     x86::Emitter writer(mem, pages::mapping_size);
 #else
     arm64::Emitter writer(mem);
 #endif
     size_t n = plan.active ? writer.fixed(plan) : writer.dfa(p);
-    if (!n || mprotect(mem, pages::mapping_size, PROT_READ | PROT_EXEC) != 0) {
+    if (!n) {
+      state = JitStatus::emission_failed;
+      munmap(mem, pages::mapping_size);
+      return;
+    }
+    // A reused image may contain a longer previous program. Trap on any
+    // accidental fall-through before publishing the new RX mapping.
+#if defined(__x86_64__)
+    std::fill_n(static_cast<unsigned char*>(mem) + n, pages::mapping_size - n,
+                0xcc);  // int3
+#else
+    std::fill(static_cast<arm64::Word*>(mem) + n / sizeof(arm64::Word),
+              static_cast<arm64::Word*>(mem) + arm64::capacity,
+              0xd4200000u);  // brk #0
+#endif
+    if (mprotect(mem, pages::mapping_size, PROT_READ | PROT_EXEC) != 0) {
+      state = JitStatus::protection_failed;
       munmap(mem, pages::mapping_size);
       return;
     }
     __builtin___clear_cache(static_cast<char*>(mem),
-                            static_cast<char*>(mem) + n);
+                            static_cast<char*>(mem) + pages::mapping_size);
     image = mem;
     bytes = n;
+    state = JitStatus::ready;
 #endif
   }
 
  private:
+  JitStatus state = JitStatus::disabled;
   void* image = nullptr;
   size_t bytes = 0;
 };

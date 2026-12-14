@@ -157,6 +157,39 @@ void check_literals() {
 }
 
 int main() {
+  static_assert(rexc::regex<"a*?">.prefix("aaa").view().empty());
+  static_assert(rexc::regex<"a+?">.prefix("aaa").view() == "a");
+  static_assert(rexc::regex<"a{2,4}?">.prefix("aaaa").view() == "aa");
+  static_assert(rexc::regex<"a??b">.search("aabb").view() == "ab");
+  static_assert(rexc::regex<"(a+?)(a*)">.match("aaa").group<2>() == "aa");
+  static_assert(rexc::regex<"a.*?b">.search("xa1b2b").view() == "a1b");
+  static_assert(rexc::regex<R"(\bword\b)">.test("word"));
+  static_assert(!rexc::regex<R"(\b)">.test(""));
+  static_assert(!rexc::regex<R"(\bword)">.search_from("sword", 1));
+  static_assert(rexc::regex<"a(?i:b)c">.test("aBc"));
+  static_assert(!rexc::regex<"a(?i:b)c">.test("aBC"));
+  static_assert(rexc::regex<"a(?i)bC">.test("aBc"));
+  static_assert(!rexc::regex<"a(?i)bC">.test("ABc"));
+  static_assert(!rexc::regex<"(a(?i)b)c">.test("aBC"));
+  for (auto backend : {rexc::Backend::automatic, rexc::Backend::portable}) {
+    auto lazy = rexc::compile("(<.*?>)(.*?)$", backend);
+    assert(lazy && lazy->match("<a><b>")[1] == "<a>");
+    assert(lazy->match("<a><b>")[2] == "<b>");
+    assert(rexc::compile("a+?", backend)->match("aaa").view() == "aaa");
+    assert(rexc::compile("a{1,}?", backend)->search("aaa").view() == "a");
+    auto words = rexc::compile(R"(\b(?i:word)\b)", backend);
+    assert(words && words->test("WORD") && !words->test("word_"));
+    assert(!words->search_from("sword", 1));
+    assert(words->search("word2 _word WoRd!").view() == "WoRd");
+    assert(words->search("\xffword\0"sv).view() == "word");
+    assert(std::ranges::distance(
+               rexc::compile(R"(\b)", backend)->find_all("a b")) == 4);
+    auto flags = rexc::compile("x(?i:ab|cd)y(?i)z", backend);
+    assert(flags && flags->test("xCDyZ") && !flags->test("xCDYZ"));
+    assert(rexc::compile(R"([\b])", backend)->test("\b"));
+  }
+  for (auto bad : {R"(\b+)", "a*??", "(?i:x", "(?i)*", "(?z:x)"})
+    assert(!rexc::compile(bad));
   check_literals();
   check_fast_paths();
   auto [full, y, mo, d] = date.match(input);

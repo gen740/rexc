@@ -22,6 +22,8 @@ void compare(std::string_view pattern, std::string_view value) {
   assert(result);
   assert(result->jit_enabled() == (result->code_size() != 0));
   assert(result->code_size() <= 16384);
+  assert(result->jit_enabled() ==
+         (result->jit_status() == rexc::JitStatus::ready));
   assert(result->test(value) == rexc::detail::test(general, value));
   for (auto mode : {rexc::detail::Mode::full, rexc::detail::Mode::search,
                     rexc::detail::Mode::prefix}) {
@@ -29,6 +31,8 @@ void compare(std::string_view pattern, std::string_view value) {
     std::vector<size_t> scratch(4 * general.code.size() * general.names.size());
     rexc::detail::execute(general, value, mode, 0, scratch.data(),
                           expected.data());
+    if (mode == rexc::detail::Mode::full)
+      assert(result->test(value) == bool(expected[0]));
     auto got = mode == rexc::detail::Mode::full     ? result->match(value)
                : mode == rexc::detail::Mode::prefix ? result->prefix(value)
                                                     : result->search(value);
@@ -67,6 +71,32 @@ void bounds() {
 }  // namespace
 
 int main() {
+  using rexc::JitStatus;
+  assert(rexc::compile("abc", rexc::Backend::portable)->jit_status() ==
+         JitStatus::disabled);
+  rexc::detail::Native image;
+  auto long_program = rexc::detail::Compiler{"[a-z]{12}z"}.build();
+  auto short_program = rexc::detail::Compiler{"a"}.build();
+  image.build(long_program, {});
+  image.build(short_program, {});
+  if (image.get()) {
+    assert(image.status() == JitStatus::ready && image.get()("a", 1));
+#if defined(__x86_64__)
+    auto code = reinterpret_cast<const unsigned char*>(image.get());
+    for (size_t i = image.size(); i < 16384; ++i) assert(code[i] == 0xcc);
+#elif defined(__aarch64__)
+    auto code = reinterpret_cast<const std::uint32_t*>(image.get());
+    for (size_t i = image.size() / 4; i < 4096; ++i)
+      assert(code[i] == 0xd4200000u);
+#endif
+  }
+  image.reset();
+  assert(!image.get() && !image.size() && image.status() == JitStatus::disabled);
+  for (auto pat : {R"(\b[a-z]+\b)", R"(.\b.)", R"(\b|a)", R"(a\bb)", R"(a\b!)",
+                   "a*?b", "a{0,2}?a", "a(?i)b", "(?i:a)b", "(a+?)(a*)"})
+    for (auto text :
+         {"", "a", "ab", "aB", "AB", "Ab", "aa", "aaa", "a!", "!b", "!"})
+      compare(pat, text);
   bounds();
   // Exercise ambiguous exits, repeated classes, absent tags and searches
   // that must resume immediately after a rejected delimiter.
