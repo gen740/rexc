@@ -224,20 +224,31 @@ struct Range {
 
     constexpr bool operator==(std::default_sentinel_t) const { return !current; }
 
-    constexpr Iterator& operator++() {
+    [[gnu::always_inline]] constexpr Iterator& operator++() {
       View s = range->text, v = current.view();
       size_t end = s.empty() ? 0 : size_t(v.data() - s.data()) + v.size();
       if (v.empty() && end == s.size())
         current = {};
       else
-        current = range->regex.search_from(s, end + v.empty());
+        range->advance(current, end + v.empty());
       return *this;
     }
 
     constexpr void operator++(int) { ++*this; }
   };
 
-  constexpr Iterator begin() const { return {this, regex.search(text)}; }
+ private:
+  constexpr void advance(typename Iterator::value_type& m, size_t start) const {
+    if constexpr (requires { regex.advance(text, start, m); })
+      regex.advance(text, start, m);
+    else
+      m = regex.search_from(text, start);
+  }
+
+ public:
+  [[gnu::always_inline]] constexpr Iterator begin() const {
+    return {this, regex.search(text)};
+  }
 
   constexpr std::default_sentinel_t end() const { return {}; }
 };

@@ -60,3 +60,15 @@ S delimited(S text) { return rexc::regex<".*.*=.*">.search(text).view(); }
 S literal_choices(S text) {
   return rexc::regex<"Sherlock|Holmes|Watson|Irene|Adler|John|Baker">.search(text).view();
 }
+
+size_t count_class(S s) {
+  size_t total = 0;
+  for (const auto& m : rexc::regex<"[abcdw]">.find_all(s)) total += m.view().size();
+  return total;
+}
+
+size_t count_dynamic(const rexc::Regex& re, S s) {
+  size_t total = 0;
+  for (const auto& m : re.find_all(s)) total += m.view().size();
+  return total;
+}

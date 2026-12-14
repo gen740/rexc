@@ -139,6 +139,37 @@ struct Compiled {
   Native native;
   Direct direct;
   Filter filter;
+  // Non-empty capture-free literals and standalone byte classes can
+  // advance an iterator by replacing only its whole-match span.
+  enum class Simple { none, literal, byte_class };
+  Simple simple = Simple::none;
+  char literal[64]{};
+
+  Capture scan_simple(View s, size_t start) const {
+    if (start >= s.size()) return {};
+    if (simple == Simple::byte_class) {
+      auto pos = run.locate(program, s, start);
+      if (pos != View::npos) return s.substr(pos, 1);
+      return {};
+    }
+    auto n = direct.length;
+    if (n == 1) {
+      auto pos = s.find(literal[0], start);
+      if (pos != View::npos) return s.substr(pos, 1);
+      return {};
+    }
+    if (n > s.size() - start) return {};
+    auto last = s.size() - n;
+    View needle(literal, n);
+    for (; start <= last; ++start) {
+      start = filter.next(s, start, last);
+      if (start == View::npos) break;
+      auto candidate = s.substr(start, n);
+      if (candidate == needle) return candidate;
+    }
+    return {};
+  }
+
   Alternatives alternatives;
   ClassRun run;
   Window window;
@@ -163,6 +194,18 @@ struct Compiled {
     if (direct.parse(cursor, filter, offsets)) {
       program.names = cursor.p.names;
       program.length = direct.length;
+      if (direct.length && !direct.begin && !direct.end && !direct.run &&
+          program.names.size() == 1) {
+        simple = Simple::literal;
+        for (size_t i = 0; i < direct.length; ++i) {
+          auto r = direct.ranges[i];
+          if (r.lo != r.hi) {
+            simple = Simple::none;
+            break;
+          }
+          literal[i] = char(r.lo);
+        }
+      }
       save_names(s);
       if (native_enabled) native.build(program, direct);
       return;
@@ -172,6 +215,9 @@ struct Compiled {
     save_names(s);
     alternatives = Alternatives(program);
     run = ClassRun(program);
+    if (run.head < 0 && run.tail >= 0 && program.straight &&
+        program.names.size() == 1)
+      simple = Simple::byte_class;
     if (!program.straight) {
       sequence = Sequence(program);
       if (!sequence.valid) {

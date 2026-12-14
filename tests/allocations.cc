@@ -34,7 +34,16 @@ int main() {
   auto ambiguous = rexc::compile("(?:ab|a)+c|ab");
   auto choices = rexc::compile("Sherlock|Holms|Watson|Adler");
   assert(choices);
+  auto word = rexc::compile("abc");
+  auto letters = rexc::compile("[abcdw]");
+  auto mail = rexc::compile(R"([\w\.+-]+@[\w\.-]+\.[\w\.-]+)");
+  assert(word && letters && mail);
   auto before = allocations;
+  assert(mail->search("no@host abc@host.tld").view() == "abc@host.tld");
+  size_t spans = 0;
+  for (auto m : word->find_all("abcabc")) spans += m.view().size();
+  for (auto m : letters->find_all("abcabc")) spans += m.view().size();
+  assert(spans == 12);
   assert(choices->search(long_input).view() == "Holms");
   assert(rexc::regex<"Sherlock|Holms|Watson|Adler">.search(long_input).view() ==
          "Holms");

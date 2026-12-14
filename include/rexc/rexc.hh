@@ -118,6 +118,8 @@ class Regex {
   JitStatus jit_status() const;
 
  private:
+  friend struct detail::Range<Regex>;
+  void advance(std::string_view text, std::size_t start, Match& current) const;
   friend Result compile(std::string_view, Backend);
   std::shared_ptr<const detail::Compiled> data;
   explicit Regex(std::string_view pattern, Backend backend);
@@ -259,7 +261,8 @@ inline std::string_view Match::view() const {
 }
 
 inline detail::Capture Match::operator[](std::size_t i) const {
-  if (!owner || i >= owner->program.names.size()) return {};
+  if (!owner) return i == 0 ? small[0] : std::nullopt;
+  if (i >= owner->program.names.size()) return {};
   if (borrowed) return borrowed[i];
   return large.empty() ? small[i] : large[i];
 }
@@ -282,7 +285,21 @@ inline Match Regex::search(std::string_view text) const {
 }
 
 inline Match Regex::search_from(std::string_view text, std::size_t start) const {
-  return run(text, detail::Mode::search, start);
+  if (data->simple == detail::Compiled::Simple::none)
+    return run(text, detail::Mode::search, start);
+  Match m;
+  m.small[0] = data->scan_simple(text, start);
+  return m;
+}
+
+inline void Regex::advance(std::string_view text, std::size_t start,
+                           Match& current) const {
+  if (data->simple == detail::Compiled::Simple::none)
+    current = run(text, detail::Mode::search, start);
+  else if (start >= text.size())
+    current.small[0].reset();
+  else
+    current.small[0] = data->scan_simple(text, start);
 }
 
 inline detail::Range<Regex> Regex::find_all(std::string_view text) const {

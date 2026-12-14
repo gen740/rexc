@@ -50,7 +50,8 @@ int main() {
     compare<"ab|cd|ef">(pad + "e", 1);
     compare<"ab|cd|ef|gh|ij|kl|mn|op|qr">(pad + "qr" + tail, 1);
     compare<"a|cd|ef">(pad + "ef" + tail, 1);
-    auto prose = std::string(lane + 64, 'x') + "FoFxTo!Tom" + std::string(70, '!');
+    auto prose =
+        std::string(lane + 64, 'x') + "FoFxTo!Tom" + std::string(70, '!');
     compare<"Tom|Sawyer|Huckleberry|Finn">(prose, 1);
     compare<"Foo|Fo|Top|Tom">(prose, 1);
     compare<"Tom|Sawyer|Huckleberry|Finn">(pad + "Toms" + tail, 1);
@@ -61,27 +62,63 @@ int main() {
   static_assert(mail.search("a@.a b@...@aa.a").view() == "b@...");
   for (auto s : {"", "@", "a@.", "a@..", "a@...", "x@y.z.", "a@.yz", "x@yz.",
                  "a@no@a.b", "a@b..c@z.z", "a+b@..- x@y.z", "a@.b@x.y!"}) {
-    for (size_t k=0;k<=View(s).size()+1;++k) {
-      compare<R"([\w\.+-]+@[\w\.-]+\.[\w\.-]+)">(s,k);
-      compare<R"([a@]+@[a.]+\.[a.]+)">(s,k);
-      compare<R"([a]+@[a.@]+\.[a.@]+)">(s,k);
+    for (size_t k = 0; k <= View(s).size() + 1; ++k) {
+      compare<R"([\w\.+-]+@[\w\.-]+\.[\w\.-]+)">(s, k);
+      compare<R"([a@]+@[a.]+\.[a.]+)">(s, k);
+      compare<R"([a]+@[a.@]+\.[a.@]+)">(s, k);
     }
   }
   std::mt19937 mail_rng(714);
-  for(int n=0;n<512;++n){
-    std::string s(80,' ');
-    for(auto& c:s) c="a.@-+_7!@.\0\xff"[mail_rng()%12];
-    compare<R"([\w\.+-]+@[\w\.-]+\.[\w\.-]+)">(s,mail_rng()%81);
+  for (int n = 0; n < 512; ++n) {
+    std::string s(80, ' ');
+    for (auto& c : s) c = "a.@-+_7!@.\0\xff"[mail_rng() % 12];
+    compare<R"([\w\.+-]+@[\w\.-]+\.[\w\.-]+)">(s, mail_rng() % 81);
   }
-  for(size_t n=0;n<192;++n){
-    std::string s(260,'a');
-    for(size_t i=0;i+3<s.size();i+=3) s[i+2]='i';
-    s.replace(n,3,"aei");
-    compare<"aei">(s,1);
-    compare<"a.i">(s,1);
-    compare<"[ab]aei">(s,0);
-    compare<"aei">(s.substr(0,n+3),0);
-    compare<"zqj">(s+"zqj",1);
+  for (size_t n = 0; n < 192; ++n) {
+    std::string s(260, 'a');
+    for (size_t i = 0; i + 3 < s.size(); i += 3) s[i + 2] = 'i';
+    s.replace(n, 3, "aei");
+    compare<"aei">(s, 1);
+    compare<"a.i">(s, 1);
+    compare<"[ab]aei">(s, 0);
+    compare<"aei">(s.substr(0, n + 3), 0);
+    compare<"zqj">(s + "zqj", 1);
+  }
+  // Reuse of a capture-free match must preserve positions, lifetime and
+  // indexing.
+  for (size_t n = 0; n <= 96; ++n) {
+    std::string s(n, 'x');
+    s += "\xff\0wcabc"s;
+    for (auto offset : {size_t(0), n, n + 1, s.size(), s.size() + 1}) {
+      compare<"w">(s, offset);
+      compare<"[ac]">(s, offset);
+      compare<"[abcdw]">(s, offset);
+      compare<R"([\xff\0w])">(s, offset);
+      compare<"abc">(s, offset);
+      compare<"^abc">(s, offset);
+      compare<"abc$">(s, offset);
+      compare<"(abc)">(s, offset);
+    }
+  }
+  for (auto pattern :
+       {"abc", "a", "[ac]", "[abcdw]", "[a-c]", "a{1}bc", "(?:abc)"}) {
+    auto re = rexc::compile(pattern);
+    assert(re);
+    auto s = "abcxxabc"sv;
+    auto p = Compiler{pattern}.build();
+    std::vector<size_t> scratch(4 * p.code.size() * p.names.size());
+    size_t start = 0;
+    Capture expected[33]{};
+    for (auto m : re->find_all(s)) {
+      expected[0].reset();
+      execute(p, s, Mode::search, start, scratch.data(), expected);
+      assert(m[0] == expected[0] && !m[1] && !m["missing"]);
+      assert(m.view().data() == expected[0]->data());
+      start = size_t(m.view().data() - s.data()) + m.view().size();
+    }
+    expected[0].reset();
+    execute(p, s, Mode::search, start, scratch.data(), expected);
+    assert(!expected[0]);
   }
   // Compare offsets and every capture with the unfiltered ordered runner.
   static_assert(rexc::regex<"^.bc(d|e)">.search("xbcdZ").group<1>() == "d");

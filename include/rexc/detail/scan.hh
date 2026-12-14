@@ -247,6 +247,21 @@ struct Filter {
       return hit == View::npos ? hit : hit - offset;
     }
     if (!std::is_constant_evaluated() && second >= 0 && last - start >= 32) {
+#ifdef REXC_NEON_SCAN
+      // Check the nearest candidates before setting up a wide scan.
+      if (gap == 2 && middle >= 0) {
+        auto ptr =
+            reinterpret_cast<const std::uint8_t*>(s.data() + start + offset);
+        auto x = vceqq_u8(vld1q_u8(ptr), vdupq_n_u8(byte));
+        auto y = vceqq_u8(vld1q_u8(ptr + 1), vdupq_n_u8(middle));
+        auto z = vceqq_u8(vld1q_u8(ptr + 2), vdupq_n_u8(second));
+        auto hits = vandq_u8(vandq_u8(x, y), z);
+        auto bits = vget_lane_u64(
+            vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(hits), 4)), 0);
+        if (bits) return start + std::countr_zero(bits) / 4;
+        start += 16;
+      }
+#endif
 #ifdef REXC_SSSE3_SCAN
       // On x86 the system memchr is particularly efficient on sparse
       // prefixes. Switch to two streams only for a nearby false hit.
@@ -325,6 +340,7 @@ constexpr Filter fixed_filter(const auto& p) {
 struct ClassRun {
   int head = -1, tail = -1;
   std::uint8_t masks[16]{};
+  Starts starts;
 
   ClassRun() = default;
 
@@ -335,6 +351,7 @@ struct ClassRun {
       // For a standalone class the mask marks rejected bytes, so an
       // all-valid vector can be skipped. Non-ASCII blocks are rechecked.
       tail = first.a;
+      starts = Starts(p.sets[tail]);
       for (int i = 0; i < 128; ++i)
         if (!p.sets[tail].has(i)) masks[i & 15] |= 1u << (i >> 4);
       return;
@@ -415,6 +432,34 @@ struct ClassRun {
   static constexpr bool simd = false;
 #endif
   constexpr size_t locate(const auto& p, View s, size_t start) const {
+    if (!std::is_constant_evaluated() && starts.a >= 0)
+      return starts.next(s, start);
+#if defined(REXC_SSSE3_SCAN) && defined(__AVX2__)
+    if (!std::is_constant_evaluated() && start < s.size() &&
+        s.size() - start >= 32) {
+      auto table = _mm256_broadcastsi128_si256(
+          _mm_loadu_si128(reinterpret_cast<const __m128i*>(masks)));
+      auto bits = _mm256_broadcastsi128_si256(
+          _mm_setr_epi8(1, 2, 4, 8, 16, 32, 64, -128, 0, 0, 0, 0, 0, 0, 0, 0));
+      auto m = _mm256_set1_epi8(15);
+      do {
+        auto x = _mm256_loadu_si256(
+            reinterpret_cast<const __m256i*>(s.data() + start));
+        auto lo = _mm256_shuffle_epi8(table, _mm256_and_si256(x, m));
+        auto hi = _mm256_shuffle_epi8(
+            bits, _mm256_and_si256(_mm256_srli_epi16(x, 4), m));
+        unsigned candidates = _mm256_movemask_epi8(
+            _mm256_cmpeq_epi8(_mm256_and_si256(lo, hi), _mm256_setzero_si256()));
+        // Non-ASCII lanes also reach this check.
+        while (candidates) {
+          size_t i = start + std::countr_zero(candidates);
+          if (p.sets[tail].has(static_cast<unsigned char>(s[i]))) return i;
+          candidates &= candidates - 1;
+        }
+        start += 32;
+      } while (s.size() - start >= 32);
+    }
+#endif
     while (start < s.size()) {
 #if defined(REXC_NEON_SCAN) || defined(REXC_WASM_SCAN) || \
     defined(REXC_SSSE3_SCAN)
