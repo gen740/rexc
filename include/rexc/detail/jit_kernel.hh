@@ -1,21 +1,21 @@
 #pragma once
-#include "../jit.hh"
+#include "jit.hh"
 
 #if defined(__aarch64__)
-#include "kernel_arm64.hh"
+#include "jit_arm64.hh"
 #else
-#include "kernel_x86.hh"
+#include "jit_x86.hh"
 #endif
 
-namespace rexc::experimental::impl {
+namespace rexc::detail {
 
 #if defined(__aarch64__)
-using TargetCode = Arm64Code;
+using TargetCode = arm64::LoopEmitter;
 #else
-using TargetCode = X86Code;
+using TargetCode = x86::LoopEmitter;
 #endif
 
-// Private, bounded emitter for the experiments. The only input-dependent
+// Bounded emitter for tagged scans and hot DFA cycles. The only input-dependent
 // operands are table offsets, byte constants and validated tag slots.
 struct Kernel : TargetCode {
   using Fn = size_t (*)(const char*, size_t, const unsigned char*, size_t*);
@@ -33,12 +33,9 @@ struct Kernel : TargetCode {
   bool publish() {
 #ifdef REXC_DETAIL_NATIVE
     if (image || code.empty() || code.size() > pages::mapping_size) return false;
-    auto [mem, dirty] = pages::acquire();
-    if (!mem) return false;
-    std::memcpy(mem, code.data(), code.size());
-    if (!pages::seal(mem, code.size(), dirty)) return false;
-    image = mem;
-    return true;
+    bool failed = false;
+    image = pages::publish(code.data(), code.size(), failed);
+    return image != nullptr;
 #else
     return false;
 #endif
@@ -55,13 +52,11 @@ struct Kernel : TargetCode {
     auto entry = code.size();
     auto stop = branch(predicate(0, singleton));
     increment();
-    auto done = end_check();
-    auto again = branch(different);
-    patch(again, entry);
-    for (auto b : {empty, stop, done}) patch(b, code.size());
+    repeat(entry);
+    for (auto b : {empty, stop}) patch(b, code.size());
     finish();
     return publish();
   }
 };
 
-}  // namespace rexc::experimental::impl
+}  // namespace rexc::detail

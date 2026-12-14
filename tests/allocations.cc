@@ -43,6 +43,10 @@ int main() {
   auto upper = rexc::compile("Holms");
   auto address = rexc::compile(R"((?:[01]?[0-9][0-9]?\.){3}[0-9]+)");
   assert(suffix && context && upper && address);
+  auto wide = rexc::compile("(?<a>a{256,300}?)(b+|c)");
+  std::string record = std::string(280, 'a') + "bb";
+  rexc::Captures extra;
+  assert(wide->search(record, extra));
   auto before = allocations;
   assert(suffix->search(long_input).view() == "singing");
   assert(context->search(long_input).view() == "singing Holms");
@@ -62,6 +66,7 @@ int main() {
   assert(rexc::regex<"Sher[a-z]+|Hol[a-z]+">.search(long_input).view() ==
          "Holms");
   for (int i = 0; i < 100; ++i) {
+    assert(wide->search(record, extra)[2] == "bb");
     assert(small.test("aaab"));
     assert(small.match("aaab").group<"a">() == "aaa");
     assert(dynamic->test("aaab"));

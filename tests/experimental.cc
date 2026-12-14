@@ -53,7 +53,15 @@ int main() {
     assert(false);
   } catch (rexc::Error) {
   }
+  try {
+    TaggedDfa excessive("(a)(b)(c)(d)(e)(f)(g)(h)(i+)");
+    assert(false);
+  } catch (rexc::Error e) {
+    assert(e.detail.find("eight captures") != std::string_view::npos);
+  }
   if (std::getenv("REXC_REQUIRE_JIT")) {
+    TaggedDfa maximum("(a)(b)(c)(d)(e)(f)(g)(h+)");
+    assert((*maximum.match("abcdefghh"))[8] == "hh");
     for (auto pat :
          {"(a+):([bc]*)", "([^:]+):([^!]+)!", "(a*)(b+)", "((a+):([bc]+))"}) {
       TaggedDfa tags(pat);

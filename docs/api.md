@@ -19,8 +19,9 @@ All inputs are `std::string_view` values. Offsets and lengths count bytes.
 - **Backend** — `rexc::Backend::automatic` is the default. It attempts
   native code generation when supported. `rexc::Backend::portable` skips
   generation and keeps eligible SIMD scans. `re->jit_enabled()` indicates
-  whether native code exists. `re->code_size()` gives the emitted byte count.
-  A specialized scan may handle an operation even when JIT is enabled.
+  whether native code exists. `re->code_size()` totals the published instructions
+  across the full-match verifier, tagged scanner and hot search loops. It may
+  grow during searches. Specialized SIMD scans can take precedence over JIT.
 
 ### JIT status
 
@@ -32,7 +33,7 @@ continues with the portable backend.
 | --- | --- |
 | `ready` | The expression owns executable code. |
 | `disabled` | The caller requested the portable backend. |
-| `unsupported` | This build or target has no native backend. |
+| `unsupported` | The build, target or program has no applicable native backend. |
 | `allocation_failed` | A writable code mapping was unavailable. |
 | `emission_failed` | The emitter could not encode the program within its limits. |
 | `protection_failed` | The OS refused the transition to executable memory. |
@@ -177,9 +178,20 @@ properties are unsupported.
 ### Compilation limits
 
 A pattern can have up to 32 capture groups and 63 levels of nested parentheses.
-The syntax tree and expanded instruction sequence each have a limit of 256
-entries. The DFA can have up to 512 states. The compiler also limits the
-number of expansion steps.
+
+| Resource | Static | Dynamic |
+| --- | ---: | ---: |
+| Syntax nodes | 256 | 32,768 |
+| Instructions including accept | 256 | 16,384 |
+| DFA states | 512 | 2,048 before fallback |
+| Lowering steps | 4,095 | 65,535 |
+
+Dynamic patterns such as `a{256}` use the large-program matcher when they
+outgrow the compact instruction graph. Reaching the dynamic DFA state limit
+also selects this matcher. Long raw byte literals without regex syntax
+bypass both limits and use a linear substring index. For example, a 64 KiB
+literal is valid. Repetitions and embedded literals still count toward the
+expanded instruction budget.
 
 For dynamic patterns, `error().offset` gives the byte offset of a syntax or
 resource-limit error and `error().detail` explains the cause. Static patterns
@@ -211,8 +223,11 @@ int main() {
 - Dot consumes one Unicode scalar except LF. Literals and bracket ranges
   consume whole scalars. An empty match advances by one scalar during
   iteration. A starting byte offset inside a character rounds forward.
-  Invalid UTF-8 anywhere in a subject gives no match. Each operation
-  validates its subject once, including one scan per range traversal.
+  `prefix` validates the returned prefix. `search` and `search_from` validate
+  from byte zero through the end of the first match. Malformed bytes in
+  an unused suffix do not invalidate these results. `test` and `match`
+  require a valid subject throughout. `find_all` validates the entire
+  subject once per traversal, yielding no matches on malformed input.
 - `\xHH` denotes U+0000 through U+00FF. Word boundaries and shorthand
   classes use ASCII rules. No Unicode properties, normalization, grapheme
   clusters, inline folding, named classes or set escapes inside brackets.
@@ -233,7 +248,7 @@ when a plan is unavailable. See the [measurements](implementation.md#experiments
   optional views hold the whole match and up to eight captures. Only
   deterministic chains of bytes, capture boundaries and greedy byte
   loops with disjoint exits qualify. Requires native JIT support and
-  at most 16 byte sets. Use one instance per worker.
+  at most 16 distinct table-backed classes. Use one instance per worker.
 - `ChunkDfa::test(text)` performs a full match with up to 16 DFA states.
 - `Dictionary(std::vector<std::string>)` owns up to 1,000 byte literals
   of at least three bytes each. `find(text)` returns the earliest byte

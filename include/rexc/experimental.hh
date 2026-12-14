@@ -1,7 +1,7 @@
 #pragma once
 #include "detail/experimental/loop.hh"
 #include "detail/experimental/parallel.hh"
-#include "detail/experimental/tagged.hh"
+#include "detail/tagged.hh"
 #include "rexc.hh"
 
 namespace rexc::experimental {
@@ -19,12 +19,14 @@ class LoopDfa {
 // Only deterministic tagged chains are supported. Construction fails
 // before use if a chain cannot be compiled or native pages are unavailable.
 class TaggedDfa {
-  impl::Tagged code;
+  detail::Tagged code;
   std::size_t slots;
 
  public:
   explicit TaggedDfa(std::string_view pattern) {
     auto p = detail::Compiler{pattern}.build();
+    if (p.names.size() > Groups{}.size())
+      throw Error{0, "TaggedDfa supports at most eight captures"};
     slots = p.names.size();
     if (!code.build(p))
       throw Error{0, "unsupported tagged chain or native code unavailable"};

@@ -198,7 +198,54 @@ struct RunTable {
   constexpr bool has(unsigned char c) const { return member[c]; }
 };
 
-#if defined(REXC_DETAIL_NEON)
+#if defined(REXC_DETAIL_AVX2)
+// A contiguous interval and one extra byte fit in two vector predicates.
+// Bias to the signed minimum to use a single signed range comparison.
+struct RangePlusByte {
+  int lo = 0, hi = -1, extra = -1;
+
+  consteval explicit RangePlusByte(Bits set) {
+    Interval all(set);
+    if (all.lo == 256 || all.hi >= 0) return;
+    for (int i = 255; i >= 0; --i)
+      if (set.has(i)) {
+        set.words[i / 64] &= ~(std::uint64_t(1) << (i % 64));
+        Interval rest(set);
+        if (rest.hi >= 0) {
+          lo = rest.lo;
+          hi = rest.hi;
+          extra = i;
+        }
+        break;
+      }
+  }
+
+  [[gnu::always_inline]] size_t locate(View s, size_t start) const {
+    if (start >= s.size()) return View::npos;
+    if (s.size() >= 32) {
+      for (;;) {
+        auto base = std::min(s.size() - 32, start);
+        auto x = _mm256_loadu_si256(
+            reinterpret_cast<const __m256i*>(s.data() + base));
+        auto biased = _mm256_add_epi8(x, _mm256_set1_epi8(char(128 - lo)));
+        auto range =
+            _mm256_cmpgt_epi8(_mm256_set1_epi8(char(hi - lo + 1 - 128)), biased);
+        auto one = _mm256_cmpeq_epi8(x, _mm256_set1_epi8(char(extra)));
+        auto mask = unsigned(_mm256_movemask_epi8(_mm256_or_si256(range, one))) &
+                    (~0u << (start - base));
+        if (mask) return base + std::countr_zero(mask);
+        start = base + 32;
+        if (start == s.size()) return View::npos;
+      }
+    }
+    for (; start < s.size(); ++start) {
+      auto c = static_cast<unsigned char>(s[start]);
+      if ((c >= lo && c <= hi) || c == extra) return start;
+    }
+    return View::npos;
+  }
+};
+#elif defined(REXC_DETAIL_NEON)
 // One two-register table is enough for classes contained in a
 // 32-byte band. Out-of-band NEON table indices produce zero.
 struct NarrowClass {

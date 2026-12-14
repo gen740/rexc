@@ -68,9 +68,60 @@ void bounds() {
 #endif
 }
 
+void dynamic_paths() {
+  using namespace rexc::detail;
+  auto pat = R"(([^ ]+) ([0-9]+):([abc]?)[!]{2})";
+  auto re = rexc::compile(pat);
+  if (std::getenv("REXC_REQUIRE_JIT")) {
+    Compiled compiled(pat, true);
+    assert(compiled.tagged);
+    assert(Compiled("abcdefghijklmnopqrst([ab]+)!", true).tagged);
+    assert(Compiled("([ac]+)d", false).tagged == nullptr);
+    assert(Compiled("([ac])z", true).verify_fixed);
+  }
+  assert(re->match("x 123:b!!")[2] == "123");
+  assert(re->prefix("x 123:!! trailing")[3] == "");
+  assert(re->search(" bad x 1:a!!")[1] == "x");
+  assert(std::ranges::distance(re->find_all("x 1:a!! y 2:b!!")) == 2);
+  for (auto input : {"", "x", "x 2:", "x 2:!", "x 2:c!", "x 2:a!!", "x 2:!! "})
+    compare(pat, input);
+  compare("(a+)b", std::string(4096, 'a'));
+  compare("(a+)b", std::string(4096, 'a') + "!aab");
+  auto shared = rexc::compile("(?:[a-z]+!|[0-9]+#)");
+  auto initial = shared->code_size();
+  std::string run = ".." + std::string(8192, 'x') + "!";
+  std::array<std::thread, 4> threads;
+  for (auto& t : threads)
+    t = std::thread([&] {
+      for (int j = 0; j < 20; ++j)
+        assert(shared->search(run).view().data() == run.data() + 2);
+    });
+  for (auto& t : threads) t.join();
+  if (std::getenv("REXC_REQUIRE_JIT")) assert(shared->code_size() > initial);
+  auto warm = shared->code_size();
+  assert(shared->search(run) && shared->code_size() == warm);
+  auto portable = rexc::compile("(?:[a-z]+!|[0-9]+#)", rexc::Backend::portable);
+  assert(portable->search(run) && portable->code_size() == 0);
+  compare("(?:[a-z]+!|[0-9]+#)", run);
+  // Exceed the lazy state budget after a long dead prefix.
+  std::string input(2048, '!');
+  for (int j = 0; j < 128; ++j)
+    for (int k = 0; k < 7; ++k) input += (j >> k) & 1 ? 'x' : 'y';
+  input += "xxxxxxxz";
+  auto pattern = "[xy]*x[xy]{6}z";
+  auto p = Compiler{pattern}.build();
+  size_t resume = 0;
+  Capture hit;
+  assert(!LazySearch::search(p, input, 0, &hit, static_cast<HotLoops*>(nullptr),
+                             &resume));
+  assert(!hit && resume == 2048);
+  compare(pattern, input);
+}
+
 }  // namespace
 
 int main() {
+  dynamic_paths();
   using rexc::JitStatus;
   assert(rexc::compile("abc", rexc::Backend::portable)->jit_status() ==
          JitStatus::disabled);
@@ -81,13 +132,20 @@ int main() {
   image.build(short_program, {});
   if (image.get()) {
     assert(image.status() == JitStatus::ready && image.get()("a", 1));
+#ifdef REXC_DETAIL_NATIVE
+    const auto allocated = rexc::detail::pages::slab.rounded(image.size());
+    rexc::detail::Native neighbor;
+    neighbor.build(short_program, {});
+    assert(neighbor.get() && neighbor.get() != image.get());
+    assert(allocated <= 16384);
 #if defined(__x86_64__)
     auto code = reinterpret_cast<const unsigned char*>(image.get());
-    for (size_t i = image.size(); i < 16384; ++i) assert(code[i] == 0xcc);
+    for (size_t i = image.size(); i < allocated; ++i) assert(code[i] == 0xcc);
 #elif defined(__aarch64__)
     auto code = reinterpret_cast<const std::uint32_t*>(image.get());
-    for (size_t i = image.size() / 4; i < 4096; ++i)
+    for (size_t i = image.size() / 4; i < allocated / 4; ++i)
       assert(code[i] == 0xd4200000u);
+#endif
 #endif
   }
   image.reset();

@@ -1,9 +1,11 @@
 #pragma once
 #include <memory>
 
-#include "kernel.hh"
+#include "../jit_kernel.hh"
 
 namespace rexc::experimental::impl {
+
+using namespace rexc::detail;
 
 struct State {
   Bits raw;

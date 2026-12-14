@@ -12,7 +12,7 @@ case "$(uname -m)" in
   arm64|aarch64) cpu=-mcpu=native ;;
   x86_64) cpu=-march=native ;;
 esac
-for name in utf8 hot tagged parallel; do
+for name in utf8 hot tagged parallel search; do
   "${CXX:-c++}" -std=c++20 -O3 "$cpu" -Iinclude "bench/research/$name.cc" -o "build/$name"
   "build/$name"
 done
@@ -29,6 +29,12 @@ No confidence intervals or hardware cycle counts were collected.
 - Hot compares the default engine, lazy scalar transitions, SIMD and
   generated state loops. It checks the number of native states and tests
   all 256 byte values against the regular engine.
+- Search compares the portable and automatic backends on long recurring
+  byte and UTF-8 paths. Both include the public API overhead and the UTF-8
+  rows include validation. Set `REXC_REQUIRE_JIT=1` to require native cycle
+  publication on the byte workload. This driver was added after the
+  original CSV snapshots. [Search medians](search.csv) record the results
+  on both machines.
 - Tagged compares full matches on a synthetic five-capture log row.
   The raw kernel writes tag offsets. The groups row also materializes
   views. Truncations and all single-byte substitutions are checked

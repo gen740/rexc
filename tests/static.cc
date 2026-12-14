@@ -14,6 +14,12 @@ static_assert(rexc::prefix(rexc::regex<"a+">, "aa!").view() == "aa");
 static_assert(rexc::regex<"()()()()()()()()()()()()()()()()"
                           "()()()()()()()()()()()()()()()()">.match("")[32]);
 static_assert(!rexc::regex<"a{255}">.test(""));
+constexpr auto generated = [] {
+  char text[161]{};
+  std::fill_n(text, 160, 'a');
+  return rexc::Literal{text};
+}();
+static_assert(rexc::regex<generated>.test(generated.view()));
 
 static_assert([] {
   int count = 0;

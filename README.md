@@ -77,6 +77,10 @@ lookaround and Unicode properties are unsupported. See the
 [syntax and limits](docs/api.md#pattern-syntax) before porting patterns.
 
 The optional native JIT targets ARM64 and x86-64 on macOS and Linux.
+It accelerates full matches, fixed-width candidate checks, deterministic
+capture sequences and recurring search loops. Large dynamic expressions
+fall back to a bounded worklist. See [UTF-8 mode](docs/api.md#utf-8-mode)
+for code point matching and validation rules.
 WebAssembly uses the portable engine with optional SIMD128. For a one-off
 pattern, use `rexc::compile(pattern, rexc::Backend::portable)`. For repeated
 checks, compile once and reuse the result. Use `re->jit_status()` to see

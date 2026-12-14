@@ -1,11 +1,15 @@
 #pragma once
+#include <memory>
 #include <string>
 
 #include "delimited.hh"
+#include "hot.hh"
 #include "jit.hh"
+#include "large.hh"
 #include "run.hh"
 #include "scan_alternatives.hh"
 #include "suffix.hh"
+#include "tagged.hh"
 #include "window.hh"
 
 namespace rexc::detail {
@@ -315,6 +319,63 @@ struct Compiled {
   Suffix suffix;
   std::array<size_t, 18> offsets{};
 
+  std::unique_ptr<LargePlan> large;
+  std::unique_ptr<Tagged> tagged;
+  std::unique_ptr<HotLoops> hot;
+  bool verify_fixed = false;
+
+  [[gnu::noinline]] void simulate(View s, Mode mode, size_t start, Capture* out,
+                                  std::vector<size_t>* reuse) const {
+    auto candidate = sequence.candidate;
+    if (mode == Mode::search && start < s.size() && s.size() - start >= 512 &&
+        !candidate.anchored && candidate.byte < 0 && program.names.size() == 1 &&
+        (hot ? LazySearch::search(program, s, start, out, hot.get(), &start)
+             : LazySearch::search<std::nullptr_t>(program, s, start, out,
+                                                  nullptr, &start)))
+      return;
+    size_t words = 4 * program.code.size() * program.names.size();
+    size_t small[512];
+    std::vector<size_t> local;
+    auto scratch = small;
+    if (words > 512) {
+      auto& storage = reuse ? *reuse : local;
+      storage.resize(words);
+      scratch = storage.data();
+    }
+    execute(program, s, mode, start, scratch, out, candidate);
+  }
+
+  // Generated code and lookup tables are immutable. Only the caller owns
+  // capture offsets. On budget exhaustion resume at the next untried start.
+  bool tagged_match(View s, Mode mode, size_t& start, Capture* out) const {
+    if (start > s.size()) return true;
+    size_t tags[18];
+    size_t budget = s.size() - start;
+    while (start <= s.size()) {
+      if (mode == Mode::search) {
+        start = sequence.locate(program, s, start);
+        if (start == View::npos) return true;
+      }
+      if (tagged->k(s.substr(start), tagged->tables, tags)) {
+        if (mode == Mode::full && tags[1] != s.size()) return true;
+        for (size_t i = 0; i < program.names.size(); ++i)
+          out[i] = s.substr(start + tags[2 * i], tags[2 * i + 1] - tags[2 * i]);
+        return true;
+      }
+      if (mode != Mode::search || start == s.size()) return true;
+      ++start;
+      // All other starts inside this first run reach the same delimiter.
+      int first = sequence.candidate.first;
+      if (first >= 0 && sequence.candidate.byte >= 0)
+        while (start < s.size() &&
+               program.sets[first].has(static_cast<unsigned char>(s[start])))
+          ++start;
+      if (tags[1] > budget) return false;
+      budget -= tags[1];
+    }
+    return true;
+  }
+
   // Only names survive compilation. Short names fit in the string's
   // inline storage even when the source pattern is much longer.
   void save_names(View s) {
@@ -327,7 +388,16 @@ struct Compiled {
   }
 
   explicit Compiled(View s, bool native_enabled) {
-    Compiler cursor{s};
+    // A raw literal needs no graph expansion. Keep one search plan even
+    // when its byte length exceeds the instruction budget.
+    if (s.size() >= limit &&
+        s.find_first_of(R"(\.[]()|^$*+?{})") == View::npos) {
+      large = std::make_unique<LargePlan>(s);
+      program.length = s.size();
+      if (native_enabled) native.build(program, direct);
+      return;
+    }
+    Compiler cursor{s, true};
     if (direct.parse(cursor, filter, offsets)) {
       program.names = cursor.p.names;
       program.length = direct.length;
@@ -370,8 +440,13 @@ struct Compiled {
       return;
     }
     filter = {};
-    program = Compiler{s}.build();
+    program = Compiler{s, true}.build();
     save_names(s);
+    if (program.rows.empty()) {
+      large = std::make_unique<LargePlan>(program);
+      if (native_enabled) native.build(program, direct);
+      return;
+    }
     alternatives = Alternatives(program);
     if (alternatives.count) simple = Simple::choices;
     run = ClassRun(program);
@@ -421,7 +496,32 @@ struct Compiled {
         }
       }
     }
-    if (native_enabled) native.build(program, direct);
+    if (native_enabled) {
+      native.build(program, direct);
+#ifdef REXC_DETAIL_NATIVE
+      if (program.width <= 64 && program.names.size() == 1 &&
+          !program.straight && !sequence.valid && sequence.candidate.byte < 0 &&
+          !sequence.candidate.anchored && simple == Simple::none)
+        // A back edge is necessary for a path to survive an unbounded
+        // cycle. Keep acyclic programs on the branch-free cache walker.
+        for (size_t i = 1; i < program.code.size(); ++i) {
+          auto n = program.code[i];
+          if (n.op == Op::alt && n.a >= int(i)) {
+            hot = std::make_unique<HotLoops>();
+            break;
+          }
+        }
+      if (sequence.valid && !sequence.end_run.length &&
+          !sequence.separated.right && simple == Simple::none) {
+        auto t = std::make_unique<Tagged>();
+        if (t->build(program, true)) tagged = std::move(t);
+      }
+      if (program.straight && native.get() && program.names.size() <= 9)
+        verify_fixed = std::none_of(
+            program.code.begin(), program.code.end(),
+            [](Node n) { return n.op == Op::begin || n.op == Op::end; });
+#endif
+    }
   }
 };
 

@@ -70,7 +70,8 @@ struct Window {
   }
 
   constexpr void match(const auto& p, View s, Mode mode, size_t start,
-                       Capture* out) const {
+                       Capture* out,
+                       bool (*verify)(const char*, size_t) = nullptr) const {
     if (s.size() < length || (mode == Mode::full && s.size() != length)) return;
     const bool scan = mode == Mode::search && !anchored;
     size_t last = scan ? s.size() - length : 0;
@@ -82,7 +83,8 @@ struct Window {
                  s[start + filter.offset] != char(filter.byte))
         return;
       auto window = s.substr(start, length);
-      if (!test(p, window)) continue;
+      if (!(verify ? verify(window.data(), window.size()) : test(p, window)))
+        continue;
       out[0] = window;
       for (size_t i = 1; i < p.names.size(); ++i)
         out[i] =

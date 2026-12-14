@@ -1,14 +1,12 @@
 #pragma once
 #include <initializer_list>
 
-#include "../program.hh"
+#include "program.hh"
 
-namespace rexc::experimental::impl {
+namespace rexc::detail {
 
-using namespace rexc::detail;
-
-struct Code {
-  enum Condition { equal, different, exhausted };
+struct KernelCode {
+  enum Condition { equal, different, exhausted, below };
 
   std::vector<unsigned char> code;
 
@@ -21,4 +19,4 @@ struct Code {
   }
 };
 
-}  // namespace rexc::experimental::impl
+}  // namespace rexc::detail

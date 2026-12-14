@@ -254,7 +254,15 @@ constexpr StaticMatch<P> StaticRegex<P>::run(std::string_view s,
     if constexpr (class_run.head < 0 && class_run.tail >= 0 &&
                   detail::fixed_filter(program).byte < 0) {
       if (mode == detail::Mode::search) {
-#if defined(REXC_DETAIL_NEON)
+#if defined(REXC_DETAIL_AVX2)
+        constexpr detail::RangePlusByte split(program.sets[class_run.tail]);
+        if constexpr (split.extra >= 0 && class_run.starts.a < 0) {
+          if (!std::is_constant_evaluated()) {
+            plan.capture(s, split.locate(s, start), m.values.data());
+            return m;
+          }
+        }
+#elif defined(REXC_DETAIL_NEON)
         constexpr detail::NarrowClass narrow(program.sets[class_run.tail]);
         if constexpr (narrow.lo < 256 && class_run.starts.a < 0) {
           if (!std::is_constant_evaluated()) {

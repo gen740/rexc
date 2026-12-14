@@ -55,14 +55,19 @@ class Expression {
   }
 
   constexpr Match prefix(View s) const {
-    return valid(s) ? re.prefix(s) : Match{};
+    auto m = re.prefix(s);
+    return m && valid(m.view()) ? m : Match{};
   }
 
   constexpr Match search(View s) const { return search_from(s, 0); }
 
   constexpr Match search_from(View s, size_t i) const {
-    return i <= s.size() && valid(s) ? re.search_from(s, boundary(s, i))
-                                     : Match{};
+    if (i > s.size()) return {};
+    auto m = re.search_from(s, boundary(s, i));
+    if (!m || s.empty()) return m;
+    auto v = m.view();
+    auto end = size_t(v.data() - s.data()) + v.size();
+    return valid(s.substr(0, end)) ? m : Match{};
   }
 
   constexpr bool test(View s) const { return valid(s) && re.test(s); }

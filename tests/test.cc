@@ -219,10 +219,47 @@ int main() {
   assert(rexc::regex<R"(\S+\s\D+\W)">.test("23 ab!"));
   assert(!rexc::regex<"(a|aa)*b">.search(std::string(100000, 'a')));
   for (auto bad : {"(", ")", "[z-a]", "[]", "a{3,1}", "(?<x>.)(?<x>.)", "\\",
-                   "\\1", "a**", "(?=b)", "a{256}", "a{2", "[a", "(?<>a)"}) {
+                   "\\1", "a**", "(?=b)", "a{999999}", "a{2", "[a", "(?<>a)"}) {
     auto error = rexc::compile(bad);
     assert(!error && !error.error().detail.empty() &&
            error.error().offset <= std::string_view(bad).size());
+  }
+  for (auto backend : {rexc::Backend::portable, rexc::Backend::automatic}) {
+    auto rep = rexc::compile("a{256}", backend);
+    std::string a(256, 'a');
+    assert(rep && rep->jit_status() == (backend == rexc::Backend::automatic
+                                            ? rexc::JitStatus::unsupported
+                                            : rexc::JitStatus::disabled));
+    assert(rep && rep->test(a) && !rep->test(a + "a"));
+    assert(rep->search("x" + a).view() == a);
+    std::string longword(4096, 'x');
+    longword += "b";
+    auto lit = rexc::compile(longword, backend);
+    assert(lit && lit->test(longword) &&
+           lit->search("xx" + longword).view() == longword);
+    std::string generated;
+    for (int i = 0; i < 1024; ++i) generated += "a|";
+    generated += "b";
+    auto choices = rexc::compile(generated, backend);
+    assert(choices && choices->search("..b").view() == "b");
+    auto embedded = rexc::compile("(?<key>" + longword + ")=", backend);
+    assert(embedded &&
+           embedded->search(".." + longword + "=")["key"] == longword);
+    auto huge = std::string(65536, 'z');
+    assert(rexc::compile(huge, backend)->test(huge));
+    auto quant = rexc::compile(longword + "+", backend);
+    assert(quant && quant->prefix(longword + "bb!").view() == longword + "bb");
+    auto big = rexc::compile("(?<a>a{256,300}?)(b+|c)", backend);
+    assert(big && big->search("!" + a + "bb")["a"] == a);
+    assert(big->match(a + "bb")[2] == "bb" && !big->test(a));
+    assert(rexc::compile("^a{0,2000}b$")->test("b"));
+    assert(rexc::compile("(a|b){350}")->match(std::string(350, 'a'))[1] == "a");
+    assert(!rexc::compile("a{16384}"));
+    auto crowded = rexc::compile("(a|b)*a(a|b){12}", backend);
+    assert(crowded && crowded->test(std::string(13, 'a')));
+    auto captures = rexc::compile("(a){300}(b)(c)(d)(e)(f)(g)(h)(i)", backend);
+    assert(captures &&
+           captures->search(std::string(300, 'a') + "bcdefghi", caps)[9] == "i");
   }
   assert(rexc::compile("a(").error().offset == 2);
   for (auto pattern :

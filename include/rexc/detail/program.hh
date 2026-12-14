@@ -41,6 +41,7 @@ struct Name {
 enum class Op {
   empty,
   seq,
+  literal,
   alt,
   repeat,
   group,

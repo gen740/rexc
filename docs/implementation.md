@@ -27,24 +27,41 @@ context. Only the used entries go into the final arrays. The
   optional outer anchors and up to eight captures. It also handles a single
   contiguous class with `+` or `*`. The source limit for this optimization
   is 120 bytes. Other patterns use the general compiler.
+- **Large programs.** The parser groups long runs of literal bytes and
+  balances long dynamic concatenations and alternatives. Raw literals of
+  256 bytes or more use a Knuth–Morris–Pratt prefix table. Other dynamic
+  patterns above 256 instructions or 2,048 DFA states use the
+  [large-program matcher](../include/rexc/detail/large.hh). It checks
+  straight paths directly and runs branching paths with an explicit
+  worklist. Each instruction enters the closure at most once per position.
 - **JIT.** On macOS and Linux with little-endian
   [AArch64](../include/rexc/detail/jit_arm64.hh) or
-  [x86-64](../include/rexc/detail/jit_x86.hh), the selected emitter writes
-  instruction templates into a writable buffer and patches branches using
-  stack storage. The [shared JIT layer](../include/rexc/detail/jit.hh)
-  changes the mapping to read/execute before publishing the function. Unused space
-  is filled with trap instructions before that transition, including on a
-  reused page. The emitted byte count excludes this padding. Literal runs use
-  8-, 4-, 2- and 1-byte loads after a length check. The engine can reuse one
-  idle 16 KiB mapping. The idle slot keeps the size of the previous image
-  with its address. When a shorter program replaces it, only the exposed
-  instructions need new traps. Cache maintenance covers the larger of the
-  two image sizes. A fresh page still receives a full trap tail. Active expressions keep their code until the last
-  shared owner releases it.
+  [x86-64](../include/rexc/detail/jit_x86.hh), emitters patch local branches
+  before publishing an image. Direct plans use stack storage. General DFA
+  compilation uses a temporary heap buffer. The
+  [shared code slab](../include/rexc/detail/jit.hh) reserves 16 MiB of
+  virtual address space on first use. Each image can use up to 16 KiB.
+  Padding in its slot contains trap instructions. The last owner of an
+  image returns its slot to the slab. The mapping stays reserved.
+- **Write protection.** On supported Apple silicon Macs, `MAP_JIT` and
+  `pthread_jit_write_protect_np` allow 64-byte slots. Only the publishing
+  thread switches to write mode. Hardened apps need the appropriate
+  entitlement. If the app uses Apple's JIT write allowlist, define
+  `REXC_DISABLE_MAP_JIT` or use the portable backend.
+  See [Apple’s JIT guidance](https://developer.apple.com/documentation/apple-silicon/porting-just-in-time-compilers-to-apple-silicon).
+  Other configurations use whole OS pages per allocation and switch each
+  slot from writable to executable before publishing it. A live page
+  never changes permissions to accommodate another image.
 - **Dispatch.** `re->jit_enabled()` reports whether native code is available.
   `re->code_size()` reports emitted bytes, or zero without a JIT image.
   Fixed-width searches filter candidates before invoking the native check.
-  Capture views use precomputed offsets. Specialized scans can take precedence
+  Fixed-width captures use precomputed offsets. For deterministic sequences
+  with disjoint loop exits and up to eight captures, a native verifier
+  writes offsets directly into each call's private capture bank. The
+  same verifier handles full matches, prefixes and search candidates,
+  including iteration. Failed attempts report bytes consumed. On budget
+  exhaustion the matcher continues at the first untried start.
+  Specialized scans can take precedence
   over native code. If a mapping is unavailable or the image exceeds capacity,
   matching uses the portable range checks or DFA. Disable code generation with
   `rexc::compile(pattern, rexc::Backend::portable)` per pattern or
@@ -66,8 +83,13 @@ context. Only the used entries go into the final arrays. The
   Otherwise a shared initial uses a single-byte search. Two branches with
   distinct initials use a vector scan for either byte.
 - **Allocation.** Static matching requires no heap allocation. After compilation,
-  dynamic patterns store up to eight capture groups inline. With nine or more
-  groups, ordinary matches and `find_all` use heap storage. For repeated
+  dynamic results store up to eight capture groups inline. The dynamic
+  Thompson runner keeps 512 words of capture scratch on the stack
+  (4 KiB on 64-bit systems). The complete simulation frame measured
+  8,416 bytes on ARM64 with Apple Clang at `-O3 -fstack-usage`, down from
+  78,016 bytes. This excludes callees such as the lazy cache. Larger banks
+  and large-program worklists use heap storage. With nine or more groups, ordinary matches and
+  `find_all` also use heap storage for results. For repeated
   searches, declare `rexc::Captures caps;` outside the loop and call
   `re->search(text, caps)` to reuse the storage. **Consume each result
   before reusing or destroying `caps`.**
@@ -158,8 +180,8 @@ available intrinsics for all scanners.
   visits. An inconclusive proof leaves the ordinary start filter in place.
   A skip invalidates older starts and resets their offsets.
 
-The lazy cache is local to a single runtime search, with no heap allocation
-or shared mutable state. It holds up to 48 states, 32 instructions per state,
+The transition cache is local to a single runtime search.
+It holds up to 48 states, 32 instructions per state,
 64 byte classes and 256 transitions. The cache and offset banks occupy
 about 16.5 KiB of stack on a 64-bit build. Each search in `find_all` starts
 with a fresh cache. Its setup cost can outweigh reuse on dense matches.
@@ -167,16 +189,38 @@ with a fresh cache. Its setup cost can outweigh reuse on dense matches.
 Eligible capture-free searches with at least 512 bytes remaining can use
 this cache when other scanners do not apply. Constant evaluation, captures
 and short inputs keep their existing paths. On an unsupported instruction
-or cache overflow, the matcher discards tentative results and restarts the
-ordered Thompson simulation at the original byte offset. The existing
-full-match DFA and native JIT remain separate.
+or cache overflow, dynamic matching resumes Thompson simulation from
+the oldest live start, including any tentative match.
+
+Dynamic searches can also share [native cycle verifiers](../include/rexc/detail/hot.hh).
+Every eighth visit to a state can trigger a check for a repeating cycle
+of one to four byte classes, including multibyte UTF-8 paths. A cycle
+must stay outside accepting paths and preserve inherited start offsets.
+Fresh starts are reconstructed relative to the final complete cycle.
+A partial cycle returns to ordinary transitions. The first publication
+may allocate memory. A compiled expression caches up to 16 immutable
+kernels across threads. Cache collisions and unavailable native slots
+leave the ordinary lazy transitions in use. Bounded acyclic programs
+skip the hot-state checks.
+
+The [search driver](../bench/research/search.cc) measures warm calls with
+one late match after a long repeating path. The UTF-8 case includes
+validation. These [seven-batch medians](../bench/research/README.md)
+measure cycle skipping on synthetic inputs near 128 KiB. They exclude
+compilation and the first publication of each kernel.
+
+| Input | M3 Max portable | M3 Max automatic | Core i9 portable | Core i9 automatic |
+| --- | ---: | ---: | ---: | ---: |
+| Repeated ASCII bytes | 441 µs | 36.8 µs | 773 µs | 88.1 µs |
+| Repeated three-byte kana | 745 µs | 173 µs | 1,127 µs | 268 µs |
 
 ## Experiments
 
 These warm medians use synthetic inputs on M3 Max and Core i9-9880H.
 They are separate from the [byte-mode leaderboard](benchmarks/index.html).
 The [drivers and raw results](../bench/research/README.md) include
-short runs and dense inputs. All new paths require explicit opt-in.
+short runs and dense inputs. These historical measurements predate automatic
+tagged scanning and native search cycles.
 
 | Operation | ARM64 | Intel | Reference on ARM64 / Intel |
 |---|---:|---:|---|
@@ -200,12 +244,12 @@ Two nibble lookups test 16 bytes at once. This is safe for boolean
 acceptance because skipping a loop preserves the state including any word
 boundary context. The hot-state experiment emits scalar machine code on
 the eighth loop visit. SIMD won on long runs and the default engine won
-on the 11-byte input, so the public loop cache uses SIMD and the hot JIT
-remains a benchmark option.
+on the 11-byte input, so the experimental full-match loop cache uses SIMD.
+The dynamic search cycle verifier above tracks start offsets separately.
 
-The [tagged compiler](../include/rexc/detail/experimental/tagged.hh) writes
+The [tagged compiler](../include/rexc/detail/tagged.hh) writes
 capture positions at deterministic transition boundaries. Its
-[kernels](../include/rexc/detail/experimental/kernel.hh) share page
+[kernels](../include/rexc/detail/jit_kernel.hh) share page
 protection and cache flushing with the main JIT. A disjoint delimiter
 proves when to leave each greedy loop.
 Ambiguous tag histories and arbitrary alternatives are outside this subset.

@@ -10,7 +10,10 @@ namespace rexc::detail {
 struct Compiler {
   static constexpr size_t state_limit = 512;
 
+  static constexpr size_t dynamic_limit = 16384;
+  static constexpr size_t dynamic_states = 2048;
   View pattern;
+  bool dynamic = false;
   size_t pos = 0;
   Program p{};
   std::vector<Node> tree{};
@@ -30,7 +33,8 @@ struct Compiler {
   }
 
   constexpr int node(Node n) {
-    check(tree.size() < limit, "pattern too complex");
+    check(tree.size() < (dynamic ? 2 * dynamic_limit : limit),
+          "pattern too complex");
     tree.push_back(n);
     return int(tree.size()) - 1;
   }
@@ -40,7 +44,7 @@ struct Compiler {
     int n = 0;
     while (digit(peek())) {
       n = n * 10 + peek() - '0';
-      check(n <= limit, "repetition too large");
+      check(n <= int(dynamic ? dynamic_limit : limit), "repetition too large");
       ++pos;
     }
     return n;
@@ -208,6 +212,23 @@ struct Compiler {
     }
     if (take('^')) return node({Op::begin});
     if (take('$')) return node({Op::end});
+    // Keep raw runs as one syntax node. A following quantifier binds
+    // only the final byte, which must be parsed as a separate atom.
+    if (pattern.size() >= 128 && !insensitive) {
+      auto end = pos;
+      while (end < pattern.size() &&
+             View(R"(\.[]()|^$*+?{})").find(pattern[end]) == View::npos)
+        ++end;
+      if (end > pos && end < pattern.size() &&
+          View("*+?{").find(pattern[end]) != View::npos)
+        --end;
+      if (end - pos >= 2) {
+        check(end <= 0x7fffffff, "literal offset too large");
+        auto begin = pos;
+        pos = end;
+        return node({Op::literal, int(begin), int(end)});
+      }
+    }
     auto b = byte_set();
     int i = 0;
     while (i < int(p.sets.size()) && p.sets[i] != b) ++i;
@@ -215,9 +236,21 @@ struct Compiler {
     return node({Op::byte, i});
   }
 
+  // Balance long generated concatenations and alternatives before lowering.
+  constexpr int join(Op op, std::vector<int>& ids) {
+    if (ids.empty()) return 0;
+    for (size_t n = ids.size(); n > 1; n = (n + 1) / 2) {
+      for (size_t i = 0; i < n; i += 2)
+        ids[i / 2] = i + 1 < n ? node({op, ids[i], ids[i + 1]}) : ids[i];
+    }
+    return ids[0];
+  }
+
   constexpr int expression() {
     check(++nesting <= 64, "nesting too deep");
     int result = -1;
+    bool balance = dynamic && pattern.size() > 512;
+    std::vector<int> branches, terms;
     do {
       int seq = 0;
       while (peek() != -1 && peek() != ')' && peek() != '|') {
@@ -244,18 +277,26 @@ struct Compiler {
                 "quantified anchor");
           x = node({take('?') ? Op::lazy_repeat : Op::repeat, x, lo, hi});
         }
-        seq = seq ? node({Op::seq, seq, x}) : x;
+        if (balance)
+          terms.push_back(x);
+        else
+          seq = seq ? node({Op::seq, seq, x}) : x;
       }
-      result = result < 0 ? seq : node({Op::alt, result, seq});
+      if (balance) {
+        branches.push_back(join(Op::seq, terms));
+        terms.clear();
+      } else
+        result = result < 0 ? seq : node({Op::alt, result, seq});
     } while (take('|'));
     --nesting;
-    return result;
+    return balance ? join(Op::alt, branches) : result;
   }
 
   int nesting = 0;
 
   constexpr int emit(Node n) {
-    check(p.code.size() < limit, "expanded program too large");
+    check(p.code.size() < (dynamic ? dynamic_limit : limit),
+          "expanded program too large");
     if (n.op == Op::alt || n.op == Op::lazy || n.op == Op::boundary)
       p.straight = false;
     if (n.op == Op::byte) ++p.length;
@@ -276,17 +317,27 @@ struct Compiler {
       case Op::repeat:
         return !n.b || nullable(n.a);
       default:
-        return n.op != Op::byte;
+        return n.op != Op::byte && n.op != Op::literal;
     }
   }
 
-  int budget = 4096;
+  int budget = dynamic ? 65536 : 4096;
 
   constexpr int lower(int id, int next) {
     check(--budget > 0, "expansion limit exceeded");
     auto n = tree[id];
     switch (n.op) {
       case Op::empty:
+        return next;
+      case Op::literal:
+        for (int j = n.b; j > n.a;) {
+          Bits b;
+          b.set(static_cast<unsigned char>(pattern[--j]));
+          size_t i = 0;
+          while (i < p.sets.size() && p.sets[i] != b) ++i;
+          if (i == p.sets.size()) p.sets.push_back(b);
+          next = emit({Op::byte, int(i), next});
+        }
         return next;
       case Op::seq:
         return lower(n.a, lower(n.b, next));
@@ -343,6 +394,8 @@ struct Compiler {
     }
   }
 
+  struct DfaOverflow {};
+
   constexpr void determinize(auto emit_edge) {
     // A one-bit difference from the preceding byte starts a new class.
     // Merge all such boundaries a machine word at a time.
@@ -375,11 +428,12 @@ struct Compiler {
     // share a destination, especially the rejecting state.
     std::vector<Bits> states;
     states.reserve(estimate);
-    std::array<bool, state_limit> previous{};
+    std::array<bool, dynamic_states> previous{};
     auto intern = [&](Bits raw, bool left) {
       for (size_t i = 1; i < states.size(); ++i)
         if (states[i] == raw && previous[i] == left) return int(i);
-      check(states.size() < state_limit, "DFA state limit exceeded");
+      if (dynamic && states.size() >= dynamic_states) throw DfaOverflow{};
+      check(dynamic || states.size() < state_limit, "DFA state limit exceeded");
       previous[states.size()] = left;
       states.push_back(raw);
       return int(states.size() - 1);
@@ -441,7 +495,14 @@ struct Compiler {
 
   constexpr Program build() {
     parse();
-    determinize([&](int state) { p.edges.push_back(state); });
+    if (p.code.size() <= limit) {
+      try {
+        determinize([&](int state) { p.edges.push_back(state); });
+      } catch (DfaOverflow) {
+        p.rows.clear();
+        p.edges.clear();
+      }
+    }
     return std::move(p);
   }
 };

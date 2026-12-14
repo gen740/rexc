@@ -145,8 +145,24 @@ inline void Regex::advance(std::string_view text, std::size_t start,
   } else if (start >= text.size())
     current.small[0].reset();
 #if defined(REXC_DETAIL_AVX2)
-  else if (data->simple == detail::Compiled::Simple::context ||
-           data->simple == detail::Compiled::Simple::pair)
+  else if (data->simple == detail::Compiled::Simple::run &&
+           data->run.head >= 0 && data->program.minimum == 1) {
+    struct RunMask {
+      const unsigned char* masks;
+      const detail::Bits& members;
+
+      bool has(unsigned char c) const { return members.has(c); }
+    };
+
+    auto hit =
+        cursor.run(text, start,
+                   RunMask{data->run.masks, data->program.sets[data->run.tail]});
+    if (hit.empty())
+      current.small[0].reset();
+    else
+      current.small[0] = hit;
+  } else if (data->simple == detail::Compiled::Simple::context ||
+             data->simple == detail::Compiled::Simple::pair)
     current.small[0] = data->paired(text, start, cursor);
 #endif
   else if (data->simple == detail::Compiled::Simple::ending)
@@ -177,11 +193,16 @@ inline std::size_t Regex::capture_count() const {
   return data->program.names.size() - 1;
 }
 
-inline std::size_t Regex::code_size() const { return data->native.size(); }
+inline std::size_t Regex::code_size() const {
+  return data->native.size() + (data->hot ? data->hot->bytes.load() : 0) +
+         (data->tagged ? data->tagged->k.code.size() : 0);
+}
 
-inline JitStatus Regex::jit_status() const { return data->native.status(); }
+inline JitStatus Regex::jit_status() const {
+  return jit_enabled() ? JitStatus::ready : data->native.status();
+}
 
-inline bool Regex::jit_enabled() const { return data->native.get() != nullptr; }
+inline bool Regex::jit_enabled() const { return code_size() != 0; }
 
 inline Result::Result(Regex r) : value(std::move(r)) {}
 
@@ -204,6 +225,7 @@ inline bool Regex::test(std::string_view s) const {
     return data->run.test(data->program, s);
   if (auto fn = data->native.get()) return fn(s.data(), s.size());
   if (data->direct.active) return data->direct.test(s);
+  if (data->large) return bool(run(s, detail::Mode::full, 0));
   return detail::test(data->program, s);
 }
 
@@ -211,13 +233,39 @@ inline Match Regex::run(std::string_view s, detail::Mode mode, std::size_t start
                         Captures* caps) const {
   Match m;
   const auto& p = data->program;
+  if (data->sequence.end_run.length) {
+    data->sequence.end_run.match(p, s, mode == detail::Mode::search, start,
+                                 m.small.data());
+    if (m.small[0]) m.owner = data;
+    return m;
+  }
   if (data->window.length) {
-    data->window.match(p, s, mode, start, m.small.data());
+    data->window.match(p, s, mode, start, m.small.data(), data->native.get());
     if (m.small[0]) m.owner = data;
     return m;
   }
   auto n = p.names.size();
   if (n > 1) m.owner = data;
+  if (data->tagged && (n > 1 || mode != detail::Mode::full) &&
+      data->tagged_match(s, mode, start, m.small.data()))
+    return m;
+  if (data->large) {
+    Captures local;
+    auto& storage = caps ? *caps : local;
+    auto out = m.small.data();
+    if (n > m.small.size()) {
+      storage.values.assign(n, std::nullopt);
+      out = storage.values.data();
+    }
+    data->large->run(p, s, mode, start, out, storage.scratch);
+    if (n > m.small.size()) {
+      if (caps)
+        m.borrowed = out;
+      else
+        m.large = std::move(storage.values);
+    }
+    return m;
+  }
   if (mode == detail::Mode::full &&
       (n == 1 || (p.straight && n <= m.small.size()))) {
     if (test(s)) {
@@ -231,21 +279,24 @@ inline Match Regex::run(std::string_view s, detail::Mode mode, std::size_t start
   } else if (data->direct.run) {
     detail::scan_class(data->direct.ranges[0], data->direct.length, s, mode,
                        start, m.small.data());
-  } else if (data->direct.active) {
+  } else if (data->direct.active || data->verify_fixed) {
     auto& plan = data->direct;
-    if (s.size() < plan.length) return m;
-    auto last =
-        mode == detail::Mode::search && !plan.begin ? s.size() - plan.length : 0;
-    if (plan.end) start = std::max(start, s.size() - plan.length);
+    auto length = p.length;
+    if (s.size() < length) return m;
+    auto last = mode == detail::Mode::search && (!plan.active || !plan.begin)
+                    ? s.size() - length
+                    : 0;
+    if (plan.active && plan.end) start = std::max(start, s.size() - length);
     for (; start <= last; ++start) {
       start = data->filter.next(s, start, last);
       if (start == std::string_view::npos) break;
-      auto candidate = s.substr(start, plan.length);
+      auto candidate = s.substr(start, length);
       if (!test(candidate)) continue;
       m.small[0] = candidate;
       for (size_t i = 1; i < n; ++i) {
         auto pos = data->offsets[i * 2];
-        m.small[i] = candidate.substr(pos, data->offsets[i * 2 + 1] - pos);
+        if (pos != std::string_view::npos)
+          m.small[i] = candidate.substr(pos, data->offsets[i * 2 + 1] - pos);
       }
       break;
     }
@@ -271,8 +322,8 @@ inline Match Regex::run(std::string_view s, detail::Mode mode, std::size_t start
                              mode == detail::Mode::full, start, m.small.data(),
                              [&](auto& c) { return c.interpret(p); }))
       return m;
-    detail::simulate<4 * detail::limit * 9>(p, s, mode, start, m.small.data(),
-                                            data->sequence.candidate);
+    data->simulate(s, mode, start, m.small.data(),
+                   caps ? &caps->scratch : nullptr);
   } else {
     Captures local;
     auto& storage = caps ? *caps : local;

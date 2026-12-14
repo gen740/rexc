@@ -2,6 +2,7 @@
 #undef NDEBUG
 #endif
 #include <cassert>
+#include <cstdlib>
 #include <rexc/utf8.hh>
 using namespace std::literals;
 namespace u = rexc::utf8;
@@ -29,9 +30,12 @@ int main() {
     assert(re.search_from(text, 4).view() == "🦊");
     assert(!re.search_from(text, 100));
     assert(re.match("\0"sv));
-    for (auto bad :
-         {"\x80"sv, "\xc0\x80"sv, "\xe0\x80\x80"sv, "\xed\xa0\x80"sv,
-          "\xf4\x90\x80\x80"sv, "\xf5\x80\x80\x80"sv, "\xf0\x90"sv, "x\xff"sv}) {
+    assert(re.prefix("x\xff"sv).view() == "x");
+    assert(re.search("x\xff"sv).view() == "x");
+    assert(!re.test("x\xff"sv));
+    assert(!re.search("\xffx"sv));
+    for (auto bad : {"\x80"sv, "\xc0\x80"sv, "\xe0\x80\x80"sv, "\xed\xa0\x80"sv,
+                     "\xf4\x90\x80\x80"sv, "\xf5\x80\x80\x80"sv, "\xf0\x90"sv}) {
       assert(!re.test(bad) && !re.prefix(bad) && !re.search(bad));
       for (auto m : re.find_all(bad)) {
         (void)m;
@@ -41,6 +45,23 @@ int main() {
   };
   check(*dot);
   check(u::regex<".">);
+  // Force each cycle length, including incomplete terminal cycles.
+  for (std::string_view unit : {"x", "é", "あ", "🦊"}) {
+    auto loop = u::compile(".+!");
+    auto raw = rexc::compile(u::impl::lower<".+!">().view());
+    auto before = raw->code_size();
+    std::string text = "\n";
+    for (int j = 0; j < 1024; ++j) text += unit;
+    auto target = text + "!";
+    assert(loop->search(target).view() == std::string_view(target).substr(1));
+    assert(raw->search(target).view().data() == target.data() + 1);
+    if (std::getenv("REXC_REQUIRE_JIT")) assert(raw->code_size() > before);
+    for (size_t i = 0; i < unit.size(); ++i) {
+      auto tail = text + std::string(unit.substr(0, i));
+      assert(!loop->search(tail));
+      if (i) assert(!loop->search(tail + "!"));
+    }
+  }
   auto kana = u::compile("(?<kana>[ぁ-ん]+)");
   assert(kana && kana->search("漢あいう字")["kana"] == "あいう");
   assert(u::compile("[^あ]+")->search("あβ🦊").view() == "β🦊");

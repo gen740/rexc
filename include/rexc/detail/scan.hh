@@ -77,12 +77,13 @@ inline size_t scan_pair(View s, size_t i, size_t last, int a, int b,
 #if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_SSSE3) || \
     defined(REXC_DETAIL_WASM)
 #if defined(REXC_DETAIL_NEON)
-  if constexpr (!Either) {
+  {
     // Reduce four independent blocks together on long candidate-free spans.
     // Retain all four masks to recover the first surviving lane.
     auto mask = [&](const std::uint8_t* ptr) {
-      return vandq_u8(vceqq_u8(load(ptr), vdupq_n_u8(a)),
-                      vceqq_u8(load(ptr + gap), vdupq_n_u8(b)));
+      auto lo = vceqq_u8(load(ptr), vdupq_n_u8(a));
+      auto hi = vceqq_u8(load(ptr + gap), vdupq_n_u8(b));
+      return Either ? vorrq_u8(lo, hi) : vandq_u8(lo, hi);
     };
     for (; i <= last && last - i >= 63; i += 64) {
       auto ptr = reinterpret_cast<const std::uint8_t*>(s.data() + i);

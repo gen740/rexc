@@ -117,10 +117,60 @@ struct LazySearch {
     }
   };
 
-  // False requests a fresh Thompson search from the original offset.
+  // Follow a short cycle of already observed transitions. An unlocked
+  // cycle cannot pass an accept (locking is irreversible). Compose its
+  // start-offset map backwards, distinguishing fresh starts at each step.
+  [[gnu::noinline]] size_t accelerate(const auto& p, int id, View tail,
+                                      size_t pos, size_t* offsets,
+                                      auto& hot) const {
+    const Edge* path[4];
+    Byte classes[4];
+    int next = id;
+    unsigned length = 0;
+    do {
+      if (length == 4) return 0;
+      auto cls = p.classes[Byte(tail[length])];
+      auto ix = lookup[next][cls];
+      if (!ix) return 0;
+      path[length] = &edge[ix - 1];
+      classes[length++] = cls;
+      next = edge[ix - 1].dest;
+    } while (next != id);
+    // Avoid compiling a cycle unlikely to repeat on this input.
+    for (unsigned i = length; i < 4 * length; ++i)
+      if (p.classes[Byte(tail[i])] != classes[i % length]) return 0;
+    Byte origin[slots];
+    auto count = state[id].count;
+    for (int j = 0; j < count; ++j) {
+      int src = j;
+      for (unsigned k = length; k; --k) {
+        src = path[k - 1]->origin[src];
+        if (src == slots) {
+          src += length - k;
+          break;
+        }
+      }
+      origin[j] = Byte(src);
+    }
+    // Applying the same map any number of times leaves the inherited
+    // offsets unchanged. Fresh offsets are relative to the last cycle.
+    for (int j = 0; j < count; ++j)
+      if (origin[j] < slots && origin[origin[j]] != origin[j]) return 0;
+    auto consumed = hot.skip(p, classes, length, tail);
+    if (consumed)
+      for (int j = 0; j < count; ++j) {
+        auto src = origin[j];
+        offsets[j] = src < slots ? offsets[src] : pos + consumed - (src - slots);
+      }
+    return consumed;
+  }
+
+  // False requests a Thompson search from the oldest surviving start.
   // Never publish a partial result on a cache or unsupported-op miss.
+  template <class Hot = std::nullptr_t>
   [[gnu::noinline]] static bool search(const auto& p, View s, size_t start,
-                                       auto* out) {
+                                       auto* out, Hot* hot = nullptr,
+                                       size_t* resume = nullptr) {
     LazySearch cache;
     State initial{};
     Edge seed;
@@ -145,6 +195,7 @@ struct LazySearch {
     size_t offsets[2][slots + 1];
     std::fill_n(offsets[0], initial.count, start);
     size_t bank = 0, begin = View::npos, end = 0;
+    [[maybe_unused]] Byte visits[states]{};
     for (size_t pos = start;; ++pos) {
       const auto& current = cache.state[id];
       if (current.count && !current.pc[current.count - 1]) {
@@ -169,8 +220,14 @@ struct LazySearch {
       auto& ix = cache.lookup[id][p.classes[c]];
       if (!ix) {
         if (cache.transitions == edges ||
-            !cache.advance(p, id, c, cache.edge[cache.transitions]))
+            !cache.advance(p, id, c, cache.edge[cache.transitions])) {
+          if (resume) {
+            *resume = std::min(begin, pos);
+            for (int j = 0; j < current.count; ++j)
+              *resume = std::min(*resume, offsets[bank][j]);
+          }
           return false;
+        }
         ix = static_cast<std::uint16_t>(++cache.transitions);
       }
       const auto& e = cache.edge[ix - 1];
@@ -179,6 +236,12 @@ struct LazySearch {
       for (int j = 0; j < cache.state[id].count; ++j)
         offsets[1 - bank][j] = offsets[bank][e.origin[j]];
       bank = 1 - bank;
+      if constexpr (!std::is_same_v<Hot, std::nullptr_t>) {
+        if (hot && !cache.state[id].locked && (++visits[id] & 7) == 0 &&
+            s.size() - pos > 64)
+          pos += cache.accelerate(p, id, s.substr(pos + 1), pos + 1,
+                                  offsets[bank], *hot);
+      }
     }
     if (begin != View::npos) out[0] = s.substr(begin, end - begin);
     return true;
