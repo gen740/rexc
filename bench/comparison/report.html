@@ -4,7 +4,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>rexc {{REVISION}} · Regex performance on ARM64 and x86-64</title>
 <style>
-{{THEME}}
+{{THEME}}{{PRESSURE_CSS}}
 body{font-size:15px;line-height:1.55;font-variant-numeric:tabular-nums}
 main{width:min(1150px,94%);margin:auto}
 .sectiontitle,.actions,.platform,.platform nav{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
@@ -183,7 +183,7 @@ details{border-top:1px solid var(--line)}
 <details id="memory"><summary>Peak memory by engine</summary>
 <p>Median high-water RSS from three new processes, each compiling one expression and checking the upstream result once. This includes the executable, loaded libraries, input and scratch space. Small differences can reflect page accounting. These values do not isolate the compiled regex. Compare only within a host.</p>
 {{MEMORY}}</details>
-<article id="stress"><h2>Backtracking stress test</h2>
+<article id="stress">{{PRESSURE}}<h2>Backtracking stress test</h2>
 <p>Full match of <code>(a|aa)+</code> against <em>n</em> copies of <code>a</code> followed by <code>!</code>. Every input must fail. Columns give the number of a characters.</p>
 {{STRESS}}
 <p>Each cell ran in a separate process with a one-second wall-clock budget including setup and calibration. Successful timings show the median of five batches after calibration. <b>limit</b> means the engine reported a resource limit. <b>timeout</b> means the process exceeded the budget. A dash marks subsequent lengths skipped for that engine.</p>
@@ -235,5 +235,5 @@ function change(relative) {
   document.querySelectorAll('#overview button').forEach((button,i) => button.setAttribute('aria-pressed', String(i === Number(relative))));
   document.getElementById('legend').textContent = (relative ? '1.00× is the fastest median. 2.00× means twice the elapsed time.' : 'Times are in nanoseconds.') + ' N/A means the harness has no equivalent capture or first-span operation for this engine.';
 }
-</script>
+{{PRESSURE_JS}}</script>
 </html>

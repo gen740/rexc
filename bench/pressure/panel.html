@@ -1,0 +1,38 @@
+<div id="pressure">
+<div class="sectiontitle"><h2>Stress tests</h2>
+<span class="arm"><a download href="pressure.csv">ARM64 data ↓</a> · <a download href="pressure-before.csv">Before ↓</a></span>
+<span class="intel"><a download href="x86-pressure.csv">x86-64 data ↓</a> · <a download href="x86-pressure-before.csv">Before ↓</a></span>
+</div>
+<p>18 patterns · 7 engines · 9 input sizes · rexc d8c1fac. Both rexc variants matched the reference on all 324 inputs per host. On both hosts PCRE2-JIT reached its resource limit at n = 24 on the <code>(a+)+b</code> miss. Switch to State growth to see where rexc used to scan the same bytes twice.</p>
+<div class="families" role="group" aria-label="Stress family">
+<button data-case="greedy_tags" aria-pressed="true">Nested repeats<small>VM and capture copies</small></button>
+<button data-case="cache_late" aria-pressed="false">State growth<small>DFA and cache overflow</small></button>
+<button data-case="star" aria-pressed="false">Empty paths<small>Progress and termination</small></button>
+</div>
+<div class="chooser">
+<label>Pattern <select id="pressure-pattern"></select></label>
+<div role="group" aria-label="Input outcome"><button data-outcome="hit" aria-pressed="false">Match</button>
+<button data-outcome="miss" aria-pressed="true">Miss</button></div>
+</div>
+<p id="pressure-note"></p>
+<div class="plots">
+<div>
+<div class="kicker">Median time per call · log scales</div>
+<svg id="pressure-chart" viewBox="0 0 620 270" role="img" aria-label="Timing curves by engine. Exact values in the table below."></svg>
+<div id="pressure-legend" role="group" aria-label="Highlight an engine"></div>
+</div>
+<aside aria-live="polite" id="pressure-insight"></aside>
+</div>
+<div id="pressure-values" tabindex="0" class="scroll" role="region" aria-label="Stress timings"></div>
+<small>Lower is faster. † means the match succeeded with different final capture spans. Curves stop at the last timed input. A dash marks a skipped size.</small>
+<p><b>Why no backreferences?</b> rexc deliberately rejects <code>\1</code> and other backreferences to preserve linear time for a single match or search with a fixed pattern. <a href="https://github.com/google/re2">RE2</a> and <a href="https://docs.rs/regex/latest/regex/">Rust regex</a> also exclude them.</p>
+<details><summary>Input construction, limits and measurement protocol</summary>
+<p>Each input has <em>n</em> + 2 bytes. Timing covers one call and consumption of its result. Each cell runs in a fresh child process. Calibration doubles the batch size until it takes at least 0.5 ms. The table shows the median of five batch averages. Compilation and warm-up count toward the one-second process budget and are outside the timing loop.</p>
+<p>Each cell checks the expected hit or miss. Capture workloads consume every group’s position and length and compare a signature against an unaccelerated ordered NFA. Different conventions for empty repetitions can change the final capture. Entries marked † should be interpreted separately.</p>
+<p><b>Limit</b> means the engine reported a resource limit. <b>Timeout</b> means the process exceeded one second. A signal such as <b>SIGSEGV</b> identifies how the process ended. It does not establish the cause. These outcomes stop only that engine, pattern and input type. No duration is assigned to a failure.</p>
+<p>On ARM64 the capture-free nested choice hit at n = 65,536 rose from 26.89 to 39.33 µs in the snapshot. A follow-up of 30 alternating runs per build gave 27.32 µs for both. The table retains the original sample.</p>
+<p>Separate untimed builds count rexc operations. The before and after runs use the same harness with <a href="https://github.com/gen740/rexc/tree/124a624">124a624</a> and <a href="https://github.com/gen740/rexc/tree/d8c1fac">d8c1fac</a> respectively. Small timing changes can reflect run-to-run variation. These synthetic patterns expose specific costs. Engines can select different algorithms, and curves alone do not prove asymptotic complexity. <a href="../../bench/pressure/README.md">Reproduce the matrix →</a></p>
+</details>
+<noscript>Use the CSV links above for all stress timings and counters.</noscript>
+<script type="application/json" id="pressure-data">__DATA__</script>
+</div>

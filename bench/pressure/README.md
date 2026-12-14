@@ -79,3 +79,12 @@ The run-skipping benefit depends on long identical byte runs. The state
 benchmarks use a fixed history width for each length sweep. The cache
 experiment observed a single overflow per search. It measures replay cost,
 not repeated eviction or hardware-cache thrashing.
+
+## Regression checks
+
+The supplemental seven-round Rebar runs retained all 50 dynamic and 17
+static wins on each host. These checks leave the published Rebar snapshot
+unchanged. On ARM64, `easy0-1k` was slower than the published build.
+In a separate 30-run check alternating the order of three builds, the median
+was 21.84 ns on `2987a6c`, 27.04 ns on `124a624` and 27.04 ns with the
+stress changes. The gap predates this experiment.

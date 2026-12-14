@@ -232,7 +232,16 @@ from tables import render
 
 external, scan_changes, memory = render(hosts, read, stats, duration, table, cells, release=release)
 page = (here / ("history.html" if history else "report.html")).read_text()
+latest = not (release or history)
+if latest:
+    sys.path.insert(0, str(here.parent))
+    from pressure.report import ROOT, render as render_pressure
+    page = page.replace("These measurements use", "The original benchmarks outside the new stress matrix use")
+    page = page.replace("<h2>Backtracking stress test</h2>", "<h3>Original backtracking test · 2987a6c</h3>")
 for key, value in {
+    "PRESSURE": render_pressure(read, hosts) if latest else "",
+    "PRESSURE_CSS": (ROOT / "panel.css").read_text() if latest else "",
+    "PRESSURE_JS": (ROOT / "panel.js").read_text() if latest else "",
     "REVISION": "v0.1.0" if release else "2987a6c",
     "REF": "v0.1.0" if release else "2987a6c5186efad8b36b9568c73d59a11fb78654",
     "PREVIOUS": "" if release else ' <a href="https://gen740.github.io/rexc/benchmarks/assembly.html#assembly">Compare with 41a4425 →</a>',
