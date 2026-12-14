@@ -1,6 +1,6 @@
 # Search bottlenecks on ARM64 and x86-64
 
-The [report](index.html#assembly) shows the timings. The snippets below are
+The [report](index.html#external) shows current timings. See [search changes](#assembly) and [historical baselines](#history) for before-and-after measurements. The snippets below are
 selected instructions from the [compiler probes](../../bench/rebar/probes.cc).
 The probes use the public APIs and the same patterns as the extraction tests.
 The comparison uses Apple Clang 21 on M3 Max and GCC 15.2 on i9-9880H.

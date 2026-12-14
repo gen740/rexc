@@ -1,29 +1,30 @@
-* { box-sizing: border-box }
-body { margin: 0; color: #173149; background: #f6f8fa; font: 16px/1.65 system-ui,sans-serif }
-nav,main { width: min(94%, 920px); margin: auto }
-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; padding: 20px 0; font-size: 14px }
-nav strong { font: 700 24px monospace; margin-right: auto }
-a { color: #2759b6; text-underline-offset: .2em }
-nav a { text-decoration: none }
-a:hover { text-decoration: underline }
-main { padding: clamp(16px,5vw,56px); background: white; border: 1px solid #dce4ea; border-radius: 16px; margin-bottom: 36px; overflow-wrap: anywhere }
+main { width: min(94%,920px); margin: auto; padding: clamp(16px,4vw,46px) 0; overflow-wrap: anywhere }
+.guide { display: flex; gap: 20px; font-size: 14px; flex-wrap: wrap; margin-bottom: 28px }
+.guide a { text-decoration: none; color: var(--sub) }
+.guide [aria-current],.guide a:hover { color: var(--accent); text-decoration: underline }
+summary { cursor: pointer; color: var(--accent); font-weight: 600; margin: 16px 0 }
+.scroll { overflow-x: auto }
+.scroll table { font-size: 14px; white-space: nowrap }
+.scroll td { text-align: right; font-variant-numeric: tabular-nums }
+.win { color: var(--green); background: var(--win) }
+small,footer { color: var(--sub) }
 h1,h2,h3 { line-height: 1.22; letter-spacing: -.025em }
 h1 { font-size: clamp(32px,6vw,46px); margin-top: 0 }
-h2 { margin-top: 40px; border-top: 1px solid #dce4ea; padding-top: 24px }
-pre { background: #12293d; color: #d7f9ec; padding: 20px; border-radius: 10px; overflow: auto; line-height: 1.5 }
-code { font: .89em/1.5 ui-monospace,monospace }
-:not(pre)>code { background: #edf3f6; color: #085a55; border-radius: 4px; padding: 2px 4px }
+h2 { margin-top: 40px; border-top: 1px solid var(--line); padding-top: 24px }
+pre { background: #1a1918; color: #d7f9ec; padding: 20px; border-radius: 10px; overflow: auto; line-height: 1.5 }
+code { font: .89em/1.5 var(--mono) }
+:not(pre)>code { background: var(--soft); color: var(--accent); border-radius: 4px; padding: 2px 4px }
 table { display: block; overflow-x: auto; border-collapse: collapse; text-align: left }
-th,td { padding: 10px 14px; border-bottom: 1px solid #dce4ea; vertical-align: top }
-th { background: #edf3f6 }
+th,td { padding: 10px 14px; border-bottom: 1px solid var(--line); vertical-align: top }
+th { background: var(--soft) }
 li { margin: 6px 0 }
 footer { margin-top: 44px; font-size: 14px }
 
-/* Pygments tokens on the existing navy code background. */
-.codehilite pre { color: #e4edf5 }
+/* Pygments tokens on the existing charcoal code background. */
+.codehilite pre { color: #eee8df }
 .codehilite :is(.c,.c1,.cm,.ch,.cs) { color: #a6bacb; font-style: italic }
-.codehilite :is(.k,.kc,.kd,.kn,.kr,.cp) { color: #ff9eb9 }
-.codehilite :is(.kt,.nc,.nv,.no) { color: #7cdcfb }
+.codehilite :is(.k,.kc,.kd,.kn,.kr,.cp) { color: #ffab8a }
+.codehilite :is(.kt,.nc,.nv,.no) { color: #93d5d4 }
 .codehilite :is(.nf,.nb) { color: #ffda8b }
 .codehilite :is(.s,.s1,.s2,.sa,.sc,.dl,.cpf) { color: #91edc3 }
 .codehilite :is(.m,.mi,.mf,.mh,.se,.o) { color: #d4b5ff }

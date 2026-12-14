@@ -162,7 +162,7 @@ changes = ""
 for k, (label, size, title, _) in cases.items():
     if (k,engines[0]) not in previous:
         continue
-    changes += f'<tr><th scope="row"><a href="#{k}">{label} · {size}</a></th>'
+    changes += f'<tr><th scope="row"><a href="index.html#{k}">{label} · {size}</a></th>'
     for e in engines[:2]:
         old, new = sample_median(previous[k, e]), median(k, e)
         changes += f'<td>{duration(old)}</td><td>{duration(new)}</td><td><b>{num(old/new)}×</b></td>'
@@ -197,8 +197,10 @@ sys.path.insert(0,str(here.parent/'rebar'))
 from tables import render
 
 external, scan_changes, memory = render(hosts, read, stats, duration, table, cells)
-page = (here / "report.html").read_text()
+history = "--history" in sys.argv
+page = (here / ("history.html" if history else "report.html")).read_text()
 for key, value in {
+    "THEME": (here.parents[1] / "tools/theme.css").read_text(),
     "MEMORY":memory, "EXTERNAL":external, "SCAN_CHANGES":scan_changes,
     "COST": cost_tables, "STRESS": stress_tables, "COMPILATION": compile_rows,
     "CHANGES": changes, "HEADERS": headers, "ROWS": rows, "PANELS": panels,
@@ -206,4 +208,7 @@ for key, value in {
 }.items():
     page = page.replace("{{" + key + "}}", value)
 assert "{{" not in page
-(out / "index.html").write_text(page)
+if history:
+    print(page)
+else:
+    (out / "index.html").write_text(page)

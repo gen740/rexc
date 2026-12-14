@@ -5,6 +5,7 @@ import posixpath
 import re
 import shutil
 import subprocess
+import sys
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urldefrag
@@ -60,7 +61,10 @@ def render():
     (OUT / "benchmarks").mkdir(parents=True, exist_ok=True)
     for csv in Path("docs/benchmarks").glob("*.csv"):
         shutil.copyfile(csv, OUT / "benchmarks" / csv.name)
-    css = Path("tools/site.css").read_text()
+    css = Path("tools/theme.css").read_text() + Path("tools/site.css").read_text()
+    history = subprocess.check_output(
+        [sys.executable, "-B", "bench/comparison/report.py", "--history"], text=True
+    )
     pages = {}
     for source, (dest, title) in PAGES.items():
         content = Path(source).read_text()
@@ -73,24 +77,32 @@ def render():
                 extensions=["tables", "fenced_code", "codehilite", "toc"],
                 extension_configs={"codehilite": {"guess_lang": False}},
             )
+        if source == "docs/benchmarks/assembly.md":
+            content += history
         content = re.sub(
             r'href="([^"]+)"', lambda m: f'href="{url(source, dest, m[1])}"', content
         )
         base = "../" if "/" in dest else ""
-        if source.endswith(".md"):
-            nav = "".join(
-                f'<a href="{base}{target}">{label}</a>'
-                for target, label in PAGES.values()
+        guide = list(PAGES.values())[:4]
+
+        def links(items):
+            return "".join(
+                f'<a href="{base}{target}"' + (' aria-current="page"' if target == dest else '')
+                + f'>{label}</a>' for target, label in items
             )
+
+        menu = links([("index.html", "Guide"), ("benchmarks/index.html", "Benchmarks"),
+                      ("benchmarks/assembly.html", "Assembly")])
+        nav = f'<div class="mast"><nav aria-label="Site"><a class="brand" href="{base}index.html">rexc</a>{menu}<a href="{REPO}">GitHub ↗</a></nav></div>'
+        if source.endswith(".md"):
+            subnav = f'<nav class="guide" aria-label="Guide">{links(guide)}</nav>' if (dest, title) in guide else ""
             content = f"""<!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{title} · rexc</title><style>{css}</style>
-<nav><strong>rexc</strong>{nav}<a href="{REPO}">GitHub ↗</a></nav>
-<main>{content}<footer><a href="{REPO}/blob/main/{source}">View source on GitHub</a></footer></main></html>"""
+{nav}
+<main>{subnav}{content}<footer><a href="{REPO}/blob/main/{source}">View source on GitHub</a></footer></main></html>"""
         else:
-            content = content.replace(
-                "<strong>rexc</strong>", '<a href="../index.html">rexc docs</a>', 1
-            )
+            content = re.sub(r'<div class="mast">.*?</div>', lambda _: nav, content, count=1)
         (OUT / dest).write_text(content)
         pages[dest] = Links(content)
     for dest, page in pages.items():

@@ -41,19 +41,29 @@ def render(hosts, read, stats, duration, table, cells):
     for arch, cpu, prefix in hosts:
         old = samples(read(prefix + "external-before.csv"), cases)
         times = samples(read(prefix + "external.csv"), cases)
-        overview += f'<div class="{arch}"><h3>{cpu}</h3>'
-        for kind, engines in [("Dynamic", DYNAMIC), ("Static", STATIC)]:
+        overview += f'<div class="{arch}"><div class="summaries">'
+        workloads = ""
+        for kind, engines in [("Static", STATIC), ("Dynamic", DYNAMIC)]:
             keys = [k for k in cases if (k, next(iter(engines))) in times]
             best = {k: min(times[k, e] for e in engines) for k in keys}
             avg = {
                 e: geometric_mean(times[k, e] / best[k] for k in keys) for e in engines
             }
+            wins = {e: sum(times[k, e] == best[k] for k in keys) for e in engines}
+            ours = next(iter(engines))
             overview += (
-                f'<h3>{kind} · {len(keys)} shared cases</h3><div class="scores">'
+                f'<div class="score"><h3>{kind}</h3>'
+                f'<p><strong>{wins[ours]}<span> / {len(keys)}</span></strong> cases led by rexc</p>'
             )
             for e in sorted(engines, key=avg.get):
-                wins = sum(times[k, e] == best[k] for k in keys)
-                overview += f"<div><b>{engines[e]}</b><strong>{avg[e]:.2f}×</strong><small>Lowest median in {wins} of {len(keys)}</small></div>"
+                label = "ours" if e == ours else "peer"
+                unit = "win" if wins[e] == 1 else "wins"
+                width = 100 * avg[e] / max(avg.values())
+                overview += (
+                    f'<div class="rank {label}"><b>{engines[e]}</b>'
+                    f'<div class="track"><i style="width:{width:.3f}%"></i></div>'
+                    f'<strong>{avg[e]:.2f}×</strong><small>{wins[e]} {unit}</small></div>'
+                )
             overview += "</div>"
             rows = ""
             for k in keys:
@@ -67,20 +77,21 @@ def render(hosts, read, stats, duration, table, cells):
                     css = ' class="win"' if val == best[k] else ""
                     rows += f"<td{css}>{duration(val)}<small>{val / best[k]:.2f}×</small></td>"
                 rows += "</tr>"
-            overview += f"<details><summary>Inspect all {len(keys)} {kind.lower()} workloads</summary>"
-            overview += (
+            workloads += f"<details><summary>Inspect all {len(keys)} {kind.lower()} workloads</summary>"
+            workloads += (
                 table(
                     ["Name and pattern", "Bytes", "Expected"] + list(engines.values()),
                     rows,
                 )
                 + "</details>"
             )
+        overview += "</div>" + workloads
         gaps = sorted(
             (k for k in cases),
             key=lambda k: times[k, "rexc"] / min(times[k, e] for e in DYNAMIC),
             reverse=True,
         )
-        overview += "<h3>Largest remaining gaps · dynamic</h3>"
+        overview += "<details><summary>Largest remaining gaps · dynamic</summary>"
         rows = ""
         for k in gaps[:5]:
             fastest = min(DYNAMIC, key=lambda e: times[k, e])
@@ -100,7 +111,8 @@ def render(hosts, read, stats, duration, table, cells):
             ["Case", "rexc", "Fastest", "Best time", "Ratio", "NFA visits", "Copies"],
             rows,
         )
-        overview += f'<p><a href="{prefix}external.csv">Seven rounds ↓</a> · <a href="{prefix}external-before.csv">Before optimization ↓</a></p></div>'
+        overview += f'</details><a href="{prefix}external.csv">Download all seven rounds ↓</a></div>'
+        scans += f'<h3>{cpu}</h3><a href="{prefix}external-before.csv">Before optimization ↓</a>'
         baseline = defaultdict(list)
         for r in read(prefix + "pre-scan.csv"):
             baseline[r["case"], r["engine"]].append(float(r["ns_per_input"]))

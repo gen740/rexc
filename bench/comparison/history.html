@@ -1,0 +1,33 @@
+<article id="assembly"><h2>What changed in the search loop?</h2>
+<div class="notes">
+<p><b>Mandatory bytes.</b> Find the delimiter with memchr, then walk back over disjoint character runs. A URL candidate must pass two slash checks before full verification.</p>
+<p><b>Variable captures.</b> For unambiguous sequences, record offsets at field boundaries. Static patterns can turn literal and range tests into direct comparisons.</p>
+<p><b>Search specialization.</b> Scan multiple literal prefixes together or locate a required suffix before checking the surrounding class. Eligible ambiguous searches cache ordered DFA transitions on demand.</p>
+</div>
+<p>The synthetic baseline predates the sequence scanner. The external table covers the later changes to prefix, suffix, character class and lazy DFA search. Dashes mark cases outside the static subset. Speedup is the previous median divided by the current median. Values below 1 indicate a slowdown. These separate runs include normal measurement variation. <a href="../../bench/rebar/probes.cc">Compiler probes</a></p>
+{{SCAN_CHANGES}}
+</article>
+<details id="history"><summary>Historical ARM64 compilation and matching baselines</summary>
+<article id="compile">
+<div class="sectiontitle"><h2>Dynamic compilation on AArch64</h2><a href="../../bench/compile.cc">Benchmark source</a></div>
+<p>The first five patterns use direct emission. The other three build a DFA and emit its transitions. Both paths patch branches in the destination buffer before making it executable.</p>
+<div class="scroll" tabindex="0" role="region" aria-label="Compilation results">
+<table><thead><tr><th></th><th colspan="3">Median compile time</th><th colspan="2">operator new calls</th><th colspan="2">Code bytes</th></tr>
+<tr><th>Pattern</th><th>Before</th><th>After</th><th>Speedup</th><th>Before</th><th>After</th><th>Before</th><th>After</th></tr></thead>
+<tbody>{{COMPILATION}}</tbody></table>
+</div>
+<p>Each row measures 1,001 calls to rexc::compile after 32 warm-ups. Every call parses the pattern and generates fresh code. The optimized implementation can reuse one idle mapping. Result checks and destruction happen outside the timed interval. These are warm compile times, not first-use latency.</p>
+<p>The allocation counter tracks C++ operator new calls. It excludes OS mappings. The code size counts emitted instructions, while the new mapping reserves 16 KiB. Small direct patterns still allocate a shared owner.</p>
+<a href="compile-before.csv" download>Before JIT changes ↓</a> · <a href="compile-after.csv" download>After JIT changes ↓</a>
+</article>
+<article id="changes">
+<h2>Matching before and after optimization</h2>
+<p>Median time per input for rexc on the same machine. Speedup is the previous median divided by the new median. The matching baseline predates both the scan and JIT changes. The seven shared workloads use the same compiler flags and input recipes.</p>
+<div class="scroll" tabindex="0" role="region" aria-label="Optimization results">
+<table><thead><tr><th></th><th colspan="3">Static</th><th colspan="3">Dynamic</th></tr>
+<tr><th>Workload</th><th>Before</th><th>After</th><th>Speedup</th><th>Before</th><th>After</th><th>Speedup</th></tr></thead>
+<tbody>{{CHANGES}}</tbody></table></div>
+<p>The alert case has a rare shared suffix. The gain depends on how often that byte occurs. A different mix of patterns or dense punctuation can reduce it substantially.</p>
+<a href="before.csv" download>Previous measurements ↓</a>
+</article>
+</details>

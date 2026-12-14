@@ -1,0 +1,30 @@
+:root {
+  color-scheme: light dark;
+  --paper: #fffdf9; --soft: #f7f3ee; --ink: #302a26; --sub: #685e56;
+  --line: #e6ded5; --accent: #994522; --active: #fbe9dc;
+  --green: #20644e; --win: #e0f1e7; --other: #aa998c;
+  --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #1e1c1b; --soft: #292624; --ink: #f5efe8; --sub: #c6bbb1;
+    --line: #48403b; --accent: #ffb487; --active: #422f25;
+    --green: #96dbbc; --win: #233d33; --other: #9d8e83;
+  }
+}
+* { box-sizing: border-box }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.65 system-ui,sans-serif }
+a { color: var(--accent); text-underline-offset: .2em }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px }
+.mast { background: #26211f; color: #fff5ed }
+.mast nav { width: min(1150px,94%); margin: auto; display: flex; align-items: center; gap: clamp(12px,3vw,32px); min-height: 62px; font-size: 14px }
+.mast a { text-decoration: none; color: inherit }
+.mast a:hover,.mast [aria-current] { color: #ffb487 }
+.mast .brand { font: 800 23px var(--mono); letter-spacing: -.065em }
+.brand::before { content: '.*'; color: #ffb487; margin-right: 6px }
+.mast a:last-child { margin-left: auto }
+@media(max-width:550px) {
+  .mast nav { font-size: 12px; min-height: 54px; gap: 10px; flex-wrap: wrap; padding-block: 10px }
+  .mast .brand { font-size: 18px }
+  .brand::before { display: none }
+}
