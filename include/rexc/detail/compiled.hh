@@ -171,6 +171,14 @@ struct RunTable {
 template <auto P>
 inline constexpr RunTable<P> run_table{};
 
+template <auto P>
+inline constexpr auto suffix_table = [] {
+  constexpr Suffix suffix(program<P>);
+  std::array<unsigned char, 256> result{};
+  for (int i = 0; i < 256; ++i) result[i] = program<P>.sets[suffix.body].has(i);
+  return result;
+}();
+
 struct Compiled {
   std::string group_names;
   Program program;
@@ -203,31 +211,6 @@ struct Compiled {
   Simple simple = Simple::none;
   char literal[64]{};
   unsigned char classes[256]{};
-
-  // For C+xyz with x, y and z in C, the first eligible suffix fixes
-  // the left boundary. Look only inside that run for a later ending.
-  Capture ending(View s, size_t start, LiteralCursor& cursor) const {
-    auto in = [&](size_t pos) {
-      return classes[static_cast<unsigned char>(s[pos])];
-    };
-    if (start >= s.size()) return {};
-    for (size_t pos = start + 1; pos < s.size(); ++pos) {
-      pos = cursor.next(s, pos, suffix.literal);
-      if (pos == View::npos) break;
-      if (!in(pos - 1)) continue;
-      size_t first = pos - 1;
-      while (first > start && in(first - 1)) --first;
-      size_t end = pos + 3, last = end;
-      while (end < s.size() && in(end)) {
-        if (s[end] == suffix.literal[2] && s[end - 1] == suffix.literal[1] &&
-            s[end - 2] == suffix.literal[0])
-          last = end + 1;
-        ++end;
-      }
-      return s.substr(first, last - first);
-    }
-    return {};
-  }
 
 #if defined(__AVX2__) && !defined(REXC_DISABLE_SIMD)
   // X+ Y+ literal optionally followed by Y+ X+. Each boundary is
@@ -319,7 +302,7 @@ struct Compiled {
 #endif
     if (simple == Simple::ending) {
       LiteralCursor cursor;
-      return ending(s, start, cursor);
+      return suffix.ending(s, start, cursor, classes);
     }
     if (simple == Simple::choices) {
       auto hit = alternatives.search(s, start);
@@ -402,6 +385,31 @@ struct Compiled {
     View needle(literal, n);
 #if defined(__aarch64__) && defined(__ARM_NEON) && defined(__AARCH64EL__) && \
     !defined(REXC_DISABLE_SIMD)
+    if (n >= 16 && last - start <= 48) {
+      auto p = s.data();
+      // Filter by the final byte, then verify each bounded candidate.
+      auto c = vdupq_n_u8(literal[n - 1]);
+      while (start <= last && last - start >= 15) {
+        auto v =
+            vld1q_u8(reinterpret_cast<const std::uint8_t*>(p + start + n - 1));
+        auto eq = vceqq_u8(v, c);
+        auto bits =
+            vget_lane_u64(
+                vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(eq), 4)),
+                0) &
+            0x1111111111111111ULL;
+        while (bits) {
+          size_t i = start + std::countr_zero(bits) / 4;
+          if (s.substr(i, n) == needle) return s.substr(i, n);
+          bits &= bits - 1;
+        }
+        start += 16;
+      }
+      for (; start <= last; ++start)
+        if (p[start + n - 1] == literal[n - 1] && s.substr(start, n) == needle)
+          return s.substr(start, n);
+      return {};
+    }
     if (n >= 16 && last - start >= 128) {
       // Probe the final byte once. A dense false hit switches back to
       // the paired filter instead of repeatedly searching the same span.
@@ -442,7 +450,12 @@ struct Compiled {
       start = filter.next(s, start, last);
       if (start == View::npos) break;
       auto candidate = s.substr(start, n);
-      if (candidate == needle) return candidate;
+      if (n == 3) {
+        if (candidate[0] == literal[0] && candidate[1] == literal[1] &&
+            candidate[2] == literal[2])
+          return candidate;
+      } else if (candidate == needle)
+        return candidate;
     }
     return {};
   }

@@ -668,6 +668,7 @@ struct ClassRun {
 #elif defined(REXC_SSSE3_SCAN) || defined(REXC_WASM_SCAN)
   static constexpr bool simd = true;
 
+  template <bool fixed = false>
   bool vector_test(View s) const {
     const auto* data = s.data();
     const auto* end = data + s.size();
@@ -685,14 +686,18 @@ struct ClassRun {
     auto load = [](const void* p) {
       return _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
     };
-    auto valid = [&](const char* p) {
+    auto invalid = [&](const char* p) {
       auto v = load(p);
       auto lo = _mm_and_si128(v, _mm_set1_epi8(15));
       auto hi = _mm_and_si128(_mm_srli_epi16(v, 4), _mm_set1_epi8(15));
       auto ok = _mm_and_si128(_mm_shuffle_epi8(load(masks), lo),
                               _mm_shuffle_epi8(load(bits), hi));
-      return !_mm_movemask_epi8(_mm_cmpeq_epi8(ok, _mm_setzero_si128()));
+      return _mm_cmpeq_epi8(ok, _mm_setzero_si128());
     };
+    auto valid = [&](const char* p) { return !_mm_movemask_epi8(invalid(p)); };
+    // Check the first and last vectors together for a short run.
+    if (fixed && s.size() <= 32)
+      return !_mm_movemask_epi8(_mm_or_si128(invalid(data), invalid(end - 16)));
 #endif
     while (end - data > 16) {
       if (!valid(data)) return false;
@@ -778,7 +783,9 @@ struct ClassRun {
 #ifdef REXC_NEON_SCAN
     if (!std::is_constant_evaluated() && s.size() >= 8) return vector_test(s);
 #elif defined(REXC_SSSE3_SCAN) || defined(REXC_WASM_SCAN)
-    if (!std::is_constant_evaluated() && s.size() >= 16) return vector_test(s);
+    if (!std::is_constant_evaluated() && s.size() >= 16)
+      return vector_test<
+          !std::is_same_v<std::remove_cvref_t<decltype(p)>, Program> >(s);
 #endif
     for (unsigned char c : s)
       if (!p.sets[tail].has(c)) return false;

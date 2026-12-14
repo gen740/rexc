@@ -68,8 +68,16 @@ struct StaticRegex {
   static constexpr detail::Delimited delimited{program};
   static constexpr bool specialize = program.straight && program.length <= 32;
 
-  constexpr void advance(std::string_view s, size_t start, StaticMatch<P>& m,
-                         detail::LiteralCursor& cursor) const {
+  [[gnu::always_inline]] constexpr void advance(
+      std::string_view s, size_t start, StaticMatch<P>& m,
+      detail::LiteralCursor& cursor) const {
+    if constexpr (suffix.length == 3 && suffix.head < 0) {
+      if (!std::is_constant_evaluated()) {
+        constexpr auto& table = detail::suffix_table<P>;
+        m.values[0] = suffix.ending(s, start, cursor, table);
+        return;
+      }
+    }
     if constexpr (specialize && program.length == 3 &&
                   program.names.size() == 1) {
       constexpr auto f = detail::fixed_filter(program);
@@ -354,7 +362,7 @@ inline void Regex::advance(std::string_view text, std::size_t start,
     current.small[0] = data->paired(text, start, cursor);
 #endif
   else if (data->simple == detail::Compiled::Simple::ending)
-    current.small[0] = data->ending(text, start, cursor);
+    current.small[0] = data->suffix.ending(text, start, cursor, data->classes);
   else if (data->simple == detail::Compiled::Simple::triple ||
            data->simple == detail::Compiled::Simple::frequent_triple) {
     auto hit = cursor.next(text, start, data->literal);

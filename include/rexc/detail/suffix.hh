@@ -1,4 +1,6 @@
 #pragma once
+#include <optional>
+
 #include "sequence.hh"
 
 namespace rexc::detail {
@@ -71,6 +73,32 @@ struct Suffix {
       pc = b.b;
     }
     if (head < 0 || tail >= 0) length = used;
+  }
+
+  // For C+xyz, the first eligible suffix fixes the left boundary.
+  // Look only inside that run for a later ending.
+  std::optional<View> ending(View s, size_t start, LiteralCursor& cursor,
+                             const auto& classes) const {
+    auto in = [&](size_t pos) {
+      return classes[static_cast<unsigned char>(s[pos])];
+    };
+    if (start >= s.size()) return {};
+    for (size_t pos = start + 1; pos < s.size(); ++pos) {
+      pos = cursor.next(s, pos, literal);
+      if (pos == View::npos) break;
+      if (!in(pos - 1)) continue;
+      size_t first = pos - 1;
+      while (first > start && in(first - 1)) --first;
+      size_t end = pos + 3, last = end;
+      while (end < s.size() && in(end)) {
+        if (s[end] == literal[2] && s[end - 1] == literal[1] &&
+            s[end - 2] == literal[0])
+          last = end + 1;
+        ++end;
+      }
+      return s.substr(first, last - first);
+    }
+    return {};
   }
 
   constexpr View search(const auto& p, View s, size_t start) const {

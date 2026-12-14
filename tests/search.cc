@@ -54,6 +54,13 @@ void compare_range(const std::string& text) {
     start = size_t(v->data() - text.data()) + v->size();
   }
   assert(!expected());
+  start = 0;
+  for (auto m : rexc::regex<Pattern>.find_all(text)) {
+    auto v = expected();
+    assert(v && m.view() == *v && m.view().data() == v->data());
+    start = size_t(v->data() - text.data()) + v->size();
+  }
+  assert(!expected());
 }
 
 int main() {
