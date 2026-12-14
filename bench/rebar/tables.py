@@ -59,10 +59,11 @@ def render(hosts, read, stats, duration, table, cells, *, release=False):
                 label = "ours" if e == ours else "peer"
                 unit = "win" if wins[e] == 1 else "wins"
                 width = 100 * avg[e] / max(avg.values())
+                score = f"{avg[e]:.2f}" if release else f"{avg[e]:.3f}"
                 overview += (
                     f'<div class="rank {label}"><b>{engines[e]}</b>'
                     f'<div class="track"><i style="width:{width:.3f}%"></i></div>'
-                    f'<strong>{avg[e]:.2f}×</strong><small>{wins[e]} {unit}</small></div>'
+                    f'<strong>{score}×</strong><small>{wins[e]} {unit}</small></div>'
                 )
             overview += "</div>"
             rows = ""
@@ -127,14 +128,14 @@ def render(hosts, read, stats, duration, table, cells, *, release=False):
         def delta(a, b):
             return [duration(a), duration(b), f"<b>{a / b:.2f}×</b>"]
 
-        prior_run = samples(read(prefix + "e1bfe14-external.csv"), cases)
+        prior_run = samples(read(prefix + "1af847d-external.csv"), cases)
         prior_micro = defaultdict(list)
-        for r in read(prefix + "e1bfe14-results.csv"):
+        for r in read(prefix + "1af847d-results.csv"):
             prior_micro[r["case"], r["engine"]].append(float(r["ns_per_input"]))
 
         def comparison(keys, engine, peer):
             return table(
-                ["Case", "e1bfe14", "Current", "Speedup", peer[1]],
+                ["Case", "1af847d", "Current", "Speedup", peer[1]],
                 "".join(
                     cells(k, delta(prior_run[k, engine], times[k, engine])
                           + [duration(times[k, peer[0]])])
@@ -142,19 +143,59 @@ def render(hosts, read, stats, duration, table, cells, *, release=False):
                 ),
             )
 
-        scans += f'<div class="{arch}"><h3>{cpu} · Dynamic search since e1bfe14</h3>'
-        scans += comparison([
-            "name-alt1", "name-alt3", "tom-sawyer-huckle-finn", "email",
-            "no-match-really-common", "no-match-uncommon", "no-match-common",
-            "the-lower", "name-holmes", "literal", "match-class-in-range",
-            "match-class", "easy0-32", "easy0-32k", "easy0-1mb",
-        ], "rexc", ("rust", "Rust regex"))
-        scans += "<details><summary>All 50 dynamic and 17 static cases</summary>"
+        scans += f'<div class="{arch}"><h3>{cpu} · Dynamic search since 1af847d</h3>'
+        focus = [
+            "anchored-literal-short-non-match", "anchored-literal-long-non-match",
+            "anchored-literal-short-match", "anchored-literal-long-match",
+            "twain-insensitive", "twain", "no-match-common", "no-match-really-common",
+            "the-lower", "shing", "name-alt2", "name-alt4", "name-whitespace", "easy0-32k",
+        ]
+        rows_focus = ""
+        for k in focus:
+            best, label = min((times[k, e], name) for e, name in DYNAMIC.items() if e != "rexc")
+            rows_focus += cells(k, delta(prior_run[k, "rexc"], times[k, "rexc"])
+                                + [label, duration(best)])
+        scans += table(["Case", "1af847d", "Current", "Speedup", "Fastest peer", "Time"],
+                       rows_focus)
+        older = samples(read(prefix + "e1bfe14-external.csv"), cases)
+        old_micro = defaultdict(list)
+        for r in read(prefix + "e1bfe14-results.csv"):
+            old_micro[r["case"], r["engine"]].append(float(r["ns_per_input"]))
+        recovery = ""
+        for k in ("shing", "the-lower"):
+            key = k, "static"
+            recovery += cells(k + " · static", [duration(older[key]), duration(prior_run[key]),
+                                                 duration(times[key])])
+        for e in ("rexc static", "rexc dynamic"):
+            key = "noisy", e
+            recovery += cells("Near misses · " + e, [duration(median(old_micro[key])),
+                              duration(median(prior_micro[key])), duration(stats[arch, "noisy", e][1])])
+        scans += "<h3>Regression checks</h3>"
+        scans += table(["Case", "e1bfe14", "1af847d", "Current"], recovery)
+        slower = [
+            (t / prior_run[k, e], k, e, prior_run[k, e], t)
+            for (k, e), t in times.items() if e in ("rexc", "static")
+            and t > 1.05 * prior_run[k, e]
+        ]
+        for (k, e), runs in prior_micro.items():
+            if e in ("rexc static", "rexc dynamic"):
+                before, after = median(runs), stats[arch, k, e][1]
+                if after > 1.05 * before:
+                    slower.append((after / before, k, "Micro · " + e, before, after))
+        scans += f"<details><summary>More than 5% slower than 1af847d ({len(slower)})</summary>"
+        scans += "<p>This threshold flags changes for review. Separate runs include measurement noise.</p>"
+        scans += table(
+            ["Case", "Engine", "1af847d", "Current", "Increase"],
+            "".join(cells(k, [DYNAMIC.get(e, STATIC.get(e, e)), duration(a), duration(b),
+                              f"+{(ratio - 1):.1%}"])
+                    for ratio, k, e, a, b in sorted(slower, reverse=True)),
+        )
+        scans += "</details><details><summary>All 50 dynamic and 17 static cases</summary>"
         scans += comparison(cases, "rexc", ("rust", "Rust regex"))
         scans += "<h3>Static search</h3>"
         scans += comparison([k for k in cases if (k, "static") in times],
                             "static", ("ctre", "CTRE"))
-        scans += f'</details><a href="{prefix}e1bfe14-external.csv">Earlier Rebar measurements ↓</a>'
+        scans += f'</details><a href="{prefix}1af847d-external.csv">Earlier Rebar measurements ↓</a>'
         micro = ""
         for k in dict.fromkeys(k for host, k, _ in stats if host == arch):
             values = []
@@ -162,10 +203,10 @@ def render(hosts, read, stats, duration, table, cells, *, release=False):
                 assert len(prior_micro[k, e]) == 9
                 values += delta(median(prior_micro[k, e]), stats[arch, k, e][1])
             micro += cells("Bare tags" if k == "plain" else k, values)
-        scans += "<details><summary>All 11 microbenchmarks since e1bfe14</summary>"
+        scans += "<details><summary>All 11 microbenchmarks since 1af847d</summary>"
         scans += table(["Case", "Static before", "After", "Speedup",
                         "Dynamic before", "After", "Speedup"], micro)
-        scans += f'</details><a href="{prefix}e1bfe14-results.csv">Earlier microbenchmarks ↓</a></div>'
+        scans += f'</details><a href="{prefix}1af847d-results.csv">Earlier microbenchmarks ↓</a></div>'
 
         for k in ["access", "email", "url"]:
             values = []

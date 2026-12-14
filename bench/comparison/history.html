@@ -1,5 +1,5 @@
 <article id="assembly"><h2>What changed in the search loop?</h2>
-<p>Compare the <a href="https://github.com/gen740/rexc/compare/e1bfe14...1af847d">four search changes</a> with the previous build. Speedup divides the earlier median by the current median. Values below 1× indicate a slowdown. These are separate runs on the same hosts, so small differences can reflect run-to-run noise.</p>
+<p>Compare the <a href="https://github.com/gen740/rexc/compare/1af847d...41a4425">search changes</a> with the previous build. Speedup divides the earlier median by the current median. Values below 1× indicate a slowdown. These are separate runs on the same hosts, so small differences can reflect run-to-run noise.</p>
 <div class="notes">
 <p><b>Mandatory bytes.</b> Find the delimiter with memchr, then walk back over disjoint character runs. A URL candidate must pass two slash checks before full verification.</p>
 <p><b>Variable captures.</b> For unambiguous sequences, record offsets at field boundaries. Static patterns can turn literal and range tests into direct comparisons.</p>

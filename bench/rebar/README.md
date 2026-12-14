@@ -38,7 +38,7 @@ Keep the release inputs and `pre-padding-*.csv` cost snapshots unchanged
 when publishing a new optimized run. Update the measured revision in
 `bench/comparison/report.py` along with the current data. The assembly
 page also compares all Rebar and microbenchmarks with the
-`e1bfe14-*.csv` and `x86-e1bfe14-*.csv` snapshots. These are separate
+`1af847d-*.csv` and `x86-1af847d-*.csv` snapshots. These are separate
 seven-round Rebar and nine-round microbenchmark runs on the same hosts.
 
 ## Standalone runner

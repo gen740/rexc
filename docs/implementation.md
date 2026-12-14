@@ -69,8 +69,8 @@ order for alternatives and greedy repetition within a match.
 
 - [Fixed-width filters](../include/rexc/detail/scan.hh) can compare two
   required bytes at a fixed distance. The scanner combines their equality
-  masks and verifies surviving windows in order. It checks 32 candidate
-  starts with AVX2 or 16 with NEON, SSSE3 or Wasm SIMD128. The tail uses
+  masks and verifies surviving windows in order. Long paired scans check 64 candidate
+  starts on AVX2 and NEON, or 16 on SSSE3 and Wasm SIMD128. The tail uses
   scalar comparisons. Short windows keep the single-byte filter. If a
   fixed-width sequence has no mandatory literal and starts with a two-byte
   class such as `[Ss]`, the filter accepts either initial and then verifies
@@ -84,7 +84,8 @@ order for alternatives and greedy repetition within a match.
   byte classes from the general compiler can update just the whole-match
   span during iteration. This also works for non-empty runs of a single
   class. The static run matcher uses a 256-entry membership table. No named group lookup needs the compiled pattern
-  in these results. The range still owns its expression.
+  in these results. A proven anchored miss skips the expression copy.
+  Iterators can retain exact three-byte match masks across increments.
 - [Fixed windows](../include/rexc/detail/window.hh) can also handle
   alternatives with identical widths and capture locations. A shared
   literal filter skips candidates and the DFA verifies the complete window.
@@ -96,7 +97,8 @@ order for alternatives and greedy repetition within a match.
   a literal `x` outside both classes fixes the split. When `y` belongs to
   `B`, the scanner checks for it in the interior of the maximal body run.
 - [Prefix scanning](../include/rexc/detail/scan.hh) handles literal alternatives
-  with or without a shared greedy, non-empty class run. For three to eight
+  with or without a shared greedy, non-empty class run. AVX2 compares
+  two eligible prefixes at even and odd offsets in parallel. For three to eight
   branches with different initials and at least two literal bytes each,
   a Teddy-style filter intersects four nibble lookups per lane. One bit
   represents each branch. The scanner checks candidate positions from left

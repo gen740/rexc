@@ -151,7 +151,7 @@ for arch, cpu, prefix in hosts:
         versions = [
             ("5f70412 · Before padding", "pre-padding-"),
             ("v0.1.0 · Full padding", "v0.1.0-"),
-            ("1af847d · Reused padding", ""),
+            (("cb373d8" if arch == "arm" else "41a4425") + " · Reused padding", ""),
         ]
         revision_rows = ""
         for label, version in versions:
@@ -233,9 +233,13 @@ from tables import render
 external, scan_changes, memory = render(hosts, read, stats, duration, table, cells, release=release)
 page = (here / ("history.html" if history else "report.html")).read_text()
 for key, value in {
-    "REVISION": "v0.1.0" if release else "1af847d",
-    "REF": "v0.1.0" if release else "1af847d6253090a38d3283df0d8fd507d80d9fda",
-    "PREVIOUS": "" if release else ' <a href="https://gen740.github.io/rexc/benchmarks/assembly.html#assembly">Compare with e1bfe14 →</a>',
+    "REVISION": "v0.1.0" if release else "41a4425",
+    "REF": "v0.1.0" if release else "41a44259c842adffa1a147376b482c327d47a8bb",
+    "ARM_BUILD": "" if release else (
+        ' ARM64 was measured at <a href="https://github.com/gen740/rexc/tree/'
+        'cb373d848081367d4709a976c4f2189ce219b769">cb373d8</a>, before the final AVX2-only change.'
+    ),
+    "PREVIOUS": "" if release else ' <a href="https://gen740.github.io/rexc/benchmarks/assembly.html#assembly">Compare with 1af847d →</a>',
     "SWITCH": ('<a href="index.html">View optimized build →</a>' if release else
                '<a href="v0.1.0.html">View v0.1.0 release →</a>'),
     "THEME": (here.parents[1] / "tools/theme.css").read_text(),

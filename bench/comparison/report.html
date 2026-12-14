@@ -143,7 +143,7 @@ details{border-top:1px solid var(--line)}
 <h3>Engine configuration</h3>
 <p>CTRE 3.11.0 and rexc static use compile-time patterns. rexc dynamic generated native code on both platforms. rexc uses NEON on ARM64 and SSSE3 or AVX2 on x86-64 for eligible byte scans. Dynamic error-code search checks candidate windows with generated code. PCRE2 10.46 used pcre2_jit_match with reusable match data. RE2 2025-11-05 used Latin-1 mode. Rust regex 1.12.3 ran via rure 0.2.5 in byte mode. Vectorscan 5.4.12 used block scans with early termination. std::regex used ECMAScript with optimize.</p>
 <h3>Scope</h3>
-<p>These measurements use <a href="https://github.com/gen740/rexc/tree/{{REF}}">rexc {{REVISION}}</a>. Results apply to this revision and the selected inputs.</p>
+<p>These measurements use <a href="https://github.com/gen740/rexc/tree/{{REF}}">rexc {{REVISION}}</a>.{{ARM_BUILD}} Results apply to this revision and the selected inputs.</p>
 <p>Apple M3 Max used macOS 27.2.1 and Apple Clang 21.0.0 with libc++. Intel Core i9-9880H used NixOS and GCC 15.2.0 with libstdc++. Both used C++20, -O3, -DNDEBUG and native CPU tuning. Compare engines within a host. Hardware, OS and toolchain differ. The benchmark does not cover Unicode or all possible patterns.</p>
 <p><a href="../../bench/comparison/README.md">Reproduction guide</a> · <a href="../../bench/comparison/main.cc">C++ source</a> · <a href="results.csv" download>756 ARM64 samples</a> · <a href="x86-results.csv" download>756 x86-64 samples</a></p>
 </section>

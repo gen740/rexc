@@ -86,8 +86,9 @@ either kind of expression. A search offset past the end yields no match.
   `std::optional<std::string_view>`. An unknown or unmatched group yields
   `std::nullopt`.
 - **Matches and ranges borrow the input.** Keep the input buffer alive and
-  unchanged while using them. Dynamic matches share ownership of the compiled
-  pattern and its group names. You can discard the original pattern string
+  unchanged while using them. Dynamic matches that need group metadata retain
+  the compiled pattern. A dynamic range retains it unless the search
+  can reject the input immediately. You can discard the original pattern string
   after compilation.
 
 A successful empty capture and a missing capture are distinct.
