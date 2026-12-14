@@ -3,6 +3,7 @@
 #include <memory>
 
 #include "jit_kernel.hh"
+#include "lazy.hh"
 
 namespace rexc::detail {
 
@@ -71,6 +72,12 @@ struct HotLoops {
       }
     }
     if (entry->key != key || !entry->kernel.image) return 0;
+    // An exact byte cycle is cheaper to verify in blocks. Keep the
+    // native class verifier for runs containing different equivalent bytes.
+    if (tail.size() >= 96 && tail.front() == tail[length * 8]) {
+      auto n = repeated_bytes(tail, length);
+      if (n >= 64) return n;
+    }
     auto bytes = entry->kernel(tail, entry->members[0]);
     // The first failing byte can be inside a cycle. Replay that partial cycle.
     return bytes - bytes % length;

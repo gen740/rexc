@@ -14,7 +14,7 @@ name=pressure
 if [[ ${1:-} == --baseline ]]; then
   name=baseline
   args=(--baseline)
-  flags+=(-DDYNAMIC_ONLY)
+  flags+=(-DREXC_ONLY)
 else
   while read -r prefix; do
     if [[ -d "$prefix/include" ]]; then flags+=(-isystem "$prefix/include"); fi
@@ -24,6 +24,6 @@ else
 fi
 py=${PYTHON:-python3}
 "$py" "$here/trace.py" "$includes" "$out/$name-trace"
-"${CXX:-clang++}" -std=c++20 -O2 -DDYNAMIC_ONLY -DTRACE_PRESSURE -I"$out/$name-trace" "$here/worker.cc" -o "$out/$name-count"
+"${CXX:-clang++}" -std=c++20 -O2 -DREXC_ONLY -DTRACE_PRESSURE -I"$out/$name-trace" "$here/worker.cc" -o "$out/$name-count"
 "${CXX:-clang++}" "${flags[@]}" -I"$includes" "$here/worker.cc" ${libs[@]+"${libs[@]}"} -o "$out/$name"
 "$py" "$here/run.py" "$out/$name" "$out/$name-count" ${args[@]+"${args[@]}"} > "$out/$name.csv"

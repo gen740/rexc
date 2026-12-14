@@ -12,10 +12,55 @@ namespace rexc::detail {
 enum class Mode { full, prefix, search };
 using Capture = std::optional<View>;
 
+// A Boolean DFA has no offsets to maintain. Once a transition returns to
+// its source, all following copies of that byte leave the state unchanged.
+// Gate on a long uniform prefix to keep ordinary inputs on the native path.
+inline bool repeated_prefix(const auto& p, View s) {
+  return s.size() >= 96 && s[0] == s[1] && s[0] == s[15] && !p.straight &&
+         !p.rows.empty() && !std::memcmp(s.data(), s.data() + 1, 15);
+}
+
+inline bool test_runs(const auto& p, View text) {
+  int state = 0;
+  for (size_t i = 0; i < text.size();) {
+    auto c = static_cast<unsigned char>(text[i]);
+    auto next = p.edges[state * p.width + p.classes[c]];
+    if (state == next && text.size() - i >= 16 && text[i] == text[i + 1] &&
+        text[i] == text[i + 15])
+      i += repeated_bytes(text.substr(i), 1);
+    else
+      ++i;
+    state = next;
+  }
+  return p.rows[state].accept;
+}
+
 constexpr bool test(const auto& p, View text) {
+  if (!std::is_constant_evaluated() && repeated_prefix(p, text))
+    return test_runs(p, text);
   int state = 0;
   for (unsigned char c : text) state = p.edges[state * p.width + p.classes[c]];
   return p.rows[state].accept;
+}
+
+// A long captured hit should not require a second full pass. If no
+// state can reach acceptance on the last two classes, reject immediately.
+// Bound the probe independently of both input and program size.
+constexpr bool reject_captures(const auto& p, View s, int required, auto test) {
+  // Cap a required-byte probe so a long hit is never scanned twice.
+  if (required >= 0 && s.size() <= 512)
+    return s.find(char(required)) == View::npos;
+  if (s.size() >= 2 && p.rows.size() <= 16 && !p.rows.empty()) {
+    auto a = p.classes[static_cast<unsigned char>(s[s.size() - 2])];
+    auto b = p.classes[static_cast<unsigned char>(s.back())];
+    for (size_t i = 0; i < p.rows.size(); ++i) {
+      auto src = p.edges[i * p.width + a];
+      if (p.rows[p.edges[src * p.width + b]].accept)
+        return s.size() <= 64 && !test();
+    }
+    return true;
+  }
+  return s.size() <= 64 && !test();
 }
 
 // A single path has fixed width. Capture offsets are independent of input,
@@ -99,9 +144,22 @@ struct Runner {
   size_t stride;
   size_t pos;
   int pending[2][limit];
-  size_t visited[limit]{};
+  size_t visited[limit];
   int bank = 0, count = 0;
   bool found = false;
+
+  // pending is write-before-read. Only the live PCs need a visit stamp.
+  constexpr Runner(const P& program, View input, Mode operation, size_t* scratch,
+                   Capture* out, size_t start)
+      : p(program),
+        text(input),
+        mode(operation),
+        banks(scratch),
+        output(out),
+        stride(2 * p.names.size()),
+        pos(start) {
+    std::fill_n(visited, p.code.size(), size_t{0});
+  }
 
   constexpr bool visit(int pc, size_t* regs) {
     if (visited[pc] == pos + 1) return false;
@@ -167,36 +225,68 @@ struct Runner {
     std::uint64_t moving = 0;
   };
 
-  void advance_run(int active, Drift& previous) {
+  // One extra phase for alternating runs. At least four slots per
+  // thread are required in a captured match, so at most 16 threads fit.
+  struct Phase {
+    size_t pos = View::npos;
+    int count;
+    int pc[16];
+    size_t tags[64];
+    Drift drift;
+  };
+
+  template <size_t Period>
+  void advance_cycle(const int* pcs, const size_t* src, size_t* dst,
+                     Drift& previous) {
     auto last = previous;
     previous.known = false;
-    if (!pos || count != active || count * stride > 64 ||
-        text[pos] != text[pos - 1] || text.size() - pos < 16 ||
-        text[pos] != text[pos + 15])
-      return;
     for (int i = 0; i < count; ++i)
-      if (pending[bank][i] != pending[1 - bank][i]) return;
-    auto src = banks + bank * p.code.size() * stride;
-    auto dst = banks + (1 - bank) * p.code.size() * stride;
+      if (pcs[i] != pending[1 - bank][i]) return;
     std::uint64_t moving = 0;
     for (size_t i = 0; i < count * stride; ++i) {
       if (src[i] == dst[i]) continue;
-      if (src[i] == View::npos || dst[i] != src[i] + 1) return;
+      if (src[i] == View::npos || dst[i] != src[i] + Period) return;
       moving |= std::uint64_t{1} << i;
     }
     previous = {true, moving};
     if (!last.known || last.moving != moving) return;
-    auto end = pos;
-    while (end + 1 < text.size() && text[end + 1] == text[pos]) ++end;
-    for (; moving; moving &= moving - 1)
-      dst[std::countr_zero(moving)] += end - pos;
-    pos = end;
+    auto skip = repeated_bytes(text.substr(pos + 1 - Period), Period) - Period;
+    for (; moving; moving &= moving - 1) dst[std::countr_zero(moving)] += skip;
+    pos += skip;
     previous.known = false;
+  }
+
+  void advance_run(int active, Drift& previous, Phase& phase) {
+    if (pos && count == active && count * stride <= 64 &&
+        text.size() - pos >= 3 && text[pos] == text[pos - 1] &&
+        text[pos] == text[pos + 1]) {
+      auto src = banks + bank * p.code.size() * stride;
+      auto dst = banks + (1 - bank) * p.code.size() * stride;
+      advance_cycle<1>(pending[bank], src, dst, previous);
+      return;
+    }
+    previous.known = false;
+    // Compare the same phase of successive pairs. Require the next pair
+    // to match too, so word boundaries see the same previous byte.
+    if (!(pos & 1) || text.size() - pos < 3 || count > 16 ||
+        count * stride > 64 || text[pos] == text[pos - 1] ||
+        text[pos + 1] != text[pos - 1] || text[pos + 2] != text[pos])
+      return;
+    auto dst = banks + (1 - bank) * p.code.size() * stride;
+    if (pos > 1 && phase.pos == pos - 2 && phase.count == count)
+      advance_cycle<2>(phase.pc, phase.tags, dst, phase.drift);
+    else
+      phase.drift.known = false;
+    phase.pos = pos;
+    phase.count = count;
+    std::copy_n(pending[1 - bank], count, phase.pc);
+    std::copy_n(dst, count * stride, phase.tags);
   }
 
   template <bool Jump = false>
   constexpr void run(Candidate candidate) {
     [[maybe_unused]] Drift drift;
+    [[maybe_unused]] Phase phase;
     size_t initial[66];
     std::fill_n(initial, stride, View::npos);
     for (;; ++pos) {
@@ -217,7 +307,7 @@ struct Runner {
       }
       if (pos == text.size() || (!count && (found || mode != Mode::search)))
         return;
-      if constexpr (Jump) advance_run(active, drift);
+      if constexpr (Jump) advance_run(active, drift, phase);
       bank = 1 - bank;
     }
   }
@@ -230,7 +320,7 @@ constexpr void execute(const P& p, View text, Mode mode, size_t start,
   if (start > text.size()) return;
   if (!p.names.size() || p.names.size() > 33 || p.code.size() > limit)
     throw Error{0, "invalid small program"};
-  Runner<P> runner{p, text, mode, scratch, out, 2 * p.names.size(), start, {}};
+  Runner<P> runner{p, text, mode, scratch, out, start};
   if (resume && resume->pos != View::npos) {
     // Only capture-free searches enter the lazy cache. Restore the
     // higher-priority threads and keep any lower-priority accepted span.
@@ -251,7 +341,7 @@ constexpr void execute(const P& p, View text, Mode mode, size_t start,
   }
   if constexpr (Accelerate) {
     if (!std::is_constant_evaluated() && mode == Mode::full &&
-        text.size() >= 512 && p.names.size() > 1)
+        text.size() >= 8 && p.names.size() > 1)
       return runner.template run<true>(candidate);
   }
   runner.run(candidate);
@@ -262,16 +352,19 @@ template <size_t N>
 [[gnu::noinline]] constexpr void simulate(const auto& p, View text, Mode mode,
                                           size_t start, Capture* out,
                                           Candidate candidate) {
-  LazySearch::Resume resume;
+  size_t scratch[N];
   // Prefer existing literal filters. Short searches seldom amortize the
   // subset cache. Constant evaluation continues to use the ordered runner.
   if (!std::is_constant_evaluated() && mode == Mode::search &&
       start < text.size() && text.size() - start >= 512 && !candidate.anchored &&
-      candidate.byte < 0 && p.names.size() == 1 &&
-      LazySearch::search<std::nullptr_t>(p, text, start, out, nullptr, &resume))
+      candidate.byte < 0 && p.names.size() == 1) {
+    LazySearch::Resume resume;
+    LazySearch::ByteCycles cycles;
+    if (!LazySearch::search(p, text, start, out, &cycles, &resume))
+      execute<true>(p, text, mode, start, scratch, out, candidate, &resume);
     return;
-  size_t scratch[N];
-  execute<true>(p, text, mode, start, scratch, out, candidate, &resume);
+  }
+  execute<true>(p, text, mode, start, scratch, out, candidate);
 }
 
 constexpr size_t lookup(View pattern, const auto& names, View name) {

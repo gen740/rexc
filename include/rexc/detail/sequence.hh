@@ -200,6 +200,8 @@ struct Sequence {
   Candidate candidate;
   EndRun end_run;
   bool valid = false;
+  // A capture-only prefilter. This byte need not be the start of the match.
+  int required = -1;
   // A literal following one optional byte has only two possible offsets.
   unsigned prefix = 0;
   char suffix[3]{};
@@ -208,6 +210,27 @@ struct Sequence {
 
   constexpr explicit Sequence(const auto& p) : candidate(p) {
     if (p.names.size() > 9 || p.straight || p.run_set >= 0) return;
+    if (p.names.size() > 1) {
+      // A byte loop can leave only through its exit, regardless of
+      // greediness. Skip tags and such loops to find a mandatory singleton.
+      int pc = p.entry;
+      bool loop = false;
+      for (size_t budget = p.code.size(); pc && budget; --budget) {
+        auto n = p.code[pc];
+        if (n.op == Op::alt || n.op == Op::lazy) {
+          auto child = p.code[n.a];
+          if (child.op != Op::byte || child.b != pc) break;
+          loop = true;
+        } else if (n.op != Op::save) {
+          if (loop && n.op == Op::byte) {
+            Interval r(p.sets[n.a]);
+            if (r.lo == r.hi) required = r.lo;
+          }
+          break;
+        }
+        pc = n.b;
+      }
+    }
     end_run.build(p);
     if (end_run.length) {
       valid = true;

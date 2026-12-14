@@ -3,7 +3,6 @@
   const get = name => document.getElementById('pressure-' + name);
   const {engines, lengths, cases, hosts} = JSON.parse(get('data').textContent);
   const select = get('pattern');
-  const colors = ['var(--green)', 'var(--accent)', '#9580cb', '#4494c6', '#ce636f', '#b09841', 'var(--sub)'];
   const number = x => x.toLocaleString('en-US');
   const time = ns => {
     if (typeof ns === 'string') return ns === 'skipped' ? '—' : ns;
@@ -17,53 +16,116 @@
     const group = document.createElement('optgroup');
     group.label = label;
     for (const [key, [type, pattern, count]] of Object.entries(cases)) {
-      if (type === family) group.append(new Option(pattern + (count ? ' · ' + count + (count === 1 ? ' group' : ' groups') : ''), key));
+      const suffix = key === 'cache_overflow' ? ' · cache overflow' : key === 'choice_periodic' ? ' · alternating ab' : key === 'choice_tags' ? ' · uniform a'
+        : count ? ' · ' + count + (count === 1 ? ' group' : ' groups') : '';
+      if (type === family) group.append(new Option(pattern + suffix, key));
     }
     select.append(group);
   }
   select.value = 'greedy_tags';
 
-  // Keep both log axes fixed so switching processors never changes the scale.
-  function plot(series) {
-    const x = n => 65 + (Math.log2(n) - 4) * 43;
-    const y = ns => 238 - Math.log10(Math.abs(ns)) * 24;
+  // The same geometry identifies a series on the plot, in the legend,
+  // in the ranking and in the table, including when printed in grayscale.
+  const styles = [
+    ['var(--green)', 'none', 'M-6 0a6 6 0 1 0 12 0a6 6 0 1 0 -12 0', 'circle'],
+    ['var(--accent)', '10 4', 'M0 -4L4 3H-4Z', 'triangle'],
+    ['var(--violet)', '3 3', 'M-4 -4H4V4H-4Z', 'square'],
+    ['var(--blue)', '9 3 2 3', 'M0 -5L5 0L0 5L-5 0Z', 'diamond'],
+    ['var(--rose)', '1 4', 'M-5 0H5M0 -5V5', 'plus'],
+    ['var(--gold)', '6 3', 'M-4 -4L4 4M-4 4L4 -4', 'cross'],
+    ['var(--sub)', '11 3 2 3 2 3', 'M-5 -4H5L0 5Z', 'inverted triangle']
+  ];
+  function symbol(i, line = false) {
+    const [color, dash, shape] = styles[i];
+    const width = line ? 38 : 16;
+    return `<svg aria-hidden="true" width="${width}" height="16" viewBox="-${width / 2} -8 ${width} 16"
+      stroke="${color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">
+      ${line ? `<path d="M-18 0H18" stroke-dasharray="${dash}"/>` : ''}
+      <path d="${shape}" fill="var(--paper)"/></svg>`;
+  }
+
+  const x = n => 74 + (Math.log2(n) - 4) * 42;
+  const chart = get('chart');
+  chart.onclick = event => {
+    const pos = new DOMPoint(event.clientX, event.clientY).matrixTransform(chart.getScreenCTM().inverse());
+    size.value = lengths.reduce((a,b) => Math.abs(x(a)-pos.x) <= Math.abs(x(b)-pos.x) ? a : b);
+    draw();
+  };
+
+  function plot(series, key) {
+    // Use one log domain for both processors. Discard status labels and
+    // remove the sign flag for engines with different capture semantics.
+    const times = hosts.flatMap(h => h[key][outcome][0].flat())
+      .filter(v => typeof v === 'number').map(Math.abs);
+    const low = Math.floor(Math.log10(Math.min(...times)));
+    const high = Math.max(low + 2, Math.ceil(Math.log10(Math.max(...times))));
+    const y = ns => 278 - (Math.log10(Math.abs(ns)) - low) * 256 / (high - low);
     let svg = '';
-    for (const ns of [1,10,100,1e3,1e4,1e5,1e6,1e7,1e8,1e9]) {
-      svg += `<path d="M65 ${y(ns)}H581" stroke="var(--line)"/>
-        <text x="56" y="${y(ns)+4}" text-anchor="end">${time(ns).replace('.00 ', ' ')}</text>`;
+    for (let tick = low; tick <= high; ++tick) {
+      const ns = 10 ** tick;
+      svg += `<path d="M74 ${y(ns)}H578" stroke="var(--line)"/>
+        <text x="63" y="${y(ns)+4}" text-anchor="end">${time(ns).replace(/\.0+ /, ' ')}</text>`;
     }
+    const selected = Number(size.value);
+    svg += `<path d="M${x(selected)} 14V285" stroke="var(--sub)" stroke-dasharray="3 5"/>`;
     for (const n of lengths) {
-      if (n !== 24 && n !== 32)
-        svg += `<text x="${x(n)}" y="262" text-anchor="middle">${number(n)}</text>`;
+      if (n === selected || n >= 64 || (n === 16 && selected !== 24))
+        svg += `<text x="${x(n)}" y="306" text-anchor="middle" font-weight="${n === selected ? 750 : 400}">${number(n)}</text>`;
     }
-    series.forEach((values,i) => {
+    // Draw the highlighted engine last, so coincident timings stay inspectable.
+    const order = [2,3,4,5,6,0,1].filter(i => i !== focus);
+    if (focus >= 0) order.push(focus);
+    for (const i of order) {
+      const [color, dash, shape] = styles[i];
+      const values = series[i];
       const points = values.flatMap((v,j) => typeof v === 'number' ? [[x(lengths[j]), y(v), j]] : []);
       const path = points.map(([a,b]) => a + ',' + b).join(' ');
       const dots = points.map(([a,b,j]) =>
-        `<circle cx="${a}" cy="${b}" r="3"><title>${engines[i]} · n = ${number(lengths[j])} · ${time(values[j])}</title></circle>`).join('');
-      svg += `<g fill="${colors[i]}" opacity="${focus < 0 || focus === i ? 1 : .12}">
-        <polyline points="${path}" fill="none" stroke="${colors[i]}" stroke-width="${i < 2 ? 2.5 : 1.6}"/>${dots}</g>`;
-    });
-    get('chart').innerHTML = svg;
-  }
-
-  function explain(key, series, before, after) {
-    const [family] = cases[key];
-    let why;
-    if (after[3]) {
-      why = 'The lazy DFA filled its cache at byte ' + number(after[4]) +
-        '. The NFA now resumes from the live states there. We saw one handoff per call, with no repeated evictions.';
-    } else if (family === 'states') {
-      why = search(key) ? 'A bit per live suffix length tracks possible starts without caching every combination.'
-        : 'A full match fixes the suffix position. Checking that window first can reject a miss without reading the prefix.';
-    } else if (after[2] < before[2]) {
-      why = 'Once the same threads and capture updates repeat, rexc skips the rest of the identical byte run. Mixed inputs may still require per-byte work.';
-    } else {
-      why = 'A late failure can force a backtracking engine to revisit many ways of splitting the same run. The ordered NFA merges paths at each instruction.';
+        `<path transform="translate(${a} ${b}) scale(${i === focus ? 1.35 : 1})" d="${shape}">
+          <title>${engines[i]} · n = ${number(lengths[j])} · ${time(values[j])}</title></path>`).join('');
+      svg += `<g stroke="${color}" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+          fill="var(--paper)" opacity="${focus < 0 || focus === i ? 1 : .12}">
+        <polyline points="${path}" fill="none" stroke-dasharray="${dash}" stroke-width="${i === focus ? 3 : 1.7}"/>${dots}</g>`;
     }
-    const row = (label, i) => `<dt>${label}</dt><dd>${number(before[i])} → ${number(after[i])}</dd>`;
+    chart.innerHTML = svg;
+  }
+  const size = get('size');
+  lengths.forEach(n => size.append(new Option(number(n), n)));
+  size.value = '65536';
+  size.onchange = draw;
+
+  function explain(key, series, diagnostics) {
+    const pairs = diagnostics.map(engine => engine[size.selectedIndex]);
+    const [before, after] = pairs[0];
+    const why = after[3]
+      ? 'Both runners resume at the failed transition. Static now skips repeated bytes along a proven cycle before the cache fills.'
+      : search(key) && key !== 'cache_overflow'
+      ? 'The final byte must end the run. A class scan now locates the boundary and checks the suffix there, without allocating any DFA states.'
+      : key === 'cache_overflow'
+      ? 'Unequal branch widths keep the ordered search path active. Short inputs use the NFA directly.'
+      : cases[key][0] === 'states'
+      ? 'A full match fixes the suffix position. A vector scan checks contiguous byte ranges in the prefix.'
+      : outcome === 'miss' && cases[key][2] && after[7] === 0 && after[1] === 0
+      ? 'The input was rejected before starting the capture NFA. Full matches can use a required byte, a short Boolean check or a two-byte suffix check.'
+      : key === 'choice_periodic'
+      ? 'The same expression runs on alternating bytes. Skipping a pair requires the same ordered threads and stable capture updates across two cycles.'
+      : after[1] < before[1]
+      ? 'Stable capture updates let the runner skip repeated bytes and update the live offsets once.'
+      : !cases[key][2] && Number(size.value) >= 96
+      ? 'On a long uniform prefix, the DFA can skip a run after a transition returns to its source state.'
+      : 'Counters come from a separate instrumented run. A zero means this path did not use that operation.';
+    const metrics = [['Median time', 0], ['NFA visits', 7], ['Slot copies', 1], ['Logical bytes', 2],
+                     ['Lazy DFA steps', 6], ['Fallbacks', 3], ['Fallback byte', 4], ['Resume byte', 5]];
+    const panels = pairs.map(([old, current], i) => {
+      const rows = metrics.filter(([,j]) => j < 3 || j === 7 || old[j] || current[j]).map(([label,j]) => {
+        const format = j ? number : time;
+        return `<dt>${label}</dt><dd>${format(old[j])} → ${format(current[j])}</dd>`;
+      });
+      return `<div><b>${engines[i]}</b><dl>${rows.join('')}</dl></div>`;
+    });
+    get('diagnostics').innerHTML = `<p>${why}</p><div class="counters">${panels.join('')}</div>`;
     // Rank only completed calls with the same capture signature.
-    const results = series.map((values,i) => ({i, ns:values.at(-1)}));
+    const results = series.map((values,i) => ({i, ns:values[size.selectedIndex]}));
     const comparable = r => r.ns > 0;
     const ranked = results.filter(comparable).sort((a,b) => a.ns - b.ns);
     const fastest = ranked[0].ns;
@@ -72,39 +134,37 @@
       return row.ns === fastest ? 'fastest' : (row.ns / fastest).toLocaleString('en-US', {maximumFractionDigits:2}) + '×';
     };
     const items = [...ranked, ...results.filter(r => !comparable(r))].map(r =>
-      `<li><span><span class="swatch" style="background:${colors[r.i]}"></span>${engines[r.i]}</span>
+      `<li><span>${symbol(r.i)}${engines[r.i]}</span>
         <b>${time(r.ns)}</b><small>${label(r)}</small></li>`).join('');
-    get('insight').innerHTML = `<div class="kicker">Engine comparison · n = 65,536</div>
+    get('insight').innerHTML = `<div class="kicker">Engine comparison · n = ${number(Number(size.value))}</div>
       <ul>${items}</ul><small>Time relative to the fastest equivalent result. Lower is better.</small>`;
-    get('diagnostics').innerHTML = `<p>${why}</p>
-      <dl><dt>Median time</dt><dd>${time(before[0])} → ${time(after[0])}</dd>
-      ${row('Slot copies',1)}${row('Logical bytes',2)}${row('Fallbacks',3)}
-      ${before[3] && after[3] ? row('Resume byte',5) : ''}</dl>`;
   }
 
   function draw() {
     const key = select.value;
     const [family, , count] = cases[key];
     const host = Number(document.body.classList.contains('x86'));
-    const [series, before, after] = hosts[host][key][outcome];
+    const [series, diagnostics] = hosts[host][key][outcome];
     panel.querySelectorAll('[data-case]').forEach(b => b.setAttribute('aria-pressed', cases[b.dataset.case][0] === family));
     panel.querySelectorAll('[data-outcome]').forEach(b => b.setAttribute('aria-pressed', b.dataset.outcome === outcome));
-    const subject = family === 'states' ? (key === 'cache_late' ? 'Long uniform prefix, varied tail' : 'Overlapping a/b windows')
+    const subject = family === 'states' ? (['cache_late','cache_overflow'].includes(key) && Number(size.value) > 256 ? 'Long uniform prefix, varied tail' : 'Overlapping a/b windows')
+      : key === 'choice_periodic' ? 'Alternating ab with a final ac or !c'
       : key.startsWith('equals') ? 'Run of a with or without a central =' : 'Run of a with the required final literal on both outcomes';
     get('note').textContent = [host ? 'x86-64' : 'ARM64', search(key) ? 'Search' : 'Full match',
       count ? 'Capture spans' : 'Boolean', subject, 'n + 2 bytes'].join(' · ');
-    plot(series);
-    explain(key, series, before, after);
-    const heading = lengths.map(n => '<th scope="col">' + number(n) + '</th>').join('');
-    const rows = series.map((values,i) => `<tr><th scope="row">${engines[i]}</th>` +
-      values.map(v => `<td class="${typeof v === 'number' ? '' : 'muted'}">${time(v)}</td>`).join('') + '</tr>').join('');
+    plot(series, key);
+    explain(key, series, diagnostics);
+    const heading = lengths.map(n => `<th scope="col" class="${n === Number(size.value) ? 'selected' : ''}">${number(n)}</th>`).join('');
+    const rows = series.map((values,i) => `<tr><th scope="row">${symbol(i)}${engines[i]}</th>` +
+      values.map((v,j) => `<td class="${j === size.selectedIndex ? 'selected ' : ''}${typeof v === 'number' ? '' : 'muted'}">${time(v)}</td>`).join('') + '</tr>').join('');
     get('values').innerHTML = `<table><thead><tr><th scope="col">Engine / n</th>${heading}</tr></thead><tbody>${rows}</tbody></table>`;
     get('legend').querySelectorAll('button').forEach((b,i) => b.setAttribute('aria-pressed', focus === i));
   }
 
   engines.forEach((name,i) => {
     const b = document.createElement('button');
-    b.innerHTML = `<span class="swatch" style="background:${colors[i]}"></span>${name}`;
+    b.innerHTML = symbol(i, true) + name;
+    b.setAttribute('aria-label', `Highlight ${name} · ${styles[i][3]}`);
     b.onclick = () => { focus = focus === i ? -1 : i; draw(); };
     get('legend').append(b);
   });

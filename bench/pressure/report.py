@@ -21,7 +21,7 @@ def load(rows, keys, names):
         cell = key, row["input"], row["engine"], int(row["n"])
         assert cell not in data
         data[cell] = row
-    assert len(keys) == 18
+    assert len(keys) == 20
     assert len(data) == len(keys) * len(names) * len(LENGTHS) * 2
     for key in keys:
         for outcome in OUTCOMES:
@@ -43,7 +43,7 @@ def load(rows, keys, names):
                     else:
                         assert not r["median_ns"]
                     counters = [r[f] for f in FIELDS[9:]]
-                    if name == "rexc dynamic":
+                    if name.startswith("rexc"):
                         assert all(int(x) >= 0 for x in counters)
                         assert int(r["fallback"]) <= 1
                         assert int(r["resume_at"]) <= int(r["fallback_at"]) <= n + 2
@@ -58,7 +58,7 @@ def render(read, hosts):
     matrices = []
     for arch, cpu, prefix in hosts:
         data = load(read(prefix+"pressure.csv"), keys, ENGINES)
-        old = load(read(prefix+"pressure-before.csv"), keys, ("rexc dynamic",))
+        old = load(read(prefix+"pressure-before.csv"), keys, ENGINES[:2])
         result = {}
         for key in keys:
             result[key] = {}
@@ -72,15 +72,29 @@ def render(read, hosts):
                         else:
                             yield status
 
-                last = key, outcome, "rexc dynamic", LENGTHS[-1]
                 def point(row):
                     return [float(row["median_ns"]), *[int(row[f]) for f in
-                            ("copies", "bytes_copied", "fallback", "fallback_at", "resume_at")]]
-                before, after = point(old[last]), point(data[last])
-                if key == "cache_late":
-                    assert before[3] and after[3] and before[4] > before[5]
-                    assert after[4] == after[5] > 0
-                result[key][outcome] = [[list(series(e)) for e in ENGINES], before, after]
+                            ("copies", "bytes_copied", "fallback", "fallback_at", "resume_at", "lazy_steps", "visits")]]
+
+                diagnostics = []
+                for name in ENGINES[:2]:
+                    pairs = []
+                    for n in LENGTHS:
+                        cell = key, outcome, name, n
+                        before, after = point(old[cell]), point(data[cell])
+                        if outcome == "miss" and keys[key][2] and n <= 256:
+                            assert after[7] == after[1] == 0
+                        if key in ("cache", "cache_late"):
+                            assert after[3] == after[6] == 0
+                        if key == "cache_overflow" and n == LENGTHS[-1]:
+                            assert before[3] == after[3] == 1
+                            assert before[4] == before[5] == after[4] == after[5] > 0
+                            assert after[6] < n // 4
+                        if key == "choice_periodic" and n == LENGTHS[-1]:
+                            assert after[1] < before[1] // 10
+                        pairs.append([before, after])
+                    diagnostics.append(pairs)
+                result[key][outcome] = [[list(series(e)) for e in ENGINES], diagnostics]
         matrices.append(result)
     order = [line.split(", ")[1] for line in (ROOT / "cases.inc").read_text().splitlines()
              if line.startswith("CASE(")]

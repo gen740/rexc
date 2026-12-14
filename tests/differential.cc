@@ -19,7 +19,7 @@ unsigned pressure(std::mt19937& rng) {
   std::vector<size_t> scratch(4 * p.names.size() * p.code.size());
   constexpr auto fixed = rexc::regex<P>;
   unsigned checks = 0;
-  for (int j = 0; j < 36; ++j) {
+  for (int j = 0; j < 64; ++j) {
     std::string s(510 + rng() % 520, j % 3 ? 'a' : 'b');
     if (j % 4 == 0)
       for (auto& c : s) c = "ab"[rng() % 2];
@@ -27,7 +27,22 @@ unsigned pressure(std::mt19937& rng) {
       for (int k = 0; k < 8; ++k) s[rng() % s.size()] = "ab!=\n"[rng() % 5];
     if (j % 4 == 2)
       for (size_t i = s.size() - 210; i < s.size(); ++i) s[i] = "ab"[rng() % 2];
-    s += "bz!ay="[j % 6];
+    if (j >= 36) {
+      // Short runs, partial periods, phase changes and block tails.
+      constexpr size_t sizes[]{6,  7,  8,  9,  15,  16,  17,
+                               31, 32, 33, 64, 256, 511, 512};
+      auto n = sizes[(j - 36) % std::size(sizes)];
+      s.assign(n, 'a');
+      if (j >= 50) {
+        for (size_t i = 1; i < n; i += 2) s[i] = 'b';
+        if (n >= 64) s[n / 2] = s[n / 2 - 1];
+        if (n >= 256) s.insert(5, 17, 'a');
+      }
+      if (j % 3 == 0) s += '!';
+      if (j % 3 != 0) s += j >= 50 ? "ac" : "b";
+    } else {
+      s += "bz!ay="[j % 6];
+    }
     for (auto mode : {Mode::search, Mode::prefix, Mode::full}) {
       size_t pos = mode == Mode::search ? rng() % 31 : 0;
       Capture expected[33]{};
@@ -36,6 +51,10 @@ unsigned pressure(std::mt19937& rng) {
         auto got = mode == Mode::search   ? engine.search_from(s, pos)
                    : mode == Mode::prefix ? engine.prefix(s)
                                           : engine.match(s);
+        if (mode == Mode::full && engine.test(s) != bool(expected[0])) {
+          std::cerr << "Boolean mismatch " << P.view() << " at " << j << '\n';
+          std::abort();
+        }
         for (size_t i = 0; i < p.names.size(); ++i)
           if (got[i] != expected[i] ||
               (expected[i] && got[i]->data() != expected[i]->data())) {
@@ -139,7 +158,20 @@ int main() {
 #define CASE(family, id, pattern, groups) n += pressure<pattern>(rng);
 #include "../bench/pressure/cases.inc"
 #undef CASE
+  n += pressure<R"(((a|b)+)\b!)">(rng);
+  n += pressure<"((a|b)+?)(ab)*ac">(rng);
+  n += pressure<"[ab]*a[ab]{6}(?:z|y)|[ab]*">(rng);
   n += pressure<"a*[ab]{64}">(rng);
+  n += pressure<"[ab]*a[ab]{6}[^ab]">(rng);
+  n += pressure<"[ab]*a[ab]{6}(?:a|z)">(rng);
+  n += pressure<"[ab]*a[ab]{6}(?:xy|z)">(rng);
+  n += pressure<"[ab]*[abc]{6}z">(rng);
+  n += pressure<"(?:aa)*b">(rng);
+  n += pressure<"(a*)(b*?)!(a*)">(rng);
+  n += pressure<"((?:a|b)*)a?b">(rng);
+  n += pressure<"(a+)(a+)(a+)(a+)(a+)(a+)(a+)(a+)(a+)b">(rng);
+  n += pressure<R"(^a{4,}\bb?$)">(rng);
+  n += pressure<"(?:a{7,}|b+)c">(rng);
   n += pressure<"^(a{1,4})+b$">(rng);
   std::cout << n << " differential checks passed\n";
 }

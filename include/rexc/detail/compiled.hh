@@ -167,7 +167,7 @@ struct Compiled {
       return {};
     }
     if (simple == Simple::fields) {
-      auto hit = delimited.search(program, s, start);
+      auto hit = delimited.search(program, s, start, classes);
       if (hit.empty()) return {};
       return hit;
     }
@@ -262,12 +262,24 @@ struct Compiled {
       return {};
     }
     if (n >= 16 && last - start >= 128) {
-      // Probe the final byte once. A dense false hit switches back to
-      // the paired filter instead of repeatedly searching the same span.
-      auto hit = sparse_byte(s, start + n - 1, literal[n - 1]);
-      if (hit == View::npos) return {};
-      start = hit - (n - 1);
-      if (s.substr(start, n) == needle) return s.substr(start, n);
+      // Preserve subject alignment unless the needle begins with a run.
+      // In that case the final byte can reject the entire run in one scan.
+      size_t probe = literal[0] == literal[1] ? n - 1 : 0;
+      start = sparse_byte(s.substr(probe, last + 1), start, literal[probe]);
+      if (start == View::npos) return {};
+      if (n <= 32) {
+        // Two overlapping vectors cover the candidate without an external
+        // comparison call. The candidate range bounds both loads.
+        auto difference = [&](size_t j) {
+          return veorq_u8(
+              vld1q_u8(
+                  reinterpret_cast<const std::uint8_t*>(s.data() + start + j)),
+              vld1q_u8(reinterpret_cast<const std::uint8_t*>(literal + j)));
+        };
+        if (!vmaxvq_u8(vorrq_u8(difference(0), difference(n - 16))))
+          return s.substr(start, n);
+      } else if (s.substr(start, n) == needle)
+        return s.substr(start, n);
       ++start;
     }
     // For common three-letter words use both alignments of the first
@@ -326,14 +338,22 @@ struct Compiled {
 
   [[gnu::noinline]] void simulate(View s, Mode mode, size_t start, Capture* out,
                                   std::vector<size_t>* reuse) const {
-    LazySearch::Resume resume;
     auto candidate = sequence.candidate;
     if (mode == Mode::search && start < s.size() && s.size() - start >= 512 &&
-        !candidate.anchored && candidate.byte < 0 && program.names.size() == 1 &&
-        (hot ? LazySearch::search(program, s, start, out, hot.get(), &resume)
-             : LazySearch::search<std::nullptr_t>(program, s, start, out,
-                                                  nullptr, &resume)))
-      return;
+        !candidate.anchored && candidate.byte < 0 && program.names.size() == 1) {
+      LazySearch::Resume resume;
+      if (hot ? LazySearch::search(program, s, start, out, hot.get(), &resume)
+              : LazySearch::search<std::nullptr_t>(program, s, start, out,
+                                                   nullptr, &resume))
+        return;
+      return simulate_threads(s, mode, start, out, reuse, &resume);
+    }
+    simulate_threads(s, mode, start, out, reuse, nullptr);
+  }
+
+  void simulate_threads(View s, Mode mode, size_t start, Capture* out,
+                        std::vector<size_t>* reuse,
+                        const LazySearch::Resume* resume) const {
     size_t words = 4 * program.code.size() * program.names.size();
     size_t small[512];
     std::vector<size_t> local;
@@ -343,7 +363,8 @@ struct Compiled {
       storage.resize(words);
       scratch = storage.data();
     }
-    execute<true>(program, s, mode, start, scratch, out, candidate, &resume);
+    execute<true>(program, s, mode, start, scratch, out, sequence.candidate,
+                  resume);
   }
 
   // Generated code and lookup tables are immutable. Only the caller owns
@@ -474,7 +495,11 @@ struct Compiled {
             if (!window.filter.offset) initial = window.filter.byte;
           }
           delimited = Delimited(program);
-          if (delimited.length && delimited.rest >= 0) simple = Simple::fields;
+          if (delimited.length && delimited.rest >= 0) {
+            simple = Simple::fields;
+            for (int c = 0; c < 256; ++c)
+              classes[c] = program.sets[delimited.rest].has(c);
+          }
         }
       }
     }

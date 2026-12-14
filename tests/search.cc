@@ -68,6 +68,17 @@ void compare_range(const std::string& text) {
 }
 
 int main() {
+  for (size_t n : {15, 16, 17, 31, 32, 33, 95, 96, 127, 128, 129, 1024}) {
+    std::string run(n, 'b');
+    compare_range<"[ab]*a[ab]{6}(?:z|y)">(run + "z" + run + "abbbbbby!aaaaaaaz");
+    compare_range<"[ab]*a[ab]{6}(?:z|y)">(run + "abbbbbb!" + run + "abbbbbbx");
+    // A repeated first byte selects the final-byte probe. Exercise a
+    // false candidate, a hit at the last possible offset and a miss.
+    compare_range<"bbbbbbbbbbbbbbba">(run + "!a" + run + "bbbbbbbbbbbbbbba");
+    compare_range<"bbbbbbbbbbbbbbba">(run + "!a");
+    compare_range<"ABCDEFGHIJKLMNOPQRSTUVWXYZ">(
+        run + "ABCDEFGHIJKLMNOPQR!TUVWXYZ" + run + "ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+  }
   for (size_t lane = 0; lane <= 128; ++lane) {
     auto pad = std::string(lane, '.');
     auto text = pad + "TheTheThzHolmesHo!mes Holmes\tHolmes  abc xx Holmes xx " +

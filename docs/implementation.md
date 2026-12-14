@@ -199,22 +199,57 @@ cannot fit, the ordinary runner starts at the requested offset.
 
 A [fixed history plan](../include/rexc/detail/history.hh) handles a greedy
 single-byte class star followed by 6–64 mandatory byte classes without
-captures. The compiler recognizes this before building a potentially
+captures. A terminal choice between two one-byte classes can share its
+final position because both alternatives accept immediately. The compiler
+recognizes this before building a potentially
 exponential subset table. A full match checks the suffix at its only
 possible offset, then validates the prefix. Search uses a Shift-And word
 to track all live suffix lengths. It keeps the last hit reachable from
 the earliest eligible start. Prefix matching uses the same traversal
 with the start fixed.
 
-For full matches with captures and at least 512 bytes, the ordered runner
-can advance across a run of identical bytes. The pending instructions
+If every suffix position except the last lies inside the repeated class,
+and the last is disjoint, the first byte outside the class is the only
+possible end of a match in that run. Checking the suffix there rules out
+all later starts in that run on failure. A contiguous class can use SIMD
+to find that boundary. A class missing one byte uses a byte search.
+
+Boolean full matches starting with at least 16 identical bytes on inputs
+of at least 96 bytes can use the DFA table directly. Each time a byte
+returns to the same state, repeated copies leave that state unchanged.
+The runner compares the remaining bytes in 32-byte blocks before skipping
+them, then resumes normal transitions at the first difference. This also
+covers multiple runs separated by another byte. Captured matches need
+the additional checks below.
+
+For a captured full match that would require the ordered runner, a
+mandatory singleton after byte loops can reject inputs up to 512 bytes
+with a byte search. Otherwise DFAs with at most 16 states first check
+whether any state could accept after the last two input classes. If
+the suffix does not rule out a match, inputs up to 64 bytes can also
+use the Boolean matcher. The size limits bound extra work on hits.
+An inconclusive check leaves capture extraction to the ordered runner.
+The pending queues are written before use. Only visit stamps for actual
+instructions are cleared, using full-width positions so jumps and large
+subjects cannot wrap a narrow counter.
+
+For full matches with captures and at least eight bytes, the ordered runner
+can advance across identical bytes or a two-byte cycle. The pending instructions
 must repeat in exactly the same order. Each new offset is either copied
 from a fixed earlier slot or set to the current input position. If two
-successive steps increment exactly the same slots by one and leave all
-others unchanged, applying the same transition preserves those increments.
+successive cycles increment exactly the same slots by the period and leave
+all others unchanged, repeating the cycle preserves those increments.
+For alternating input a snapshot keeps the previous pair's ordered threads
+and offsets. Comparing overlapping 32-byte windows verifies the actual
+input. A partial final pair goes through normal transitions.
 The runner updates up to 64 live slots once for the rest of the run.
 It still visits the boundary normally. Inputs without this regularity
 keep per-byte execution. See the [stress protocol](../bench/pressure/README.md).
+
+Static lazy searches reuse the same cycle and offset checks as the native
+backend. For a proven cycle of one to four byte classes they can skip an
+exact repetition of the corresponding bytes. On cache exhaustion both
+engines still transfer the ordered frontier at the failing byte.
 
 ### Native cycles
 

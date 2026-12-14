@@ -312,6 +312,10 @@ constexpr StaticMatch<P> StaticRegex<P>::run(std::string_view s,
               [](auto& c) { return c.template unroll<detail::program<P>>(); }))
         return m;
     }
+    if (mode == detail::Mode::full &&
+        detail::reject_captures(program, s, sequence.required,
+                                [&] { return test(s); }))
+      return m;
     detail::simulate<4 * program.code.size() * program.names.size()>(
         program, s, mode, start, m.values.data(), sequence.candidate);
   }

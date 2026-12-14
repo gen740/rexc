@@ -27,6 +27,9 @@ struct Interval {
 
 // For sparse delimiters, reduce eight independent equality masks before
 // crossing from vector to scalar registers. Recheck a positive block in order.
+#ifdef REXC_DETAIL_NEON
+[[gnu::always_inline]]
+#endif
 constexpr size_t sparse_byte(View s, size_t i, char byte) {
 #ifdef REXC_DETAIL_NEON
   if (!std::is_constant_evaluated() && i < s.size()) {
@@ -41,6 +44,7 @@ constexpr size_t sparse_byte(View s, size_t i, char byte) {
                              vorrq_u8(pair(64), pair(96)))))
         break;
     }
+    if (s.size() - i == 1) return s[i] == byte ? i : View::npos;
   }
 #endif
   return s.find(byte, i);
@@ -230,6 +234,7 @@ struct Starts {
 
 // Find a byte in a contiguous starting class. Unsigned subtraction
 // wraps bytes below the lower bound past the accepted span.
+template <bool Outside = false>
 inline size_t next_in(View s, size_t pos, Interval r) {
   unsigned span = r.hi - r.lo;
   for (; s.size() - pos >= 16; pos += 16) {
@@ -238,6 +243,7 @@ inline size_t next_in(View s, size_t pos, Interval r) {
     auto match = vcleq_u8(vsubq_u8(v, vdupq_n_u8(r.lo)), vdupq_n_u8(span));
     auto mask = vget_lane_u64(
         vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(match), 4)), 0);
+    if constexpr (Outside) mask = ~mask;
     if (mask) return pos + std::countr_zero(mask) / 4;
 #elif defined(REXC_DETAIL_SSSE3)
     auto v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(s.data() + pos));
@@ -245,19 +251,22 @@ inline size_t next_in(View s, size_t pos, Interval r) {
     auto excess = _mm_subs_epu8(delta, _mm_set1_epi8(char(span)));
     unsigned mask =
         _mm_movemask_epi8(_mm_cmpeq_epi8(excess, _mm_setzero_si128()));
+    if constexpr (Outside) mask ^= 0xffffu;
     if (mask) return pos + std::countr_zero(mask);
 #elif defined(REXC_DETAIL_WASM)
     auto v = wasm_v128_load(s.data() + pos);
     auto delta = wasm_i8x16_sub(v, wasm_i8x16_splat(r.lo));
     unsigned mask =
         wasm_i8x16_bitmask(wasm_u8x16_le(delta, wasm_i8x16_splat(span)));
+    if constexpr (Outside) mask ^= 0xffffu;
     if (mask) return pos + std::countr_zero(mask);
 #else
     break;
 #endif
   }
   for (; pos < s.size(); ++pos)
-    if (unsigned(static_cast<unsigned char>(s[pos]) - r.lo) <= span) return pos;
+    if ((unsigned(static_cast<unsigned char>(s[pos]) - r.lo) <= span) != Outside)
+      return pos;
   return View::npos;
 }
 

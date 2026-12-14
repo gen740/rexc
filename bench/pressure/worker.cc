@@ -1,4 +1,4 @@
-#ifndef DYNAMIC_ONLY
+#ifndef REXC_ONLY
 #define PCRE2_CODE_UNIT_WIDTH 8
 #include <pcre2.h>
 #include <re2/re2.h>
@@ -35,11 +35,14 @@ std::string input(View id, size_t n, bool hit) {
       seed ^= seed << 5;
       c = (seed & 1) ? 'a' : 'b';
     }
-    if (id == "cache_late" && n > 256) std::fill_n(s.begin(), n - 256, 'b');
+    if ((id == "cache_late" || id == "cache_overflow") && n > 256)
+      std::fill_n(s.begin(), n - 256, 'b');
     size_t lag = id.starts_with("cache") ? 7 : id == "history12" ? 12 : 16;
     s.back() = id.starts_with("cache") ? 'z' : 'b';
     s[s.size() - 1 - lag] = hit ? 'a' : 'b';
   } else {
+    if (id == "choice_periodic")
+      for (size_t i = 1; i < n; i += 2) s[i] = 'b';
     s.back() = id.starts_with("choice") ? 'c' : 'b';
     if (!hit) s[n] = '!';
   }
@@ -143,12 +146,12 @@ int run(View engine, View s, bool hit) {
     auto re = rexc::compile(pattern);
     if (!re) return 4;
     measure(s, hit, [&](View v) { return run_rexc<K, Search>(*re, v); });
-  }
-#ifndef DYNAMIC_ONLY
-  else if (engine == "rexc static") {
+  } else if (engine == "rexc static") {
     measure(s, hit,
             [](View v) { return run_rexc<K, Search>(rexc::regex<P>, v); });
-  } else if (engine == "CTRE") {
+  }
+#ifndef REXC_ONLY
+  else if (engine == "CTRE") {
     static constexpr auto ct = ctll::fixed_string{P.data};
     measure(s, hit, [](View v) {
       if constexpr (Search) return Answer{bool(ctre::search<ct>(v))};
@@ -276,7 +279,7 @@ int main(int argc, char** argv) try {
 } catch (Limit) {
   std::cout << "limit\n";
 }
-#ifndef DYNAMIC_ONLY
+#ifndef REXC_ONLY
 catch (const std::regex_error& e) {
   if (e.code() != std::regex_constants::error_complexity &&
       e.code() != std::regex_constants::error_stack)

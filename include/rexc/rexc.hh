@@ -223,7 +223,11 @@ inline Regex::Regex(std::string_view pattern, Backend backend)
 inline bool Regex::test(std::string_view s) const {
   if (detail::ClassRun::simd && data->run.head >= 0 && s.size() >= 9)
     return data->run.test(data->program, s);
-  if (auto fn = data->native.get()) return fn(s.data(), s.size());
+  if (auto fn = data->native.get()) {
+    if (detail::repeated_prefix(data->program, s))
+      return detail::test_runs(data->program, s);
+    return fn(s.data(), s.size());
+  }
   if (data->direct.active) return data->direct.test(s);
   if (data->large) return bool(run(s, detail::Mode::full, 0));
   return detail::test(data->program, s);
@@ -245,6 +249,11 @@ inline Match Regex::run(std::string_view s, detail::Mode mode, std::size_t start
     return m;
   }
   auto n = p.names.size();
+  if (n > 1 && mode == detail::Mode::full && !p.straight &&
+      !data->sequence.valid && !data->tagged && !data->large &&
+      detail::reject_captures(p, s, data->sequence.required,
+                              [&] { return test(s); }))
+    return m;
   if (n > 1) m.owner = data;
   if (data->tagged && (n > 1 || mode != detail::Mode::full) &&
       data->tagged_match(s, mode, start, m.small.data()))

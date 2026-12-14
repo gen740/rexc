@@ -101,7 +101,8 @@ struct Delimited {
     length = used;
   }
 
-  constexpr View search(const auto& p, View s, size_t start) const {
+  constexpr View search(const auto& p, View s, size_t start,
+                        const unsigned char* members = nullptr) const {
     auto in = [&](int set, size_t i) {
       return p.sets[set].has((unsigned char)s[i]);
     };
@@ -152,7 +153,12 @@ struct Delimited {
       if (!in(body, end) || !in(rest, end + 1)) continue;
       while (first > start && in(head, first - 1)) --first;
       end += 2;
-      while (end < s.size() && in(rest, end)) ++end;
+      if (members) {
+        while (end < s.size() && members[static_cast<unsigned char>(s[end])])
+          ++end;
+      } else {
+        while (end < s.size() && in(rest, end)) ++end;
+      }
       for (unsigned j = 0; j < count && end < s.size(); ++j) {
         if (!in(fields[j].opener, end)) continue;
         ++end;

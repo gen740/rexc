@@ -41,8 +41,8 @@ on both hosts. The historical ARM snapshots are separate measurements.
 - [Compilation](cost.cc) records first calls and warm medians separately.
   Estimated break-even uses successful full matches on one input. It depends
   on the pattern and data. Some engines defer work until matching.
-- [Stress matrix](../pressure/README.md) adds 18 patterns, hits and misses,
-  isolated resource failures and separate dynamic operation counts.
+- [Stress matrix](../pressure/README.md) adds 20 workloads, hits and misses,
+  isolated resource failures and separate static and dynamic operation counts.
 - [Original stress test](stress.py) isolate each failing full match of `(a|aa)+`
   on a run of a characters followed by an exclamation mark. The one-second
   process budget includes setup. After an engine limit or timeout, longer

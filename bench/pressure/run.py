@@ -33,7 +33,7 @@ def main():
             key = case[1]
             params = [key, str(n), outcome]
             oracle = subprocess.check_output([args.binary, "oracle", *params], text=True, timeout=2).strip()
-            engines = ["rexc dynamic"] if args.baseline else list(ENGINES)
+            engines = list(ENGINES[:2]) if args.baseline else list(ENGINES)
             rng.shuffle(engines)
             for engine in engines:
                 series = (key, outcome, engine)
@@ -61,7 +61,7 @@ def main():
                         raise RuntimeError((series, n, status))
                     if status not in ("ok", "groups", "mismatch"):
                         stopped.add(series)
-                    if engine == "rexc dynamic":
+                    if engine.startswith("rexc"):
                         trace = subprocess.check_output([args.trace, engine, *params], text=True, timeout=2)
                         counters = list(map(int, trace.strip().split(",")))
                         assert len(counters) == 8

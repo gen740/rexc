@@ -1,7 +1,22 @@
 #pragma once
+#include <cstring>
+
 #include "scan.hh"
 
 namespace rexc::detail {
+
+// Matching overlapping windows proves periodicity, including across the
+// boundary of each block. Return only complete cycles, leaving the tail
+// and the first unequal byte for normal interpretation.
+inline size_t repeated_bytes(View s, size_t period) {
+  if (!period || s.size() < period) return 0;
+  size_t n = period;
+  while (s.size() - n >= 32 &&
+         !std::memcmp(s.data() + n - period, s.data() + n, 32))
+    n += 32;
+  while (n < s.size() && s[n] == s[n - period]) ++n;
+  return n - n % period;
+}
 
 // Ordered subsets for unanchored, capture-free searches. Each transition
 // records which old start offset survives at each new instruction. This
@@ -165,6 +180,14 @@ struct LazySearch {
       }
     return consumed;
   }
+
+  // Static programs share the cycle proof and offset map with the JIT.
+  // Repeating the exact bytes is sufficient to repeat their class sequence.
+  struct ByteCycles {
+    size_t skip(const auto&, const Byte*, unsigned length, View tail) const {
+      return repeated_bytes(tail, length);
+    }
+  };
 
   // Snapshot the ordered frontier before the failing transition. The
   // Thompson runner can consume the same byte without replaying the prefix.
