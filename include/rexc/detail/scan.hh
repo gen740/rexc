@@ -454,13 +454,17 @@ struct Alternatives {
   // four tables identifies exact two-byte prefixes, including binary data.
   struct PrefixFilter {
     std::uint8_t low[2][16]{}, high[2][16]{}, offsets[8]{};
-    bool ready = false;
+    std::uint8_t initial[16]{};
+    int base = -1;
+    bool ready = false, capitals = false;
 
     constexpr void build(const Alternatives& a) {
       if (a.count > 8) return;
+      capitals = true;
       int offset = 0;
       for (int i = 0; i < a.count; ++i) {
         if (a.lengths[i] < 2) return;
+        capitals &= a.bytes[offset] >= 'A' && a.bytes[offset] <= 'Z';
         offsets[i] = offset;
         for (int j = 0; j < 2; ++j) {
           auto b = static_cast<unsigned char>(a.bytes[offset + j]);
@@ -468,6 +472,19 @@ struct Alternatives {
           high[j][b >> 4] |= 1u << i;
         }
         offset += a.lengths[i];
+      }
+      if (capitals) {
+        int first = 255, last = 0;
+        for (int i = 0; i < a.count; ++i) {
+          int c = a.bytes[offsets[i]];
+          first = std::min(first, c);
+          last = std::max(last, c);
+        }
+        if (last - first < 16) {
+          base = first;
+          for (int i = 0; i < a.count; ++i)
+            initial[a.bytes[offsets[i]] - first] |= 1u << i;
+        }
       }
       ready = true;
     }
@@ -479,6 +496,68 @@ struct Alternatives {
 #else
     static constexpr size_t width = 16;
 #endif
+    // ASCII capitals have bit 5 clear. Reduce multiple vectors before
+    // consulting the prefix tables. False positives only cost a lookup.
+    static size_t skip_lower([[maybe_unused]] View text, size_t start) {
+#if defined(REXC_NEON_SCAN)
+      for (; text.size() - start >= 64; start += 64) {
+        auto p = reinterpret_cast<const std::uint8_t*>(text.data() + start);
+        auto a = vandq_u8(vld1q_u8(p), vld1q_u8(p + 16));
+        auto b = vandq_u8(vld1q_u8(p + 32), vld1q_u8(p + 48));
+        if (!vminvq_u8(vandq_u8(vandq_u8(a, b), vdupq_n_u8(32)))) break;
+      }
+#elif defined(REXC_SSSE3_SCAN) && defined(__AVX2__)
+      for (; text.size() - start >= 64; start += 64) {
+        auto p = reinterpret_cast<const __m256i*>(text.data() + start);
+        auto all =
+            _mm256_and_si256(_mm256_loadu_si256(p), _mm256_loadu_si256(p + 1));
+        if (!_mm256_testc_si256(all, _mm256_set1_epi8(32))) break;
+      }
+#endif
+      return start;
+    }
+
+    // In a narrow band of initials a single ARM table lookup rejects
+    // out-of-range bytes. A low-nibble check on the next byte is sufficient
+    // for rejection. The ordinary two-byte filter resolves positive blocks.
+    size_t skip_pairs([[maybe_unused]] View text, size_t start) const {
+#if defined(REXC_NEON_SCAN)
+      auto possible = [&](const std::uint8_t* p) {
+        auto x = vsubq_u8(vld1q_u8(p), vdupq_n_u8(base));
+        auto y = vandq_u8(vld1q_u8(p + 1), vdupq_n_u8(15));
+        return vandq_u8(vqtbl1q_u8(vld1q_u8(initial), x),
+                        vqtbl1q_u8(vld1q_u8(low[1]), y));
+      };
+      for (; text.size() - start > 32; start += 32) {
+        auto p = reinterpret_cast<const std::uint8_t*>(text.data() + start);
+        if (vmaxvq_u8(vorrq_u8(possible(p), possible(p + 16)))) break;
+      }
+#elif defined(REXC_SSSE3_SCAN) && defined(__AVX2__)
+      auto table = [](const std::uint8_t* t) {
+        return _mm256_broadcastsi128_si256(
+            _mm_loadu_si128(reinterpret_cast<const __m128i*>(t)));
+      };
+      auto possible = [&](const char* p) {
+        auto x = _mm256_sub_epi8(
+            _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p)),
+            _mm256_set1_epi8(char(base)));
+        // Saturate indices >= 16 into the high-bit-set (zero) region.
+        x = _mm256_adds_epu8(x, _mm256_set1_epi8(112));
+        auto y = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p + 1));
+        return _mm256_and_si256(
+            _mm256_shuffle_epi8(table(initial), x),
+            _mm256_shuffle_epi8(table(low[1]),
+                                _mm256_and_si256(y, _mm256_set1_epi8(15))));
+      };
+      for (; text.size() - start > 64; start += 64) {
+        auto p = text.data() + start;
+        auto hits = _mm256_or_si256(possible(p), possible(p + 32));
+        if (!_mm256_testz_si256(hits, hits)) break;
+      }
+#endif
+      return start;
+    }
+
     // Both loads are in bounds when there are at least width + 1 bytes.
     auto candidates(const char* p, std::uint8_t* bits) const {
 #ifdef REXC_NEON_SCAN
@@ -622,7 +701,12 @@ struct Alternatives {
     defined(REXC_WASM_SCAN)
       if (!std::is_constant_evaluated() && filter.ready) {
         constexpr auto width = PrefixFilter::width;
+        if (filter.capitals) start = filter.skip_lower(text, start);
         for (; text.size() - start > width; start += width) {
+          if (filter.base >= 0) {
+            start = filter.skip_pairs(text, start);
+            if (text.size() - start <= width) break;
+          }
           std::uint8_t bits[width]{};
           auto mask = filter.candidates(text.data() + start, bits);
           while (mask) {

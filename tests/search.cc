@@ -50,6 +50,11 @@ int main() {
     compare<"ab|cd|ef">(pad + "e", 1);
     compare<"ab|cd|ef|gh|ij|kl|mn|op|qr">(pad + "qr" + tail, 1);
     compare<"a|cd|ef">(pad + "ef" + tail, 1);
+    auto prose = std::string(lane + 64, 'x') + "FoFxTo!Tom" + std::string(70, '!');
+    compare<"Tom|Sawyer|Huckleberry|Finn">(prose, 1);
+    compare<"Foo|Fo|Top|Tom">(prose, 1);
+    compare<"Tom|Sawyer|Huckleberry|Finn">(pad + "Toms" + tail, 1);
+    compare<"AX|BC|DD|PQ">(pad + "PQ" + tail, 1);
     compare<"Street|Sherlock">(pad + "SSherlock" + tail, 1);
   }
   // Compare offsets and every capture with the unfiltered ordered runner.
