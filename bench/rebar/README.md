@@ -38,8 +38,29 @@ Keep the release inputs and `pre-padding-*.csv` cost snapshots unchanged
 when publishing a new optimized run. Update the measured revision in
 `bench/comparison/report.py` along with the current data. The assembly
 page also compares all Rebar and microbenchmarks with the
-`1af847d-*.csv` and `x86-1af847d-*.csv` snapshots. These are separate
+`41a4425-*.csv` and `x86-41a4425-*.csv` snapshots. These are separate
 seven-round Rebar and nine-round microbenchmark runs on the same hosts.
+The ARM64 baseline used cb373d8, immediately before an AVX2-only change.
+Keep `41a4425-trace.csv` for comparison with the bounded prefix scan.
+
+## Paired regression check
+
+Build the same benchmark adapter against each version of the headers with
+the same compiler and flags. Save the baseline executable as
+`build/external/ref41` before building the current executable. Run this
+separately from the comparison suite to avoid contention.
+
+```sh
+python3 bench/rebar/paired.py build/external/ref41 build/external/compare > build/paired.csv
+```
+
+Each of eight rounds shuffles the 67 dynamic and static workloads and times
+the two binaries consecutively on each input. Their order alternates by round.
+The runner checks the expected count before and during timing. The report
+shows the median of the eight paired ratios alongside the number of slower
+pairs. The 5% flag is a review aid. It does not establish statistical
+significance. Copy these files to `docs/benchmarks/paired.csv` and
+`docs/benchmarks/x86-paired.csv` when publishing.
 
 ## Standalone runner
 

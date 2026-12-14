@@ -83,9 +83,16 @@ order for alternatives and greedy repetition within a match.
   64 literal bytes for unanchored direct plans. These literals and standalone
   byte classes from the general compiler can update just the whole-match
   span during iteration. This also works for non-empty runs of a single
-  class. The static run matcher uses a 256-entry membership table. No named group lookup needs the compiled pattern
+  class. The static run matcher uses a 256-entry membership table.
+  AVX2 can retain lane membership across successive nonempty ASCII runs.
+  No named group lookup needs the compiled pattern
   in these results. A proven anchored miss skips the expression copy.
-  Iterators can retain exact three-byte match masks across increments.
+  Iterators retain exact three-byte match masks across increments.
+  AVX2 can also keep a 64-bit mask of candidate starts for capitalized
+  literals. Each candidate still needs verification of the remaining bytes.
+  For two disjoint runs before a literal and an optional mirror pair of runs
+  after it, a 256-byte table distinguishes the classes during verification.
+  The table shares storage with the dynamic suffix plan.
 - [Fixed windows](../include/rexc/detail/window.hh) can also handle
   alternatives with identical widths and capture locations. A shared
   literal filter skips candidates and the DFA verifies the complete window.
@@ -112,7 +119,10 @@ order for alternatives and greedy repetition within a match.
   ASCII force scalar verification.
 - [Suffix scanning](../include/rexc/detail/suffix.hh) handles a class repeated
   one or more times followed by a literal from that class. It finds the
-  earliest eligible run and uses its last matching suffix. For a bounded
+  earliest eligible run and uses its last matching suffix. For eligible
+  three-byte suffixes, SIMD checks three streams and the iterator reuses
+  the remaining positions. A forward pass inside that run resolves
+  overlapping suffixes in greedy order. For a bounded
   optional run between disjoint delimiters, it checks the right delimiter
   and walks left no farther than the repeat limit. A single required class
   before the closing delimiter can also use this check when it is a subset
@@ -129,7 +139,11 @@ order for alternatives and greedy repetition within a match.
   paths continue. When only a fresh start remains and it accepts one or
   two bytes, the scanner skips directly to the next possible start.
   It can also skip over bytes outside a narrow contiguous union of initial
-  classes. A skip invalidates older starts and resets their offsets.
+  classes. If all branches must consume one to four bytes in this range
+  and then the same byte outside it, the scanner finds that delimiter and
+  backs up over the bounded prefix. The proof uses at most 64 instruction
+  visits. An inconclusive proof leaves the ordinary start filter in place.
+  A skip invalidates older starts and resets their offsets.
 
 The lazy cache is local to a single runtime search, with no heap allocation
 or shared mutable state. It holds up to 48 states, 32 instructions per state,

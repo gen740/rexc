@@ -32,6 +32,45 @@ def samples(rows, cases):
     return {k: median(s.values()) for k, s in raw.items()}
 
 
+def paired_report(prefix, read, cases, duration, table, cells):
+    """Same-host regression check, separate from the multi-engine ranking."""
+    pairs = defaultdict(dict)
+    for row in read(prefix + "paired.csv"):
+        key = row["name"], row["engine"]
+        index = int(row["round"])
+        assert index not in pairs[key]
+        a, b = float(row["before_ns"]), float(row["after_ns"])
+        assert min(a, b) > 0
+        pairs[key][index] = a, b
+    assert set(pairs) == {
+        (k, e) for k, case in cases.items()
+        for e in (["rexc", "static"] if case["static"] == "1" else ["rexc"])
+    }
+    rows = []
+    for (name, engine), series in pairs.items():
+        assert sorted(series) == list(range(1, 9))
+        before, after = zip(*series.values())
+        ratios = [b / a for a, b in series.values()]
+        ratio = median(ratios)
+        slower = sum(r > 1 for r in ratios)
+        label = "Dynamic" if engine == "rexc" else "Static"
+        rows.append((ratio, cells(name, [
+            label, duration(median(before)), duration(median(after)),
+            f"{ratio - 1:+.1%}", f"{slower} / 8",
+        ])))
+    count = sum(ratio > 1.05 for ratio, _ in rows)
+    return (
+        f"<details><summary>Paired checks · {count} of 67 over 5% slower</summary>"
+        "<p>We rebuilt 41a4425 and alternated which binary ran first in eight pairs "
+        "on each host. The change is the median of the eight current-to-baseline "
+        "ratios. The two time columns show separate medians. Positive changes "
+        "mean slower runs. These checks do not affect the rankings.</p>"
+        + table(["Case", "API", "41a4425", "Current", "Change", "Slower pairs"],
+                "".join(row for _, row in sorted(rows, reverse=True)))
+        + f'<a href="{prefix}paired.csv">Download all pairs ↓</a></details>'
+    )
+
+
 def render(hosts, read, stats, duration, table, cells, *, release=False):
     cases = {r["name"]: r for r in read("external-cases.csv")}
     assert len(cases) == 50
@@ -60,6 +99,8 @@ def render(hosts, read, stats, duration, table, cells, *, release=False):
                 unit = "win" if wins[e] == 1 else "wins"
                 width = 100 * avg[e] / max(avg.values())
                 score = f"{avg[e]:.2f}" if release else f"{avg[e]:.3f}"
+                if not release and 1 < avg[e] < 1.0005:
+                    score = f"{avg[e]:.5f}"
                 overview += (
                     f'<div class="rank {label}"><b>{engines[e]}</b>'
                     f'<div class="track"><i style="width:{width:.3f}%"></i></div>'
@@ -87,21 +128,27 @@ def render(hosts, read, stats, duration, table, cells, *, release=False):
                 + "</details>"
             )
         overview += "</div>" + workloads
+        peers = [e for e in DYNAMIC if release or e != "rexc"]
         gaps = sorted(
-            (k for k in cases),
-            key=lambda k: times[k, "rexc"] / min(times[k, e] for e in DYNAMIC),
+            cases,
+            key=lambda k: times[k, "rexc"] / min(times[k, e] for e in peers),
             reverse=True,
         )
         if release:
             gaps = gaps[:5]
             title = "Largest remaining gaps · dynamic"
         else:
-            gaps = [k for k in gaps if times[k, "rexc"] > min(times[k, e] for e in DYNAMIC)]
-            title = f"Remaining dynamic losses · {len(gaps)} of {len(cases)}"
+            losses = [k for k in gaps if times[k, "rexc"] > min(times[k, e] for e in peers)]
+            if losses:
+                gaps = losses
+                title = f"Remaining dynamic losses · {len(gaps)} of {len(cases)}"
+            else:
+                gaps = gaps[:5]
+                title = "Closest dynamic results · rexc time relative to fastest peer"
         overview += f"<details><summary>{title}</summary>"
         rows = ""
         for k in gaps:
-            fastest = min(DYNAMIC, key=lambda e: times[k, e])
+            fastest = min(peers, key=lambda e: times[k, e])
             t = times[k, "rexc"]
             rows += cells(
                 k,
@@ -115,7 +162,8 @@ def render(hosts, read, stats, duration, table, cells, *, release=False):
                 ],
             )
         overview += table(
-            ["Case", "rexc", "Fastest", "Best time", "Ratio", "NFA visits", "Copies"],
+            ["Case", "rexc", "Fastest" if release else "Fastest peer",
+             "Best time" if release else "Peer time", "Ratio", "NFA visits", "Copies"],
             rows,
         )
         overview += f'</details><a href="{prefix}external.csv">Download all seven rounds ↓</a></div>'
@@ -128,14 +176,14 @@ def render(hosts, read, stats, duration, table, cells, *, release=False):
         def delta(a, b):
             return [duration(a), duration(b), f"<b>{a / b:.2f}×</b>"]
 
-        prior_run = samples(read(prefix + "1af847d-external.csv"), cases)
+        prior_run = samples(read(prefix + "41a4425-external.csv"), cases)
         prior_micro = defaultdict(list)
-        for r in read(prefix + "1af847d-results.csv"):
+        for r in read(prefix + "41a4425-results.csv"):
             prior_micro[r["case"], r["engine"]].append(float(r["ns_per_input"]))
 
         def comparison(keys, engine, peer):
             return table(
-                ["Case", "1af847d", "Current", "Speedup", peer[1]],
+                ["Case", "41a4425", "Current", "Speedup", peer[1]],
                 "".join(
                     cells(k, delta(prior_run[k, engine], times[k, engine])
                           + [duration(times[k, peer[0]])])
@@ -143,19 +191,18 @@ def render(hosts, read, stats, duration, table, cells, *, release=False):
                 ),
             )
 
-        scans += f'<div class="{arch}"><h3>{cpu} · Dynamic search since 1af847d</h3>'
+        scans += f'<div class="{arch}"><h3>{cpu} · Dynamic search since 41a4425</h3>'
         focus = [
-            "anchored-literal-short-non-match", "anchored-literal-long-non-match",
-            "anchored-literal-short-match", "anchored-literal-long-match",
-            "twain-insensitive", "twain", "no-match-common", "no-match-really-common",
-            "the-lower", "shing", "name-alt2", "name-alt4", "name-whitespace", "easy0-32k",
+            "the-upper", "name-holmes", "before-holmes", "before-after-holmes",
+            "ing", "ing-suffix", "no-match-really-common", "easy0-1mb",
+            "ip", "easy0-32", "literal", "no-match-uncommon",
         ]
         rows_focus = ""
         for k in focus:
             best, label = min((times[k, e], name) for e, name in DYNAMIC.items() if e != "rexc")
             rows_focus += cells(k, delta(prior_run[k, "rexc"], times[k, "rexc"])
                                 + [label, duration(best)])
-        scans += table(["Case", "1af847d", "Current", "Speedup", "Fastest peer", "Time"],
+        scans += table(["Case", "41a4425", "Current", "Speedup", "Fastest peer", "Time"],
                        rows_focus)
         older = samples(read(prefix + "e1bfe14-external.csv"), cases)
         old_micro = defaultdict(list)
@@ -171,7 +218,8 @@ def render(hosts, read, stats, duration, table, cells, *, release=False):
             recovery += cells("Near misses · " + e, [duration(median(old_micro[key])),
                               duration(median(prior_micro[key])), duration(stats[arch, "noisy", e][1])])
         scans += "<h3>Regression checks</h3>"
-        scans += table(["Case", "e1bfe14", "1af847d", "Current"], recovery)
+        scans += table(["Case", "e1bfe14", "41a4425", "Current"], recovery)
+        scans += paired_report(prefix, read, cases, duration, table, cells)
         slower = [
             (t / prior_run[k, e], k, e, prior_run[k, e], t)
             for (k, e), t in times.items() if e in ("rexc", "static")
@@ -182,10 +230,10 @@ def render(hosts, read, stats, duration, table, cells, *, release=False):
                 before, after = median(runs), stats[arch, k, e][1]
                 if after > 1.05 * before:
                     slower.append((after / before, k, "Micro · " + e, before, after))
-        scans += f"<details><summary>More than 5% slower than 1af847d ({len(slower)})</summary>"
+        scans += f"<details><summary>More than 5% slower than 41a4425 ({len(slower)})</summary>"
         scans += "<p>This threshold flags changes for review. Separate runs include measurement noise.</p>"
         scans += table(
-            ["Case", "Engine", "1af847d", "Current", "Increase"],
+            ["Case", "Engine", "41a4425", "Current", "Increase"],
             "".join(cells(k, [DYNAMIC.get(e, STATIC.get(e, e)), duration(a), duration(b),
                               f"+{(ratio - 1):.1%}"])
                     for ratio, k, e, a, b in sorted(slower, reverse=True)),
@@ -195,7 +243,7 @@ def render(hosts, read, stats, duration, table, cells, *, release=False):
         scans += "<h3>Static search</h3>"
         scans += comparison([k for k in cases if (k, "static") in times],
                             "static", ("ctre", "CTRE"))
-        scans += f'</details><a href="{prefix}1af847d-external.csv">Earlier Rebar measurements ↓</a>'
+        scans += f'</details><a href="{prefix}41a4425-external.csv">Earlier Rebar measurements ↓</a>'
         micro = ""
         for k in dict.fromkeys(k for host, k, _ in stats if host == arch):
             values = []
@@ -203,10 +251,10 @@ def render(hosts, read, stats, duration, table, cells, *, release=False):
                 assert len(prior_micro[k, e]) == 9
                 values += delta(median(prior_micro[k, e]), stats[arch, k, e][1])
             micro += cells("Bare tags" if k == "plain" else k, values)
-        scans += "<details><summary>All 11 microbenchmarks since 1af847d</summary>"
+        scans += "<details><summary>All 11 microbenchmarks since 41a4425</summary>"
         scans += table(["Case", "Static before", "After", "Speedup",
                         "Dynamic before", "After", "Speedup"], micro)
-        scans += f'</details><a href="{prefix}1af847d-results.csv">Earlier microbenchmarks ↓</a></div>'
+        scans += f'</details><a href="{prefix}41a4425-results.csv">Earlier microbenchmarks ↓</a></div>'
 
         for k in ["access", "email", "url"]:
             values = []

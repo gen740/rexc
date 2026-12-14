@@ -1,68 +1,68 @@
 engine,length,status,median_ns
-rexc static,16,ok,18.2419
-rexc static,24,ok,27.42
-rexc static,32,ok,47.6482
-rexc static,64,ok,100.159
-rexc static,256,ok,581.055
-rexc static,1024,ok,816.406
-rexc static,4096,ok,1917.31
-rexc static,16384,ok,5815.75
-rexc static,65536,ok,22773.4
-rexc dynamic,16,ok,8.63138
-rexc dynamic,24,ok,11.4314
-rexc dynamic,32,ok,15.4012
-rexc dynamic,64,ok,28.0966
-rexc dynamic,256,ok,110.84
-rexc dynamic,1024,ok,414.877
-rexc dynamic,4096,ok,1640.62
-rexc dynamic,16384,ok,6518.25
-rexc dynamic,65536,ok,28541.6
-CTRE,16,ok,7.36365
-CTRE,24,ok,8.88443
-CTRE,32,ok,10.9876
-CTRE,64,ok,22.3643
-CTRE,256,ok,81.4919
-CTRE,1024,ok,296.712
-CTRE,4096,ok,1126.46
-CTRE,16384,ok,4360.69
-CTRE,65536,ok,17578.1
-PCRE2-JIT,16,ok,10597.7
-PCRE2-JIT,24,ok,511750.0
-PCRE2-JIT,32,ok,24742200.0
+rexc static,16,ok,18.6946
+rexc static,24,ok,27.7659
+rexc static,32,ok,47.0073
+rexc static,64,ok,102.071
+rexc static,256,ok,604.168
+rexc static,1024,ok,820.801
+rexc static,4096,ok,1801.11
+rexc static,16384,ok,5889.33
+rexc static,65536,ok,22343.8
+rexc dynamic,16,ok,8.78015
+rexc dynamic,24,ok,12.9547
+rexc dynamic,32,ok,15.6072
+rexc dynamic,64,ok,27.9033
+rexc dynamic,256,ok,112.0
+rexc dynamic,1024,ok,434.082
+rexc dynamic,4096,ok,1733.72
+rexc dynamic,16384,ok,6649.75
+rexc dynamic,65536,ok,26875.0
+CTRE,16,ok,6.61594
+CTRE,24,ok,9.47314
+CTRE,32,ok,11.0067
+CTRE,64,ok,19.6915
+CTRE,256,ok,80.1189
+CTRE,1024,ok,295.207
+CTRE,4096,ok,1103.68
+CTRE,16384,ok,4441.41
+CTRE,65536,ok,17945.3
+PCRE2-JIT,16,ok,10730.5
+PCRE2-JIT,24,ok,511459.0
+PCRE2-JIT,32,ok,24504300.0
 PCRE2-JIT,64,limit,
 PCRE2-JIT,256,skipped,
 PCRE2-JIT,1024,skipped,
 PCRE2-JIT,4096,skipped,
 PCRE2-JIT,16384,skipped,
 PCRE2-JIT,65536,skipped,
-RE2,16,ok,35.2224
-RE2,24,ok,48.7061
-RE2,32,ok,60.7708
-RE2,64,ok,117.371
-RE2,256,ok,437.906
-RE2,1024,ok,1658.53
-RE2,4096,ok,6562.5
+RE2,16,ok,36.3312
+RE2,24,ok,49.2198
+RE2,32,ok,65.094
+RE2,64,ok,122.803
+RE2,256,ok,437.744
+RE2,1024,ok,1730.8
+RE2,4096,ok,6681.0
 RE2,16384,ok,26651.1
-RE2,65536,ok,104480.0
-Vectorscan,16,ok,21.9625
-Vectorscan,24,ok,32.9183
-Vectorscan,32,ok,40.1663
-Vectorscan,64,ok,97.7683
-Vectorscan,256,ok,34.1339
-Vectorscan,1024,ok,35.3699
-Vectorscan,4096,ok,34.6323
-Vectorscan,16384,ok,34.0576
-Vectorscan,65536,ok,34.4899
-Rust regex,16,ok,16.6702
-Rust regex,24,ok,19.0226
-Rust regex,32,ok,19.4042
-Rust regex,64,ok,31.1584
-Rust regex,256,ok,89.9458
-Rust regex,1024,ok,333.089
-Rust regex,4096,ok,1208.17
-Rust regex,16384,ok,4669.28
-Rust regex,65536,ok,19023.4
-std::regex,16,ok,492583.0
+RE2,65536,ok,108979.0
+Vectorscan,16,ok,22.0337
+Vectorscan,24,ok,32.2825
+Vectorscan,32,ok,40.2527
+Vectorscan,64,ok,91.1663
+Vectorscan,256,ok,34.8663
+Vectorscan,1024,ok,34.5714
+Vectorscan,4096,ok,36.199
+Vectorscan,16384,ok,34.9274
+Vectorscan,65536,ok,34.6628
+Rust regex,16,ok,16.7236
+Rust regex,24,ok,18.3512
+Rust regex,32,ok,20.6096
+Rust regex,64,ok,29.7292
+Rust regex,256,ok,95.9473
+Rust regex,1024,ok,318.726
+Rust regex,4096,ok,1217.94
+Rust regex,16384,ok,4748.69
+Rust regex,65536,ok,18468.8
+std::regex,16,ok,482958.0
 std::regex,24,limit,
 std::regex,32,skipped,
 std::regex,64,skipped,
