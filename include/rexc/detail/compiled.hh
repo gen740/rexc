@@ -197,7 +197,8 @@ struct Compiled {
     context,
     byte_class,
     run,
-    choices
+    choices,
+    frequent_triple
   };
   Simple simple = Simple::none;
   char literal[64]{};
@@ -412,9 +413,7 @@ struct Compiled {
     }
     // For common three-letter words use both alignments of the first
     // halfword. The outer pair alone admits too many false positives.
-    if (n == 3 && letter_rank(literal[0]) >= 20 &&
-        letter_rank(literal[1]) >= 20 && letter_rank(literal[2]) >= 20 &&
-        last - start >= 64) {
+    if (simple == Simple::frequent_triple && last - start >= 64) {
       // Check adjacent pairs at even and odd starts. Only load the
       // third stream when one of the two-byte predicates survives.
       auto pair =
@@ -499,6 +498,12 @@ struct Compiled {
 #endif
           if (direct.length == 3 && literal[0] >= 'a' && literal[0] <= 'z')
             simple = Simple::triple;
+#if defined(__aarch64__) && defined(__ARM_NEON) && defined(__AARCH64EL__) && \
+    !defined(REXC_DISABLE_SIMD)
+          if (simple == Simple::triple && letter_rank(literal[0]) >= 20 &&
+              letter_rank(literal[1]) >= 20 && letter_rank(literal[2]) >= 20)
+            simple = Simple::frequent_triple;
+#endif
         }
       }
       save_names(s);

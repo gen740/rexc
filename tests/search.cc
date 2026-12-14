@@ -81,6 +81,11 @@ int main() {
   for (size_t n = 0; n <= 80; ++n) {
     auto input = std::string(n, 'x');
     if (n) input.back() = 'y';
+    auto sparse = std::string(80, '.') + "z--" + std::string(512 + n, '.');
+    compare_range<"zqj">(sparse + "zqj");
+    compare_range<"zqj">(sparse + std::string(300, 'z') + "zqj");
+    compare_range<"zqj">(sparse + "z--z--z--z--z--z");
+    compare_range<"[abcdw]">(std::string(128 + n, 'x') + "wabc");
     compare_range<"y">(input);
     compare_range<"x">(input);
     compare_range<"xy">(input);

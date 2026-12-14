@@ -367,6 +367,50 @@ struct Filter {
     }
   }
 
+  // The last two bytes are lookahead for a constraint at offset two.
+  // Reduce eight aligned vectors before crossing to scalar registers.
+  // Clusters switch back to the paired scan for the rest of the input.
+  [[gnu::noinline]] static size_t sparse_pair(View v, char a, char b) {
+    constexpr int width = 256;
+    auto p = v.data();
+    auto n = v.size() - 2;
+    size_t i = 0;
+    auto k = _mm256_set1_epi8(a);
+    while (i < n && (std::uintptr_t(p + i) & 31)) {
+      if (p[i] == a && p[i + 2] == b) return i;
+      ++i;
+    }
+    auto eq = [&](size_t j) {
+      return _mm256_cmpeq_epi8(
+          k, _mm256_load_si256(reinterpret_cast<const __m256i*>(p + i + j)));
+    };
+    for (; n - i >= width; i += width) {
+      auto mask = [&](size_t j) {
+        return _mm256_or_si256(_mm256_or_si256(eq(j), eq(j + 32)),
+                               _mm256_or_si256(eq(j + 64), eq(j + 96)));
+      };
+      auto x = mask(0);
+      x = _mm256_or_si256(x, mask(128));
+      if (_mm256_movemask_epi8(x)) {
+        for (int j = 0; j < width; j += 32) {
+          unsigned bits = _mm256_movemask_epi8(eq(j));
+          if (std::popcount(bits) > 4)
+            return scan_pair<false>(v, i + j, n - 1, a, b, 2);
+          while (bits) {
+            size_t h = i + j + std::countr_zero(bits);
+            if (p[h + 2] == b) return h;
+            bits &= bits - 1;
+          }
+        }
+      }
+    }
+    for (; i < n; ++i) {
+      i = v.substr(0, n).find(a, i);
+      if (i == View::npos || p[i + 2] == b) return i;
+    }
+    return View::npos;
+  }
+
   size_t ranged(View s, size_t start, size_t last) const {
     auto load = [](const char* p) {
       return _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p));
@@ -482,6 +526,14 @@ struct Filter {
       auto first = range.find(char(byte), start + offset);
       if (first == View::npos) return first;
       if (first - (start + offset) >= 64) {
+#if defined(__AVX2__)
+        if (gap == 2 && last + offset - first >= 512 &&
+            s[first + gap] != char(second)) {
+          auto pos = sparse_pair(s.substr(first + 1, last + offset - first + 2),
+                                 char(byte), char(second));
+          return pos == View::npos ? pos : first + 1 - offset + pos;
+        }
+#endif
         // Continue single-byte scanning while the initial stays sparse.
         bool close = false;
         while (s[first + gap] != char(second)) {
@@ -680,6 +732,26 @@ struct ClassRun {
         }
         start = base + 32;
         if (start == s.size()) return View::npos;
+      }
+    }
+#endif
+#ifdef REXC_NEON_SCAN
+    // Frozen classes already fold the lookup tables into the short loop.
+    if (!std::is_constant_evaluated() &&
+        std::is_same_v<std::remove_cvref_t<decltype(p)>, Program>) {
+      while (start < s.size() && s.size() - start >= 64) {
+        auto ptr = reinterpret_cast<const std::uint8_t*>(s.data() + start);
+        auto table = vld1q_u8(masks);
+        const uint8x16_t bits = {1, 2, 4, 8, 16, 32, 64, 128};
+        auto reject = [&](size_t i) {
+          auto v = vld1q_u8(ptr + i);
+          return vtstq_u8(vqtbl1q_u8(table, vandq_u8(v, vdupq_n_u8(15))),
+                          vqtbl1q_u8(bits, vshrq_n_u8(v, 4)));
+        };
+        auto lo = vandq_u8(reject(0), reject(16));
+        auto hi = vandq_u8(reject(32), reject(48));
+        if (!vminvq_u8(vandq_u8(lo, hi))) break;
+        start += 64;
       }
     }
 #endif

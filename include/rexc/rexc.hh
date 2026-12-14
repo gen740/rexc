@@ -355,7 +355,8 @@ inline void Regex::advance(std::string_view text, std::size_t start,
 #endif
   else if (data->simple == detail::Compiled::Simple::ending)
     current.small[0] = data->ending(text, start, cursor);
-  else if (data->simple == detail::Compiled::Simple::triple) {
+  else if (data->simple == detail::Compiled::Simple::triple ||
+           data->simple == detail::Compiled::Simple::frequent_triple) {
     auto hit = cursor.next(text, start, data->literal);
     if (hit == detail::View::npos)
       current.small[0].reset();
