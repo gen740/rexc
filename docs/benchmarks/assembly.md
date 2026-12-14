@@ -10,6 +10,23 @@ These are compiler-generated search paths. The native DFA emitter specializes
 full-match tests and some fixed-width candidates. Its presence alone does
 not explain a search result.
 
+## Results since e1bfe14
+
+The static matcher led CTRE on all 17 workloads on both hosts. Dynamic
+search led 42 of 50 cases on ARM64 and 38 of 50 on x86-64. The two
+hosts produced identical operation counts in the untimed trace. See
+[all before and after timings](#assembly) for the full comparison.
+
+- **Largest remaining gaps.** The two anchored literal misses took up to
+  1.34× the time of RE2 on ARM64 and 1.25× on x86-64. Both misses were
+  slower than the previous build. On x86-64, `easy0-32` finished within
+  1% of Rust regex and `no-match-uncommon` within 2% of RE2.
+- **Regressions.** The Intel Near misses microbenchmark rose from 740 to
+  894 ns for static search and by 18% for dynamic search. On ARM64,
+  static `shing` and `the-lower` took about 12% longer. The measurements
+  include code layout and run-to-run variation. They do not isolate a
+  single cause for these changes.
+
 ## What the original path paid per transition
 
 [Runner::visit](../../include/rexc/detail/run.hh) checks a per-position
@@ -110,6 +127,19 @@ The `easy0` cases measure the cost of the filter when the first byte is rare.
 A nearby false hit can mislead this heuristic. In revision 5f70412 the dynamic
 `no-match-uncommon` case on Intel took 1.63 times its previous median.
 
+**Adaptive three-byte scans.** On `aei`, an `a` and an `i` two bytes apart
+can cause unnecessary verifier calls. A rejected pair in the first 512
+candidate positions enables an extra comparison for the mandatory middle
+byte. Both native paths reduce 64 candidate starts at a time. On ARM64,
+a short initial probe also checks all three bytes together. Unconditional
+three-stream scans slowed the ARM64 `aqj` and `the` pilots.
+
+The Intel `zqj` pilot favored the system byte search over an explicit
+two-vector AVX2 byte scan. Once the first candidate lies at least 64 bytes
+away, the search keeps checking isolated initials until two consecutive
+gaps are shorter than 16 bytes. This policy still allows the paired scan
+to take over if a sparse prefix leads into dense text.
+
 **Folded pairs.** For `(?i)Sherlock`, the scanner folds the first and last
 bytes with `0x20` and checks both positions together. This transformation
 only applies to exact ASCII upper/lower pairs. The normal verifier checks
@@ -153,6 +183,21 @@ there and requires offset zero for the variant with `^`. Only the last
 iteration supplies the capture. If the classes overlap, this shortcut
 cannot establish a unique boundary and the general matcher remains available.
 
+**Rebar email.** The pattern `[\w\.+-]+@[\w\.-]+\.[\w\.-]+`
+allows dots inside both domain runs. The scanner finds an `@`, requires
+a local byte on the left and reads the entire domain run on the right.
+A dot must occur strictly inside the run. Every legal split produces
+the same final span. Only a successful candidate needs a backward scan,
+which stops at the caller's start offset. Since `@` belongs to neither
+class, consecutive domain scans cannot overlap. This preserves linear
+search even with a long series of malformed addresses.
+
+The [e1bfe14 trace](e1bfe14-trace.csv) counted 20,539 NFA visits and
+7,755 register copies. The [new trace](trace.csv) records zero for both
+and retains the expected count of 92 matches. The ARM64 sparse scan
+combines eight independent equality masks before reducing to a scalar.
+The synthetic email benchmark uses a different pattern and input.
+
 **Literal alternatives.** A block containing one possible initial used
 to trigger a scalar scan over up to 32 positions. On prose, a longer list of
 initials made those blocks common. For `name-alt3` the new filter assigns
@@ -170,18 +215,35 @@ ends its candidate check with these instructions.
 
 ```asm
 vpand      %ymm1, %ymm0, %ymm0
-vpcmpeqb   %ymm6, %ymm0, %ymm1
-vpmovmskb  %ymm1, %r13d
-xorl       $-1, %r13d
-movl       %r13d, 272(%rsp)
-je         .L163
-vmovdqa    %ymm0, 288(%rsp)
+vpcmpeqb   %ymm3, %ymm0, %ymm1
+vpmovmskb  %ymm1, %eax
+xorl       $-1, %eax
+movl       %eax, 88(%rsp)
+je         .L221
+vmovdqa    %ymm0, 128(%rsp)
 ```
 
 `Sherlock|Street` has only one initial, so the engine searches for `S`
-directly. With two distinct initials, a pair of equality comparisons
+directly, using the same sparse ARM64 scan as the email delimiter.
+With two distinct initials, a pair of equality comparisons
 and an OR avoid the cost of the four lookups. These simpler paths also
 preserve branch order.
+
+**Uppercase alternatives.** In the Bare tags workload the filler contains
+only lowercase ASCII. Every uppercase initial has bit 5 clear. If every
+byte in a 64-byte block has that bit set, no branch can begin there.
+This quick check runs at the beginning of a search. The full prefix
+filter handles any remaining input.
+
+The initials of `Tom|Sawyer|Huckleberry|Finn` fit between `F` and `T`.
+Subtracting the lowest initial gives a table index. NEON lookup zeros
+out-of-range lanes. AVX2 uses unsigned saturating addition of 112 to
+set the shuffle's reject bit for indices above 15, preserving the low
+nibble of valid indices. A second lookup checks the next low nibble.
+The scanner combines two vectors before testing for zero, covering 32
+starts on ARM64 or 64 on AVX2. Positive blocks still go through the
+ordered verifier. Testing the first byte alone admitted too many
+candidates in the prose pilot.
 
 **Multiple prefixes.** The branches in `Sher[a-z]+|Hol[a-z]+` share a
 trailing class. Blocks containing neither initial can be rejected together.
@@ -198,25 +260,35 @@ variant the two delimiters are disjoint from the repeated class. The scanner
 checks the right delimiter and looks back at most 12 letters before testing
 the left delimiter.
 
-**Single character classes.** This case already used a fixed-width loop.
-The updated scanner skips 16 bytes when every byte fails the class test.
-On ARM, two `tbl.16b` instructions look up the low and high nibbles.
-On Intel, GCC generated the following sequence in `one_class`.
+**Short inputs.** The earlier ARM64 `count_dynamic` probe reserved
+352 bytes of stack and called `Regex::run` and the iterator increment
+out of line. Inlining the iterator operations lets the short path
+reuse its existing whole-match slot. The new wrapper reserves 544 bytes
+and calls `scan_simple` or the general matcher, then `Regex::advance`.
+The benefit comes from skipping work on each iteration despite the larger
+stack frame. For a final match ending exactly at
+the end of the subject, a non-empty literal or class needs no second
+search. Nullable patterns still use the general iteration rules.
 
-```asm
-vpshufb    %xmm0, %xmm4, %xmm0
-vpshufb    %xmm1, %xmm5, %xmm1
-vpand      %xmm1, %xmm0, %xmm0
-vpcmpeqb   %xmm3, %xmm0, %xmm0
-vpmovmskb  %xmm0, %eax
-testl      %eax, %eax
-jne        .L246
-addq       $16, %rdx
-```
+**Repeated classes.** The `words` workload scans `\w+` over the Sherlock
+text. The static matcher precomputes one membership flag per possible
+byte. This trades 256 flags per instantiated run for a direct indexed
+load instead of a variable shift on each byte. The dynamic iterator can
+reuse the whole-match span for non-empty runs. If the run may be empty,
+the iterator still checks the end position for a final empty match.
 
-The Intel match-class case covers just 81 bytes. There
-are only five full vectors before the final byte. Loop setup and the scalar
-tail remain relevant on such small inputs.
+**Full matches.** Enlarging the candidate filter also changed inlining.
+Apple Clang emitted an out-of-line `Fixed::locate` in the first integrated
+build. Date validation and capture extraction slowed down even though
+neither needs to search. A separate length check and fixed-position
+verifier now handle static full matches. Inlining the capture offset
+writes lets the compiler pass slices directly to the caller.
+
+A class with two members uses two equality tests. For `[abcdw]`, GCC
+previously used 128-bit shuffles on five full vectors before the last
+byte of the 81-byte input. The new AVX2 path handles the first 64 bytes
+with two 256-bit vectors. The final 17 bytes use the existing narrow
+and scalar paths. Non-ASCII candidates undergo full membership checks.
 
 **Lazy DFA.** Ordered instruction subsets retain a mapping of start offsets
 across transitions. A cache hit needs the byte class, an edge lookup and

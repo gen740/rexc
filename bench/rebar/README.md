@@ -36,7 +36,10 @@ The report generator also renders the frozen `v0.1.0.html` comparison
 from the `v0.1.0-*.csv` snapshots. Both versions use the same manifest.
 Keep the release inputs and `pre-padding-*.csv` cost snapshots unchanged
 when publishing a new optimized run. Update the measured revision in
-`bench/comparison/report.py` along with the current data.
+`bench/comparison/report.py` along with the current data. The assembly
+page also compares all Rebar and microbenchmarks with the
+`e1bfe14-*.csv` and `x86-e1bfe14-*.csv` snapshots. These are separate
+seven-round Rebar and nine-round microbenchmark runs on the same hosts.
 
 ## Standalone runner
 
@@ -61,8 +64,8 @@ build/rexc-klv < build/external/name-whitespace.klv
   input sizes. Mariomka supplies email, URI and IPv4 patterns. Two simplified
   Cloudflare cases and a source-code grep complete the suite.
 - The selection in [suite.py](suite.py) is explicit. It emphasizes supported
-  byte syntax and excludes unsupported constructs such as word boundaries,
-  lazy quantifiers and Unicode properties. Related variants have equal
+  byte syntax. The selection excludes word boundaries and lazy quantifiers,
+  which rexc now supports, as well as unsupported Unicode properties. Related variants have equal
   weight. The 17 precompiled cases use identical syntax for CTRE and rexc.
   The Mariomka email character class failed to compile with CTRE 3.11.0 and
   remains in the dynamic group only. No static cases contribute to the

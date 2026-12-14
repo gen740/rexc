@@ -76,6 +76,15 @@ order for alternatives and greedy repetition within a match.
   class such as `[Ss]`, the filter accepts either initial and then verifies
   the entire candidate. With two ASCII case pairs, the scanner folds
   the two streams before comparing them to their lowercase bytes.
+  A nearby false hit on two outer bytes can activate a third SIMD
+  comparison when the middle byte is also fixed. On x86, isolated
+  leading bytes stay on the library byte search until hits cluster.
+- [Capture-free iteration](../include/rexc/detail/compiled.hh) stores up to
+  64 literal bytes for unanchored direct plans. These literals and standalone
+  byte classes from the general compiler can update just the whole-match
+  span during iteration. This also works for non-empty runs of a single
+  class. The static run matcher uses a 256-entry membership table. No named group lookup needs the compiled pattern
+  in these results. The range still owns its expression.
 - [Fixed windows](../include/rexc/detail/window.hh) can also handle
   alternatives with identical widths and capture locations. A shared
   literal filter skips candidates and the DFA verifies the complete window.
@@ -83,14 +92,19 @@ order for alternatives and greedy repetition within a match.
 - [Delimited runs](../include/rexc/detail/delimited.hh) recognize repeated
   classes around one required byte and a separate shape with a literal
   delimiter, overlapping body classes and optional fields. They require
-  unambiguous boundaries and do not handle captures.
+  unambiguous boundaries and do not handle captures. For `A+ x B+ y B+`,
+  a literal `x` outside both classes fixes the split. When `y` belongs to
+  `B`, the scanner checks for it in the interior of the maximal body run.
 - [Prefix scanning](../include/rexc/detail/scan.hh) handles literal alternatives
   with or without a shared greedy, non-empty class run. For three to eight
   branches with different initials and at least two literal bytes each,
   a Teddy-style filter intersects four nibble lookups per lane. One bit
   represents each branch. The scanner checks candidate positions from left
   to right and verifies full words in source order, including any required
-  class run. Constant evaluation, short tails and ineligible sets retain
+  class run. When every initial is an ASCII capital, the scanner can
+  reject blocks by testing bit 5. Initials in a band of 16 byte values
+  also allow a two-vector check before the full prefix lookup.
+  Constant evaluation, short tails and ineligible sets retain
   the first-byte scan when no simpler plan applies. A standalone
   byte class can also skip blocks with no matching ASCII bytes. Bytes outside
   ASCII force scalar verification.

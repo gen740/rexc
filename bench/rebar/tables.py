@@ -32,7 +32,7 @@ def samples(rows, cases):
     return {k: median(s.values()) for k, s in raw.items()}
 
 
-def render(hosts, read, stats, duration, table, cells):
+def render(hosts, read, stats, duration, table, cells, *, release=False):
     cases = {r["name"]: r for r in read("external-cases.csv")}
     assert len(cases) == 50
     trace = {r["case"]: r for r in read("trace.csv")}
@@ -91,9 +91,15 @@ def render(hosts, read, stats, duration, table, cells):
             key=lambda k: times[k, "rexc"] / min(times[k, e] for e in DYNAMIC),
             reverse=True,
         )
-        overview += "<details><summary>Largest remaining gaps · dynamic</summary>"
+        if release:
+            gaps = gaps[:5]
+            title = "Largest remaining gaps · dynamic"
+        else:
+            gaps = [k for k in gaps if times[k, "rexc"] > min(times[k, e] for e in DYNAMIC)]
+            title = f"Remaining dynamic losses · {len(gaps)} of {len(cases)}"
+        overview += f"<details><summary>{title}</summary>"
         rows = ""
-        for k in gaps[:5]:
+        for k in gaps:
             fastest = min(DYNAMIC, key=lambda e: times[k, e])
             t = times[k, "rexc"]
             rows += cells(
@@ -102,7 +108,7 @@ def render(hosts, read, stats, duration, table, cells):
                     duration(t),
                     DYNAMIC[fastest],
                     duration(times[k, fastest]),
-                    f"{t / times[k, fastest]:.1f}×",
+                    f"{t / times[k, fastest]:.1f}×" if release else f"{t / times[k, fastest]:.3f}×",
                     f"{int(trace[k]['visits']):,}",
                     f"{int(trace[k]['copies']):,}",
                 ],
@@ -120,6 +126,46 @@ def render(hosts, read, stats, duration, table, cells):
 
         def delta(a, b):
             return [duration(a), duration(b), f"<b>{a / b:.2f}×</b>"]
+
+        prior_run = samples(read(prefix + "e1bfe14-external.csv"), cases)
+        prior_micro = defaultdict(list)
+        for r in read(prefix + "e1bfe14-results.csv"):
+            prior_micro[r["case"], r["engine"]].append(float(r["ns_per_input"]))
+
+        def comparison(keys, engine, peer):
+            return table(
+                ["Case", "e1bfe14", "Current", "Speedup", peer[1]],
+                "".join(
+                    cells(k, delta(prior_run[k, engine], times[k, engine])
+                          + [duration(times[k, peer[0]])])
+                    for k in keys
+                ),
+            )
+
+        scans += f'<div class="{arch}"><h3>{cpu} · Dynamic search since e1bfe14</h3>'
+        scans += comparison([
+            "name-alt1", "name-alt3", "tom-sawyer-huckle-finn", "email",
+            "no-match-really-common", "no-match-uncommon", "no-match-common",
+            "the-lower", "name-holmes", "literal", "match-class-in-range",
+            "match-class", "easy0-32", "easy0-32k", "easy0-1mb",
+        ], "rexc", ("rust", "Rust regex"))
+        scans += "<details><summary>All 50 dynamic and 17 static cases</summary>"
+        scans += comparison(cases, "rexc", ("rust", "Rust regex"))
+        scans += "<h3>Static search</h3>"
+        scans += comparison([k for k in cases if (k, "static") in times],
+                            "static", ("ctre", "CTRE"))
+        scans += f'</details><a href="{prefix}e1bfe14-external.csv">Earlier Rebar measurements ↓</a>'
+        micro = ""
+        for k in dict.fromkeys(k for host, k, _ in stats if host == arch):
+            values = []
+            for e in ("rexc static", "rexc dynamic"):
+                assert len(prior_micro[k, e]) == 9
+                values += delta(median(prior_micro[k, e]), stats[arch, k, e][1])
+            micro += cells("Bare tags" if k == "plain" else k, values)
+        scans += "<details><summary>All 11 microbenchmarks since e1bfe14</summary>"
+        scans += table(["Case", "Static before", "After", "Speedup",
+                        "Dynamic before", "After", "Speedup"], micro)
+        scans += f'</details><a href="{prefix}e1bfe14-results.csv">Earlier microbenchmarks ↓</a></div>'
 
         for k in ["access", "email", "url"]:
             values = []
