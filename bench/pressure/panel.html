@@ -26,6 +26,8 @@
 <div id="pressure-values" tabindex="0" class="scroll" role="region" aria-label="Stress timings"></div>
 <small>Lower is faster. † means the match succeeded with different final capture spans. Curves stop at the last timed input. A dash marks a skipped size.</small>
 <p><b>Why no backreferences?</b> rexc deliberately rejects <code>\1</code> and other backreferences to preserve linear time for a single match or search with a fixed pattern. <a href="https://github.com/google/re2">RE2</a> and <a href="https://docs.rs/regex/latest/regex/">Rust regex</a> also exclude them.</p>
+<details><summary>rexc dynamic diagnostics · 124a624 → d8c1fac · n = 65,536</summary>
+<div id="pressure-diagnostics"></div></details>
 <details><summary>Input construction, limits and measurement protocol</summary>
 <p>Each input has <em>n</em> + 2 bytes. Timing covers one call and consumption of its result. Each cell runs in a fresh child process. Calibration doubles the batch size until it takes at least 0.5 ms. The table shows the median of five batch averages. Compilation and warm-up count toward the one-second process budget and are outside the timing loop.</p>
 <p>Each cell checks the expected hit or miss. Capture workloads consume every group’s position and length and compare a signature against an unaccelerated ordered NFA. Different conventions for empty repetitions can change the final capture. Entries marked † should be interpreted separately.</p>

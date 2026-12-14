@@ -47,7 +47,7 @@
     get('chart').innerHTML = svg;
   }
 
-  function explain(key, before, after) {
+  function explain(key, series, before, after) {
     const [family] = cases[key];
     let why;
     if (after[3]) {
@@ -62,10 +62,23 @@
       why = 'A late failure can force a backtracking engine to revisit many ways of splitting the same run. The ordered NFA merges paths at each instruction.';
     }
     const row = (label, i) => `<dt>${label}</dt><dd>${number(before[i])} → ${number(after[i])}</dd>`;
-    get('insight').innerHTML = `<small>rexc dynamic · n = 65,536</small>
-      <strong>${time(before[0])} → ${time(after[0])}</strong>
-      <small>Before → after · median time</small><p>${why}</p>
-      <dl>${row('Slot copies',1)}${row('Logical bytes',2)}${row('Fallbacks',3)}
+    // Rank only completed calls with the same capture signature.
+    const results = series.map((values,i) => ({i, ns:values.at(-1)}));
+    const comparable = r => r.ns > 0;
+    const ranked = results.filter(comparable).sort((a,b) => a.ns - b.ns);
+    const fastest = ranked[0].ns;
+    const label = row => {
+      if (!comparable(row)) return typeof row.ns === 'number' ? 'groups differ' : row.ns === 'skipped' ? 'skipped' : '';
+      return row.ns === fastest ? 'fastest' : (row.ns / fastest).toLocaleString('en-US', {maximumFractionDigits:2}) + '×';
+    };
+    const items = [...ranked, ...results.filter(r => !comparable(r))].map(r =>
+      `<li><span><span class="swatch" style="background:${colors[r.i]}"></span>${engines[r.i]}</span>
+        <b>${time(r.ns)}</b><small>${label(r)}</small></li>`).join('');
+    get('insight').innerHTML = `<div class="kicker">Engine comparison · n = 65,536</div>
+      <ul>${items}</ul><small>Time relative to the fastest equivalent result. Lower is better.</small>`;
+    get('diagnostics').innerHTML = `<p>${why}</p>
+      <dl><dt>Median time</dt><dd>${time(before[0])} → ${time(after[0])}</dd>
+      ${row('Slot copies',1)}${row('Logical bytes',2)}${row('Fallbacks',3)}
       ${before[3] && after[3] ? row('Resume byte',5) : ''}</dl>`;
   }
 
@@ -81,7 +94,7 @@
     get('note').textContent = [host ? 'x86-64' : 'ARM64', search(key) ? 'Search' : 'Full match',
       count ? 'Capture spans' : 'Boolean', subject, 'n + 2 bytes'].join(' · ');
     plot(series);
-    explain(key, before, after);
+    explain(key, series, before, after);
     const heading = lengths.map(n => '<th scope="col">' + number(n) + '</th>').join('');
     const rows = series.map((values,i) => `<tr><th scope="row">${engines[i]}</th>` +
       values.map(v => `<td class="${typeof v === 'number' ? '' : 'muted'}">${time(v)}</td>`).join('') + '</tr>').join('');

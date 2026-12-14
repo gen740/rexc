@@ -6,17 +6,20 @@
 #pressure .chooser{display:flex;gap:12px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin-top:20px}
 #pressure .chooser label{font-size:14px;font-weight:600;max-width:100%}
 #pressure select{max-width:100%;font:15px var(--mono);color:var(--ink);background:var(--soft);border:1px solid var(--line);border-radius:6px;padding:10px}
-#pressure .plots{display:grid;grid-template-columns:minmax(0,1.9fr) minmax(260px,1fr);gap:24px;align-items:center}
+#pressure .plots{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(336px,1fr);gap:24px;align-items:center}
 #pressure-chart{width:100%;display:block;font:12px var(--mono);overflow:visible}
 #pressure-chart text{fill:var(--sub)}
 #pressure-legend{display:flex;gap:2px 8px;flex-wrap:wrap}
 #pressure-legend button{font-size:12px;padding:4px;border:0}
 #pressure .swatch{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px}
 #pressure-insight{background:var(--soft);border:1px solid var(--line);border-radius:10px;padding:18px}
-#pressure-insight strong{display:block;font-size:clamp(20px,2vw,28px);letter-spacing:-.04em}
-#pressure-insight p{margin:10px 0;font-size:14px}
-#pressure-insight dl{display:grid;grid-template-columns:auto 1fr;gap:6px;margin:12px 0 0;font-size:13px}
-#pressure-insight dd{text-align:right;margin:0;font-weight:600}
+#pressure-insight ul{list-style:none;margin:0 0 12px;padding:0}
+#pressure-insight li{display:grid;grid-template-columns:1fr auto minmax(70px,auto);text-align:right;gap:8px;font-size:13px;align-items:center;padding:7px 0;border-bottom:1px solid var(--line)}
+#pressure-insight li:first-child{color:var(--green)}
+#pressure-insight li span{text-align:left}
+#pressure-diagnostics{max-width:600px}
+#pressure-diagnostics dl{display:grid;grid-template-columns:auto 1fr;gap:6px;margin:12px 0 0;font-size:13px}
+#pressure-diagnostics dd{text-align:right;margin:0;font-weight:600}
 #pressure-values{margin:18px 0 8px}
 #pressure-values th,#pressure-values td{padding:9px 7px;font-size:13px;border-left:0;white-space:nowrap}
 #pressure-values tbody tr:nth-child(-n+2) th{color:var(--green)}
