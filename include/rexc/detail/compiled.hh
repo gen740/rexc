@@ -175,12 +175,17 @@ struct Compiled {
   }
   // Non-empty capture-free literals and standalone byte classes can
   // advance an iterator by replacing only its whole-match span.
-  enum class Simple { none, literal, byte_class, run };
+  enum class Simple { none, literal, byte_class, run, choices };
   Simple simple = Simple::none;
   char literal[64]{};
 
   Capture scan_simple(View s, size_t start) const {
     if (start >= s.size()) return {};
+    if (simple == Simple::choices) {
+      auto hit = alternatives.search(s, start);
+      if (hit.empty()) return {};
+      return hit;
+    }
     if (simple == Simple::run) {
       Capture result;
       scan_run(program, s, Mode::search, start, &result);
@@ -259,6 +264,7 @@ struct Compiled {
     program = Compiler{s}.build();
     save_names(s);
     alternatives = Alternatives(program);
+    if (alternatives.count) simple = Simple::choices;
     run = ClassRun(program);
     if (run.head < 0 && run.tail >= 0 && program.straight &&
         program.names.size() == 1)

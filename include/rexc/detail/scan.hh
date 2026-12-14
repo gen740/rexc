@@ -103,11 +103,11 @@ inline size_t scan_pair(View s, size_t i, size_t last, int a, int b,
     }
   }
 #elif defined(REXC_SSSE3_SCAN) && defined(__AVX2__)
-  if constexpr (!Either) {
+  {
     auto mask = [&](const char* ptr) {
       auto lo = _mm256_cmpeq_epi8(wide(ptr), _mm256_set1_epi8(x));
       auto hi = _mm256_cmpeq_epi8(wide(ptr + gap), _mm256_set1_epi8(y));
-      return _mm256_and_si256(lo, hi);
+      return Either ? _mm256_or_si256(lo, hi) : _mm256_and_si256(lo, hi);
     };
     for (; i <= last && last - i >= 63; i += 64) {
       auto lo = mask(s.data() + i), hi = mask(s.data() + i + 32);
@@ -915,13 +915,61 @@ struct Alternatives {
     return {};
   }
 
+#if defined(REXC_SSSE3_SCAN) && defined(__AVX2__)
+  // Compare both two-byte prefixes on even and odd starts. The shifted
+  // load needs one more byte than the block of possible start positions.
+  View two_prefixes(View text, size_t start) const {
+    auto word = [](const char* p) {
+      return _mm256_set1_epi16(
+          short((unsigned char)p[0] | (unsigned char)p[1] << 8));
+    };
+    auto a = word(bytes), b = word(bytes + lengths[0]);
+    auto candidates = [&](const char* p) {
+      auto x = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p));
+      return _mm256_or_si256(_mm256_cmpeq_epi16(x, a), _mm256_cmpeq_epi16(x, b));
+    };
+    for (; text.size() - start > 64; start += 64) {
+      auto p = text.data() + start;
+      auto e0 = candidates(p), o0 = candidates(p + 1), e1 = candidates(p + 32),
+           o1 = candidates(p + 33);
+      if (!_mm256_movemask_epi8(
+              _mm256_or_si256(_mm256_or_si256(e0, o0), _mm256_or_si256(e1, o1))))
+        continue;
+      auto lanes = [](__m256i e, __m256i o) {
+        return unsigned(_mm256_movemask_epi8(
+            _mm256_blendv_epi8(e, o, _mm256_set1_epi16(-256))));
+      };
+      auto mask = lanes(e0, o0) | (std::uint64_t(lanes(e1, o1)) << 32);
+      while (mask) {
+        auto pos = start + std::countr_zero(mask);
+        int rank = text[pos] != bytes[0];
+        auto hit = verify(text.substr(pos), rank, rank ? lengths[0] : 0);
+        if (!hit.empty()) return hit;
+        mask &= mask - 1;
+      }
+    }
+    return by_first(text, start);
+  }
+#endif
+
   constexpr View search(View text, size_t start) const {
     if (!common) {
       if (start >= text.size()) return {};
       if (!std::is_constant_evaluated() && starts.a >= 0) {
+#if defined(REXC_SSSE3_SCAN) && defined(__AVX2__)
+        if (starts.b >= 0 && lengths[0] >= 2 && lengths[1] >= 2 &&
+            text.size() - start > 64)
+          return two_prefixes(text, start);
+#endif
         for (auto pos = starts.next(text, start); pos != View::npos;
              pos = starts.next(text, pos + 1)) {
-          if (auto hit = verify_all(text.substr(pos)); !hit.empty()) return hit;
+          // With exactly two distinct initials only one branch can win.
+          if (starts.b >= 0) {
+            int rank = text[pos] != bytes[0];
+            auto hit = verify(text.substr(pos), rank, rank ? lengths[0] : 0);
+            if (!hit.empty()) return hit;
+          } else if (auto hit = verify_all(text.substr(pos)); !hit.empty())
+            return hit;
         }
         return {};
       }

@@ -72,3 +72,15 @@ size_t count_dynamic(const rexc::Regex& re, S s) {
   for (const auto& m : re.find_all(s)) total += m.view().size();
   return total;
 }
+
+S noisy_window(S text) {
+  return rexc::regex<"ERROR-[0-9]{4}">.search(text).view();
+}
+
+S class_literal(S text) {
+  return rexc::regex<"[a-z]shing">.search(text).view();
+}
+
+S short_literal(S text) {
+  return rexc::regex<"the">.search(text).view();
+}

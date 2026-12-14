@@ -135,15 +135,15 @@ int main() {
     size_t start=0;
     for(auto m:re->find_all(s)){
       Capture expected[33]{};
-      execute(p,s,Mode::search,start,scratch.data(),expected);
-      assert(m[0]==expected[0] && m[1]==expected[1]);
-      start=size_t(m.view().data()-s.data())+m.view().size();
+      execute(p, s, Mode::search, start, scratch.data(), expected);
+      assert(m[0] == expected[0] && m[1] == expected[1]);
+      start = size_t(m.view().data() - s.data()) + m.view().size();
     }
-    assert(!re->search_from(s,start));
+    assert(!re->search_from(s, start));
   }
-  for (auto s : {""sv, "z"sv, "zbc"sv, "zbce"sv, "abcd"sv, "xzbcde"sv,
-                 "\xff\0e"sv}) {
-    for (size_t start = 0; start <= s.size()+1; ++start) {
+  for (auto s :
+       {""sv, "z"sv, "zbc"sv, "zbce"sv, "abcd"sv, "xzbcde"sv, "\xff\0e"sv}) {
+    for (size_t start = 0; start <= s.size() + 1; ++start) {
       compare<"^zbc(d|e)">(std::string(s), start);
       compare<"^.bc(d|e)">(std::string(s), start);
       compare<"^z{0}abc">(std::string(s), start);
@@ -160,34 +160,55 @@ int main() {
     for (auto m : rexc::regex<"^a">.find_all("aa")) hits += m.view().size();
     return hits == 1;
   }());
-  for (auto pattern : {"aaa","aba","aqj","aqa","The","Twi","a{3}",R"(\xff\0a)"}) {
+  for (auto pattern :
+       {"aaa", "aba", "aqj", "aqa", "The", "Twi", "a{3}", R"(\xff\0a)"}) {
     auto re = rexc::compile(pattern);
     auto p = Compiler{pattern}.build();
-    std::vector<size_t> scratch(4*p.code.size()*p.names.size());
+    std::vector<size_t> scratch(4 * p.code.size() * p.names.size());
     assert(re);
-    for(size_t lane=0; lane<66; ++lane){
-      std::string s(lane,'.');
-      for(int i=0; i<5; ++i) s+="aaaabaabaTwiTheaqjaqa\xff\0a"s;
-      size_t start=0;
-      for(auto m:re->find_all(s)){
+    for (size_t lane = 0; lane < 66; ++lane) {
+      std::string s(lane, '.');
+      for (int i = 0; i < 5; ++i) s += "aaaabaabaTwiTheaqjaqa\xff\0a"s;
+      size_t start = 0;
+      for (auto m : re->find_all(s)) {
         Capture expected[33]{};
-        execute(p,s,Mode::search,start,scratch.data(),expected);
-        assert(expected[0] && m.view()==expected[0] && m.view().data()==expected[0]->data());
-        start=size_t(m.view().data()-s.data())+m.view().size();
+        execute(p, s, Mode::search, start, scratch.data(), expected);
+        assert(expected[0] && m.view() == expected[0] &&
+               m.view().data() == expected[0]->data());
+        start = size_t(m.view().data() - s.data()) + m.view().size();
       }
       Capture expected[33]{};
-      execute(p,s,Mode::search,start,scratch.data(),expected);
+      execute(p, s, Mode::search, start, scratch.data(), expected);
       assert(!expected[0]);
     }
   }
-  for(size_t lane=0;lane<67;++lane){
-    auto s=std::string(lane,'a')+"Tw!tWAiNtWain"+std::string(66,'x');
-    compare<"(?i)Twain">(s,0);
-    compare<"Twain">(s,1);
-    compare<"(?i)the">(s+"tHE",lane);
-    compare<"T[a-z]ain">(s,0);
-    compare<"aqa">(s+"aqa",0);
-    compare<"aqj">(s+"aqj",lane);
+  for (size_t lane = 0; lane < 67; ++lane) {
+    auto s = std::string(lane, 'a') + "Tw!tWAiNtWain" + std::string(66, 'x');
+    compare<"(?i)Twain">(s, 0);
+    compare<"Twain">(s, 1);
+    compare<"(?i)the">(s + "tHE", lane);
+    compare<"T[a-z]ain">(s, 0);
+    compare<"aqa">(s + "aqa", 0);
+    compare<"aqj">(s + "aqj", lane);
+  }
+  for (size_t n = 0; n <= 130; ++n) {
+    auto pad = std::string(n, '.');
+    auto tail = std::string(140 - n, '!');
+    compare<"Sherlock|Holmes">(pad + "Sh!Ho?HolmesSherlock" + tail, 1);
+    compare<"Sher[a-z]+|Hol[a-z]+">(pad + "Sher!HolmesSherlock" + tail, 0);
+    compare<R"(\xff\0a|\0\xffb)">(pad +
+                                      "\xff\0\xff"
+                                      "b"s +
+                                      tail,
+                                  0);
+    compare<"ab|ac">(pad + "ac" + tail, 0);
+    compare<"ab|c">(pad + "c" + tail, 0);
+    compare<"ab|cd">(pad + "cd", 0);
+    compare<R"(Sherlock\s+Holmes)">(
+        pad + "Sherlock Holmes!Sherlock\t \nHolmes" + tail, 1);
+    compare<"ab[0-9]+cd">(pad + "ab0cfab123cd" + tail, 1);
+    compare<"ab[b]+cd">(pad + "abbbbcd" + tail, 0);
+    compare<"ab[c]+cd">(pad+"abccccd"+tail,0);
   }
   auto saved = rexc::compile("abc")->search("abc");
   assert(saved && saved[0] == "abc" && !saved[1] && !saved["name"]);

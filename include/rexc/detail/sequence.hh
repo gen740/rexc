@@ -138,6 +138,65 @@ struct EndRun {
 // needs no backtracking if every exit is unambiguous. Reject adjacent
 // nullable choices and any overlap with the next required character.
 struct Sequence {
+  // Literal + nonempty class run + literal. Neither adjacent literal
+  // byte can be in the class, so failed candidates cannot rescan a run.
+  struct Separated {
+    Filter filter;
+    char bytes[48]{};
+    unsigned left = 0, right = 0;
+    int body = -1;
+
+    constexpr void build(const auto& p) {
+      int pc = p.entry;
+      unsigned used = 0;
+      while (pc) {
+        auto n = p.code[pc];
+        if (n.op != Op::byte) return;
+        int next = Candidate::plus(p, pc);
+        if (next >= 0) {
+          if (!used || body >= 0 ||
+              p.sets[n.a].has((unsigned char)bytes[used - 1]))
+            return;
+          body = n.a;
+          left = used;
+          pc = next;
+          continue;
+        }
+        Interval r(p.sets[n.a]);
+        if (r.lo != r.hi || used == sizeof(bytes)) return;
+        if (body < 0)
+          filter.add(r.lo, used);
+        else if (used == left && p.sets[body].has(r.lo))
+          return;
+        bytes[used++] = char(r.lo);
+        pc = n.b;
+      }
+      if (left >= 2) right = used - left;
+    }
+
+    constexpr View search(const auto& p, View s, size_t start) const {
+      auto minimum = left + 1 + right;
+      if (s.size() < minimum) return {};
+      auto last = s.size() - minimum;
+      for (; start <= last; ++start) {
+        start = filter.next(s, start, last);
+        if (start == View::npos) break;
+        size_t pos = start + left;
+        auto in = [&](size_t i) {
+          return p.sets[body].has((unsigned char)s[i]);
+        };
+        if (!in(pos) || !s.substr(start).starts_with(View(bytes, left)))
+          continue;
+        do {
+          ++pos;
+        } while (pos < s.size() && in(pos));
+        if (s.substr(pos).starts_with(View(bytes + left, right)))
+          return s.substr(start, pos + right - start);
+      }
+      return {};
+    }
+  } separated;
+
   Candidate candidate;
   EndRun end_run;
   bool valid = false;
@@ -174,6 +233,7 @@ struct Sequence {
     if (saved + 4 != (1u << (2 * p.names.size()))) return;
     valid = true;
     if (candidate.first >= 0 || candidate.byte < 0) return;
+    if (p.names.size() == 1) separated.build(p);
     unsigned offset = 0;
     int pc = p.entry;
     while (p.code[pc].op == Op::byte) {
@@ -298,6 +358,11 @@ struct Sequence {
     }
     if (!valid || (search && candidate.byte < 0)) return false;
     if (start > s.size()) return true;
+    if (search && separated.right) {
+      auto hit = separated.search(p, s, start);
+      if (!hit.empty()) out[0] = hit;
+      return true;
+    }
     size_t budget = s.size() - start;
     for (;;) {
       if (search) {
