@@ -164,6 +164,15 @@ struct Compiled {
   Native native;
   Direct direct;
   Filter filter;
+  // Zero disables this guard. Only anchored plans with proven width
+  // can reject a subject before the search machinery runs.
+  size_t anchored_width = 0;
+  int initial = -1;
+
+  bool rejects(View text, size_t start) const {
+    return anchored_width && (start || text.size() < anchored_width ||
+                              (initial >= 0 && text.front() != char(initial)));
+  }
   // Non-empty capture-free literals and standalone byte classes can
   // advance an iterator by replacing only its whole-match span.
   enum class Simple { none, literal, byte_class, run };
@@ -224,6 +233,10 @@ struct Compiled {
     if (direct.parse(cursor, filter, offsets)) {
       program.names = cursor.p.names;
       program.length = direct.length;
+      if (direct.begin && direct.length) {
+        anchored_width = direct.length;
+        if (!filter.offset) initial = filter.byte;
+      }
       if (direct.length && !direct.begin && !direct.end && !direct.run &&
           program.names.size() == 1) {
         simple = Simple::literal;
@@ -255,6 +268,10 @@ struct Compiled {
         suffix = Suffix(program);
         if (!suffix.length) {
           window = Window(program);
+          if (window.anchored && window.length) {
+            anchored_width = window.length;
+            if (!window.filter.offset) initial = window.filter.byte;
+          }
           delimited = Delimited(program);
         }
       }

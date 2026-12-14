@@ -141,6 +141,25 @@ int main() {
     }
     assert(!re->search_from(s,start));
   }
+  for (auto s : {""sv, "z"sv, "zbc"sv, "zbce"sv, "abcd"sv, "xzbcde"sv,
+                 "\xff\0e"sv}) {
+    for (size_t start = 0; start <= s.size()+1; ++start) {
+      compare<"^zbc(d|e)">(std::string(s), start);
+      compare<"^.bc(d|e)">(std::string(s), start);
+      compare<"^z{0}abc">(std::string(s), start);
+      compare<"^[a-z]bcd">(std::string(s), start);
+      compare<R"(^\xff\0(e|z))">(std::string(s), start);
+    }
+    auto range = rexc::compile("^zbc(d|e)")->find_all(s);
+    auto expected = s.starts_with("zbcd") || s.starts_with("zbce");
+    assert((range.begin() != range.end()) == expected);
+    for (auto m : range) assert(m[1] == s.substr(3, 1));
+  }
+  static_assert([] {
+    size_t hits = 0;
+    for (auto m : rexc::regex<"^a">.find_all("aa")) hits += m.view().size();
+    return hits == 1;
+  }());
   auto saved = rexc::compile("abc")->search("abc");
   assert(saved && saved[0] == "abc" && !saved[1] && !saved["name"]);
   for (auto pattern : {"a*", "(a*)", "a?", "a|", "[ab]*"}) {

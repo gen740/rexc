@@ -94,6 +94,11 @@ class Match {
   std::vector<detail::Capture> large;
   const detail::Capture* borrowed = nullptr;
 
+  const detail::Capture& whole() const {
+    if (borrowed) return borrowed[0];
+    return large.empty() ? small[0] : large[0];
+  }
+
  public:
   explicit operator bool() const;
   std::string_view view() const;
@@ -260,10 +265,10 @@ constexpr std::size_t StaticRegex<P>::capture_count() {
   return program.names.size() - 1;
 }
 
-inline Match::operator bool() const { return (*this)[0].has_value(); }
+inline Match::operator bool() const { return whole().has_value(); }
 
 inline std::string_view Match::view() const {
-  return (*this)[0].value_or(std::string_view{});
+  return whole().value_or(std::string_view{});
 }
 
 inline detail::Capture Match::operator[](std::size_t i) const {
@@ -291,6 +296,7 @@ inline Match Regex::search(std::string_view text) const {
 }
 
 inline Match Regex::search_from(std::string_view text, std::size_t start) const {
+  if (data->rejects(text, start)) return {};
   if (data->simple == detail::Compiled::Simple::none)
     return run(text, detail::Mode::search, start);
   Match m;
@@ -322,6 +328,7 @@ inline void Regex::advance(std::string_view text, std::size_t start,
 }
 
 inline detail::Range<Regex> Regex::find_all(std::string_view text) const {
+  if (data->rejects(text, 0)) return {};
   return {*this, text};
 }
 

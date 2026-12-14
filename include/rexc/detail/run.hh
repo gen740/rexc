@@ -210,27 +210,30 @@ constexpr size_t lookup(View pattern, const auto& names, View name) {
 
 template <class Regex>
 struct Range {
-  Regex regex;
+  // A proven miss needs no copy of the compiled expression.
+  std::optional<Regex> regex;
   View text;
 
   struct Iterator {
-    using value_type = decltype(regex.match(text));
+    using value_type = decltype(regex->match(text));
     using difference_type = std::ptrdiff_t;
     using iterator_concept = std::input_iterator_tag;
     const Range* range;
-    value_type current;
+    std::optional<value_type> current;
 
-    constexpr const value_type& operator*() const { return current; }
+    constexpr const value_type& operator*() const { return *current; }
 
-    constexpr bool operator==(std::default_sentinel_t) const { return !current; }
+    constexpr bool operator==(std::default_sentinel_t) const {
+      return !current || !*current;
+    }
 
     [[gnu::always_inline]] constexpr Iterator& operator++() {
-      View s = range->text, v = current.view();
+      View s = range->text, v = current->view();
       size_t end = s.empty() ? 0 : size_t(v.data() - s.data()) + v.size();
       if (v.empty() && end == s.size())
         current = {};
       else
-        range->advance(current, end + v.empty());
+        range->advance(*current, end + v.empty());
       return *this;
     }
 
@@ -239,15 +242,26 @@ struct Range {
 
  private:
   constexpr void advance(typename Iterator::value_type& m, size_t start) const {
-    if constexpr (requires { regex.advance(text, start, m); })
-      regex.advance(text, start, m);
+    if constexpr (requires { regex->advance(text, start, m); })
+      regex->advance(text, start, m);
     else
-      m = regex.search_from(text, start);
+      m = regex->search_from(text, start);
   }
 
  public:
   [[gnu::always_inline]] constexpr Iterator begin() const {
-    return {this, regex.search(text)};
+    if (!regex) return {this, {}};
+
+    // Construct directly in the optional storage, even for a large match.
+    struct First {
+      const Range* range;
+
+      constexpr operator typename Iterator::value_type() const {
+        return range->regex->search(range->text);
+      }
+    };
+
+    return {this, First{this}};
   }
 
   constexpr std::default_sentinel_t end() const { return {}; }
