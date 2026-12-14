@@ -183,3 +183,58 @@ number of expansion steps.
 For dynamic patterns, `error().offset` gives the byte offset of a syntax or
 resource-limit error and `error().detail` explains the cause. Static patterns
 are also subject to the C++ compiler's constant evaluation limits.
+
+## UTF-8 mode
+
+Include [utf8.hh](../include/rexc/utf8.hh) to opt in. Supply UTF-8 bytes
+in ordinary `char` strings. Matches still borrow the subject.
+
+```cpp
+#include <cassert>
+#include <rexc/utf8.hh>
+
+int main() {
+  namespace u = rexc::utf8;
+  static_assert(u::regex<".">.test("🦊"));
+  auto re = u::compile("(?<kana>[ぁ-ん]+)");
+  assert(re && re->search("abcあいう🦊")["kana"] == "あいう");
+}
+```
+
+- `utf8::regex<P>` and `utf8::Regex` provide `match`, `prefix`, `search`,
+  `search_from`, `test`, `operator()`, `capture_count` and `find_all`.
+  The returned matches keep the usual group accessors.
+- `utf8::compile(pattern, backend)` returns `utf8::Result` with a boolean
+  conversion, `*`, `->` and `error()`. Diagnostics refer to the original
+  pattern's byte offsets. The default backend is automatic.
+- Dot consumes one Unicode scalar except LF. Literals and bracket ranges
+  consume whole scalars. An empty match advances by one scalar during
+  iteration. A starting byte offset inside a character rounds forward.
+  Invalid UTF-8 anywhere in a subject gives no match. Each operation
+  validates its subject once, including one scan per range traversal.
+- `\xHH` denotes U+0000 through U+00FF. Word boundaries and shorthand
+  classes use ASCII rules. No Unicode properties, normalization, grapheme
+  clusters, inline folding, named classes or set escapes inside brackets.
+  The expansion is capped at 16 KiB and 256 intervals per class. The
+  ordinary compiler's instruction and state limits still apply.
+
+## Experimental execution paths
+
+Include [experimental.hh](../include/rexc/experimental.hh) and use
+`rexc::experimental`. Constructors take a pattern unless otherwise noted.
+They throw `rexc::Error` for unsupported plans. Use the standard API
+when a plan is unavailable. See the [measurements](implementation.md#experiments).
+
+- `LoopDfa::test(text)` performs a full match. Each instance lazily
+  expands up to 512 states and can throw on reaching that limit during
+  matching. Use one instance per worker.
+- `TaggedDfa::match(text)` returns `std::optional<Groups>`. The nine
+  optional views hold the whole match and up to eight captures. Only
+  deterministic chains of bytes, capture boundaries and greedy byte
+  loops with disjoint exits qualify. Requires native JIT support and
+  at most 16 byte sets. Use one instance per worker.
+- `ChunkDfa::test(text)` performs a full match with up to 16 DFA states.
+- `Dictionary(std::vector<std::string>)` owns up to 1,000 byte literals
+  of at least three bytes each. `find(text)` returns the earliest byte
+  offset or `std::string_view::npos`. Both Dictionary and ChunkDfa
+  require little-endian AArch64 NEON or SSSE3 enabled at compile time.

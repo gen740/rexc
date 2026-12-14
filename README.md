@@ -2,6 +2,9 @@
 
 A header-only C++20 regex library for byte strings. Compile a fixed pattern
 at build time or load one at runtime. Both APIs return views into the input.
+For code-point matching, include the optional [UTF-8 adapter](docs/api.md#utf-8-mode).
+See the [experimental engines](docs/implementation.md#experiments) for
+specialized full matches and dictionary search.
 
 [Documentation](https://gen740.github.io/rexc/) · [API reference](docs/api.md) ·
 [Benchmarks](https://gen740.github.io/rexc/benchmarks/) ·

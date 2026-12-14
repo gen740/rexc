@@ -157,3 +157,50 @@ and short inputs keep their existing paths. On an unsupported instruction
 or cache overflow, the matcher discards tentative results and restarts the
 ordered Thompson simulation at the original byte offset. The existing
 full-match DFA and native JIT remain separate.
+
+## Experiments
+
+These warm medians use synthetic inputs on M3 Max and Core i9-9880H.
+They are separate from the [byte-mode leaderboard](benchmarks/index.html).
+The [drivers and raw results](../bench/research/README.md) include
+short runs and dense inputs. All new paths require explicit opt-in.
+
+| Operation | ARM64 | Intel | Reference on ARM64 / Intel |
+|---|---:|---:|---|
+| Static UTF-8 Kana spans, 136 KiB | 1.57 ms | 1.91 ms | Dynamic 1.66 / 2.09 ms |
+| SIMD state loops, 128 KiB + 4 B | 6.49 µs | 8.22 µs | Default test 108 / 122 µs |
+| Native hot loops, same input | 53.4 µs | 57.4 µs | SIMD 6.49 / 8.22 µs |
+| Tagged JIT including groups, 69 B | 32.0 ns | 58.8 ns | Default match 71.2 / 113 ns |
+| Four parallel chunks, 128 KiB | 24.7 µs | 39.3 µs | Default test 73.0 / 107 µs |
+| 1,000 literals, sparse | 17.8 µs | 27.8 µs | Indexed 41.3 / 86.3 µs |
+| 1,000 literals, dense | 10.2 ms | 21.7 ms | Indexed 10.6 / 21.9 ms |
+
+UTF-8 compilation splits scalar ranges at length changes and base-64
+carries, producing byte alternatives that cannot begin on continuation
+bytes. Validation excludes overlong encodings, surrogate values and
+out-of-range scalars. This avoids a Unicode database. Scalar dot iteration
+still costs 5.82 / 8.71 ms for 65,536 matches including validation.
+
+Each visited full-match DFA state builds a 256-bit self-loop set.
+Two nibble lookups test 16 bytes at once. This is safe for boolean
+acceptance because skipping a loop preserves the state including any word
+boundary context. The hot-state experiment emits scalar machine code on
+the eighth loop visit. SIMD won on long runs and the default engine won
+on the 11-byte input, so the public loop cache uses SIMD and the hot JIT
+remains a benchmark option.
+
+The tagged compiler writes capture positions at deterministic transition
+boundaries. A disjoint delimiter proves when to leave each greedy loop.
+Ambiguous tag histories and arbitrary alternatives are outside this subset.
+The chunk engine computes all incoming states for each of four 32-byte
+chunks with TBL or PSHUFB, then composes their maps in order. It never
+needs to replay a failed guess. These measurements use elapsed time.
+They do not establish cycles per byte.
+
+The dictionary filter intersects three byte positions in two banks of
+eight buckets. Exact checks remove false positives. Repeated candidate
+blocks or overlapping banks in large dictionaries switch the remaining
+suffix to a first-byte index. Without that switch the dense 1,000-word
+input took 242 / 333 ms. All these scans are linear in subject length
+for a fixed compiled pattern or fixed dictionary. Dense dictionary checks
+can still scale with the number and length of the words.

@@ -1,0 +1,62 @@
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
+#include <cassert>
+#include <rexc/utf8.hh>
+using namespace std::literals;
+namespace u = rexc::utf8;
+static_assert(u::regex<"[ぁ-ん]+">.match("あん"));
+static_assert(!u::regex<"[ぁ-ん]+">.test("んゔ"));
+static_assert(u::regex<".">.test("🦊"));
+static_assert(u::regex<"狐+">.match("狐狐"));
+static_assert(u::regex<"(?<a>.)">.search("猫").group<"a">() == "猫");
+
+int main() {
+  auto dot = u::compile(".");
+  assert(dot);
+  auto text = "A¢あ🦊\n猫"sv;
+  for (auto c : {"A", "¢", "あ", "🦊", "猫"}) assert(dot->test(c));
+  assert(!dot->test("\n") && !dot->test("猫犬"));
+  auto check = [&](auto& re) {
+    std::string_view expected[] = {"A", "¢", "あ", "🦊", "猫"};
+    int n = 0;
+    for (auto m : re.find_all(text)) {
+      assert(n < 5 && m.view() == expected[n]);
+      ++n;
+    }
+    assert(n == 5);
+    assert(re.search_from(text, 2).view() == "あ");
+    assert(re.search_from(text, 4).view() == "🦊");
+    assert(!re.search_from(text, 100));
+    assert(re.match("\0"sv));
+    for (auto bad :
+         {"\x80"sv, "\xc0\x80"sv, "\xe0\x80\x80"sv, "\xed\xa0\x80"sv,
+          "\xf4\x90\x80\x80"sv, "\xf5\x80\x80\x80"sv, "\xf0\x90"sv, "x\xff"sv}) {
+      assert(!re.test(bad) && !re.prefix(bad) && !re.search(bad));
+      for (auto m : re.find_all(bad)) {
+        (void)m;
+        assert(false);
+      }
+    }
+  };
+  check(*dot);
+  check(u::regex<".">);
+  auto kana = u::compile("(?<kana>[ぁ-ん]+)");
+  assert(kana && kana->search("漢あいう字")["kana"] == "あいう");
+  assert(u::compile("[^あ]+")->search("あβ🦊").view() == "β🦊");
+  assert(u::compile(R"(\D+)")->search("0β🦊").view() == "β🦊");
+  assert(u::compile(R"(\xE9+)")->test("éé"));
+  auto mixed = u::compile("[~-🦊]+");
+  assert(mixed && mixed->search("A~¢猫🦊🦋").view() == "~¢猫🦊");
+  auto empty = u::compile("");
+  assert(empty);
+  size_t offsets[] = {0, 1, 3, 6, 10, 11, 14};
+  size_t i = 0;
+  for (auto m : empty->find_all(text)) {
+    assert(i < 7 && m.view().data() == text.data() + offsets[i]);
+    ++i;
+  }
+  assert(i == 7);
+  assert(!u::compile("\xff") && !u::compile("[ん-ぁ]") &&
+         !u::compile(R"(\p{L})"));
+}
