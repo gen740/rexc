@@ -303,6 +303,10 @@ inline void Regex::advance(std::string_view text, std::size_t start,
   if (data->simple == detail::Compiled::Simple::none) {
     // A non-empty fixed window cannot match again at end of input.
     // Only clear inline results here. Larger capture banks use run().
+    if (data->window.length && data->window.anchored) {
+      current.small[0].reset();
+      return;
+    }
     if (start >= text.size() &&
         data->program.names.size() <= current.small.size() &&
         (data->window.length || data->sequence.end_run.length ||
@@ -372,7 +376,8 @@ constexpr StaticMatch<P> StaticRegex<P>::run(std::string_view s,
     }
     plan.capture(s, plan.locate(s, mode, start), m.values.data());
   } else if constexpr (program.run_set >= 0) {
-    detail::scan_run(program, s, mode, start, m.values.data());
+    detail::scan_class(detail::run_table<P>, program.minimum, s, mode, start,
+                       m.values.data());
   } else if constexpr (program.straight) {
     constexpr auto filter = detail::fixed_filter(program);
     detail::straight_match(program, s, mode, start, m.values.data(), filter);

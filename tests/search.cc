@@ -120,6 +120,27 @@ int main() {
     execute(p, s, Mode::search, start, scratch.data(), expected);
     assert(!expected[0]);
   }
+  for (size_t i=0; i<256; ++i) {
+    auto s=std::string(5,char(i))+" ..abc";
+    compare<R"(\w+)">(s,0);
+    compare<R"([^A-Z]{2,})">(s,1);
+    compare<R"([\x80-\xff]*)">(s,0);
+  }
+  for (auto pattern : {R"(\w+)", R"([ab]{2,})", R"(^.bc(d|e))"}) {
+    auto re = rexc::compile(pattern);
+    assert(re);
+    auto s="abcd abcde"sv;
+    auto p=Compiler{pattern}.build();
+    std::vector<size_t> scratch(4*p.code.size()*p.names.size());
+    size_t start=0;
+    for(auto m:re->find_all(s)){
+      Capture expected[33]{};
+      execute(p,s,Mode::search,start,scratch.data(),expected);
+      assert(m[0]==expected[0] && m[1]==expected[1]);
+      start=size_t(m.view().data()-s.data())+m.view().size();
+    }
+    assert(!re->search_from(s,start));
+  }
   auto saved = rexc::compile("abc")->search("abc");
   assert(saved && saved[0] == "abc" && !saved[1] && !saved["name"]);
   for (auto pattern : {"a*", "(a*)", "a?", "a|", "[ab]*"}) {

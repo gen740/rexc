@@ -141,6 +141,23 @@ struct Fixed {
 template <auto P>
 inline constexpr Fixed<P> fixed{};
 
+// The static run matcher can index the entire byte alphabet directly.
+// This avoids a variable word selection and shift on every input byte.
+template <auto P>
+struct RunTable {
+  bool member[256]{};
+
+  consteval RunTable() {
+    constexpr auto& p = program<P>;
+    for (int c = 0; c < 256; ++c) member[c] = p.sets[p.run_set].has(c);
+  }
+
+  constexpr bool has(unsigned char c) const { return member[c]; }
+};
+
+template <auto P>
+inline constexpr RunTable<P> run_table{};
+
 struct Compiled {
   std::string group_names;
   Program program;
@@ -149,12 +166,17 @@ struct Compiled {
   Filter filter;
   // Non-empty capture-free literals and standalone byte classes can
   // advance an iterator by replacing only its whole-match span.
-  enum class Simple { none, literal, byte_class };
+  enum class Simple { none, literal, byte_class, run };
   Simple simple = Simple::none;
   char literal[64]{};
 
   Capture scan_simple(View s, size_t start) const {
     if (start >= s.size()) return {};
+    if (simple == Simple::run) {
+      Capture result;
+      scan_run(program, s, Mode::search, start, &result);
+      return result;
+    }
     if (simple == Simple::byte_class) {
       auto pos = run.locate(program, s, start);
       if (pos != View::npos) return s.substr(pos, 1);
@@ -226,6 +248,7 @@ struct Compiled {
     if (run.head < 0 && run.tail >= 0 && program.straight &&
         program.names.size() == 1)
       simple = Simple::byte_class;
+    if (program.run_set >= 0 && program.minimum) simple = Simple::run;
     if (!program.straight) {
       sequence = Sequence(program);
       if (!sequence.valid) {
