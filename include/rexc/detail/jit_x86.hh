@@ -1,11 +1,16 @@
 #pragma once
+#include <algorithm>
+#include <iterator>
+
 #include "direct.hh"
 
 namespace rexc::detail::x86 {
 
 // System V AMD64. rdi addresses the next byte, rsi holds the remaining
 // size and eax is the only scratch register. All branches stay in the image.
+template <size_t Bytes>
 struct Emitter {
+  static constexpr size_t capacity = Bytes;
   using Byte = std::uint8_t;
 
   struct Fix {
@@ -13,13 +18,15 @@ struct Emitter {
   };
 
   Byte* dst;
-  size_t capacity, used = 0, count = 0;
+  size_t used = 0, count = 0;
   std::uint16_t labels[514];
-  Fix fixes[3277];  // minimum five bytes per branch, 16 KiB image
+  Fix fixes[(capacity + 4) / 5];  // minimum five bytes per branch
 
-  Emitter(void* p, size_t size) : dst(static_cast<Byte*>(p)), capacity(size) {
+  explicit Emitter(void* p) : dst(static_cast<Byte*>(p)) {
     emit(0xf3, 0x0f, 0x1e, 0xfa);  // endbr64
   }
+
+  static constexpr Byte trap = 0xcc;
 
   void put(unsigned b) {
     if (used < capacity) dst[used++] = static_cast<Byte>(b);

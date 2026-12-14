@@ -4,235 +4,11 @@
 #include "delimited.hh"
 #include "jit.hh"
 #include "run.hh"
+#include "scan_alternatives.hh"
 #include "suffix.hh"
 #include "window.hh"
 
 namespace rexc::detail {
-
-struct Shape {
-  size_t names, sets, code, rows, edges;
-};
-
-template <auto P>
-consteval Shape shape() {
-  auto p = Compiler{P.view()}.build();
-  return {p.names.size(), p.sets.size(), p.code.size(), p.rows.size(),
-          p.edges.size()};
-}
-
-template <Shape S>
-struct Frozen {
-  std::array<Name, S.names> names;
-  std::array<Bits, S.sets> sets;
-  std::array<Node, S.code> code;
-  std::array<Row, S.rows> rows;
-  std::array<std::uint16_t, S.edges> edges;
-  std::array<unsigned char, 256> classes;
-  int entry, width;
-  bool straight;
-  size_t length;
-  int run_set;
-  size_t minimum;
-
-  consteval Frozen(Program p)
-      : classes(p.classes),
-        entry(p.entry),
-        width(p.width),
-        straight(p.straight),
-        length(p.length),
-        run_set(p.run_set),
-        minimum(p.minimum) {
-    std::copy(p.names.begin(), p.names.end(), names.begin());
-    std::copy(p.sets.begin(), p.sets.end(), sets.begin());
-    std::copy(p.code.begin(), p.code.end(), code.begin());
-    std::copy(p.rows.begin(), p.rows.end(), rows.begin());
-    std::copy(p.edges.begin(), p.edges.end(), edges.begin());
-  }
-};
-
-template <auto P>
-inline constexpr Frozen<shape<P>()> program{Compiler{P.view()}.build()};
-
-// Specialize small fixed-width patterns into independent byte tests.
-// Positions of captures (including the last iteration of a repeated
-// group) can be resolved at compile time.
-template <auto P>
-struct Fixed {
-  static constexpr auto& p = program<P>;
-  static constexpr auto sets = [] {
-    std::array<int, p.length> result{};
-    size_t pos = 0;
-    for (int pc = p.entry; pc; pc = p.code[pc].b) {
-      auto n = p.code[pc];
-      if (n.op == Op::byte) result[pos++] = n.a;
-    }
-    return result;
-  }();
-  std::array<size_t, 2 * p.names.size()> offsets{};
-  bool begin = false, end = false, possible = true;
-
-  consteval Fixed() {
-    offsets.fill(View::npos);
-    size_t pos = 0;
-    for (int pc = p.entry; pc; pc = p.code[pc].b) {
-      auto n = p.code[pc];
-      if (n.op == Op::byte) ++pos;
-      if (n.op == Op::save) offsets[n.a] = pos;
-      if (n.op == Op::begin) {
-        begin = true;
-        possible &= pos == 0;
-      }
-      if (n.op == Op::end) {
-        end = true;
-        possible &= pos == p.length;
-      }
-    }
-  }
-
-  template <size_t I>
-  constexpr bool check(unsigned char c) const {
-    constexpr int id = sets[I];
-    constexpr Interval range(p.sets[id]);
-    if constexpr (range.hi >= 0)
-      return unsigned(c - range.lo) <= unsigned(range.hi - range.lo);
-    else
-      return p.sets[id].has(c);
-  }
-
-  template <size_t... I>
-  constexpr bool accepts(View s, size_t start, std::index_sequence<I...>) const {
-    return (check<I>(static_cast<unsigned char>(s[start + I])) && ...);
-  }
-
-  // Full matches never need a candidate filter. Keep this path small
-  // enough to inline into callers even when the search plan grows.
-  constexpr bool full(View s) const {
-    return possible && s.size() == p.length &&
-           accepts(s, 0, std::make_index_sequence<p.length>{});
-  }
-
-  constexpr size_t locate(View s, Mode mode, size_t start) const {
-    if (!possible || s.size() < p.length ||
-        (mode == Mode::full && s.size() != p.length))
-      return View::npos;
-    auto last = mode == Mode::search && !begin ? s.size() - p.length : 0;
-    if (end) start = std::max(start, s.size() - p.length);
-    constexpr auto filter = fixed_filter(p);
-    for (; start <= last; ++start) {
-      if (mode == Mode::search && !begin && !end) {
-#if defined(__aarch64__) && defined(__ARM_NEON) && !defined(REXC_DISABLE_SIMD)
-        // Fixed constraints bypass dynamic filter dispatch.
-        if constexpr (filter.gap >= 3 && !filter.fold) {
-          if (!std::is_constant_evaluated()) {
-            auto hit =
-                scan_pair<false>(s, start + filter.offset, last + filter.offset,
-                                 filter.byte, filter.second, filter.gap);
-            if (hit == View::npos) return hit;
-            start = hit - filter.offset;
-          } else
-            start = filter.next(s, start, last);
-        } else
-#endif
-          start = filter.next(s, start, last);
-        if (start == View::npos) return start;
-      }
-      if (accepts(s, start, std::make_index_sequence<p.length>{})) return start;
-    }
-    return View::npos;
-  }
-
-  [[gnu::always_inline]] constexpr void capture(View s, size_t pos,
-                                                Capture* out) const {
-    if (pos == View::npos) return;
-    out[0] = s.substr(pos, p.length);
-    for (size_t i = 2; i < offsets.size(); i += 2)
-      if (offsets[i] != View::npos)
-        out[i / 2] = s.substr(pos + offsets[i], offsets[i + 1] - offsets[i]);
-  }
-};
-
-template <auto P>
-inline constexpr Fixed<P> fixed{};
-
-// The static run matcher can index the entire byte alphabet directly.
-// This avoids a variable word selection and shift on every input byte.
-template <auto P>
-struct RunTable {
-  bool member[256]{};
-  unsigned char masks[16]{};
-  bool ascii = true;
-
-  consteval RunTable() {
-    constexpr auto& p = program<P>;
-    for (int c = 0; c < 256; ++c) {
-      member[c] = p.sets[p.run_set].has(c);
-      if (!member[c]) continue;
-      if (c >= 128)
-        ascii = false;
-      else
-        masks[c & 15] |= 1u << (c >> 4);
-    }
-  }
-
-  constexpr bool has(unsigned char c) const { return member[c]; }
-};
-
-#if defined(__aarch64__) && defined(__ARM_NEON) && defined(__AARCH64EL__) && \
-    !defined(REXC_DISABLE_SIMD)
-// One two-register table is enough for classes contained in a
-// 32-byte band. Out-of-band NEON table indices produce zero.
-struct NarrowClass {
-  int lo = 256;
-  std::uint8_t values[32]{};
-
-  consteval explicit NarrowClass(const Bits& set) {
-    for (int c = 0; c < 256; ++c)
-      if (set.has(c)) {
-        if (lo == 256) lo = c;
-        if (c - lo >= 32) {
-          lo = 256;
-          return;
-        }
-        values[c - lo] = 255;
-      }
-  }
-
-  size_t locate(View s, size_t i) const {
-    if (i >= s.size()) return View::npos;
-    auto table = vld1q_u8_x2(values);
-    auto test = [&](size_t pos) {
-      auto v = vld1q_u8(reinterpret_cast<const std::uint8_t*>(s.data() + pos));
-      return vqtbl2q_u8(table, vsubq_u8(v, vdupq_n_u8(lo)));
-    };
-    for (; s.size() - i >= 64; i += 64) {
-      auto a = vorrq_u8(test(i), test(i + 16));
-      auto b = vorrq_u8(test(i + 32), test(i + 48));
-      if (vmaxvq_u8(vorrq_u8(a, b))) break;
-    }
-    for (; s.size() - i >= 16; i += 16) {
-      auto bits = vget_lane_u64(
-          vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(test(i)), 4)), 0);
-      if (bits) return i + std::countr_zero(bits) / 4;
-    }
-    for (; i < s.size(); ++i) {
-      auto index = unsigned(static_cast<unsigned char>(s[i]) - lo);
-      if (index < 32 && values[index]) return i;
-    }
-    return View::npos;
-  }
-};
-#endif
-
-template <auto P>
-inline constexpr RunTable<P> run_table{};
-
-template <auto P>
-inline constexpr auto suffix_table = [] {
-  constexpr Suffix suffix(program<P>);
-  std::array<unsigned char, 256> result{};
-  for (int i = 0; i < 256; ++i) result[i] = program<P>.sets[suffix.body].has(i);
-  return result;
-}();
 
 struct Compiled {
   std::string group_names;
@@ -269,7 +45,7 @@ struct Compiled {
   char literal[64]{};
   unsigned char classes[256]{};
 
-#if defined(__AVX2__) && !defined(REXC_DISABLE_SIMD)
+#if defined(REXC_DETAIL_AVX2)
   // X+ Y+ literal optionally followed by Y+ X+. Each boundary is
   // determined by disjoint classes. A rejected suffix cannot hide a
   // later match, so resume at the next literal, including overlaps.
@@ -351,7 +127,7 @@ struct Compiled {
 
   Capture scan_simple(View s, size_t start) const {
     if (start >= s.size()) return {};
-#if defined(__AVX2__) && !defined(REXC_DISABLE_SIMD)
+#if defined(REXC_DETAIL_AVX2)
     if (simple == Simple::context || simple == Simple::pair) {
       LiteralCursor cursor;
       return paired(s, start, cursor);
@@ -392,7 +168,7 @@ struct Compiled {
       return hit;
     }
     auto n = direct.length;
-#if defined(__AVX2__) && !defined(REXC_DISABLE_SIMD)
+#if defined(REXC_DETAIL_AVX2)
     if (s.size() - start <= 64 && s.size() - start >= 32 && n <= 32) {
       auto p = s.data() + start;
       auto len = s.size() - start;
@@ -430,7 +206,7 @@ struct Compiled {
     }
 #endif
     if (n == 1) {
-#if defined(__SSE2__) && !defined(REXC_DISABLE_SIMD)
+#if defined(REXC_DETAIL_SSE2)
       auto len = s.size() - start;
       if (len < 16) {
         for (size_t i = start; i < s.size(); ++i)
@@ -455,8 +231,7 @@ struct Compiled {
     if (n > s.size() - start) return {};
     auto last = s.size() - n;
     View needle(literal, n);
-#if defined(__aarch64__) && defined(__ARM_NEON) && defined(__AARCH64EL__) && \
-    !defined(REXC_DISABLE_SIMD)
+#if defined(REXC_DETAIL_NEON)
     if (n >= 16 && last - start <= 48) {
       auto p = s.data();
       // Filter by the final byte, then verify each bounded candidate.
@@ -573,7 +348,7 @@ struct Compiled {
         }
         if (simple == Simple::literal) {
           filter.prefer_rare(View(literal, direct.length));
-#if defined(__AVX2__) && !defined(REXC_DISABLE_SIMD)
+#if defined(REXC_DETAIL_AVX2)
           if (direct.length >= 3 && literal[0] >= 'A' && literal[0] <= 'Z' &&
               literal[1] >= 'a' && literal[1] <= 'z' && filter.gap &&
               !filter.offset) {
@@ -583,8 +358,7 @@ struct Compiled {
 #endif
           if (direct.length == 3 && literal[0] >= 'a' && literal[0] <= 'z')
             simple = Simple::triple;
-#if defined(__aarch64__) && defined(__ARM_NEON) && defined(__AARCH64EL__) && \
-    !defined(REXC_DISABLE_SIMD)
+#if defined(REXC_DETAIL_NEON)
           if (simple == Simple::triple && letter_rank(literal[0]) >= 20 &&
               letter_rank(literal[1]) >= 20 && letter_rank(literal[2]) >= 20)
             simple = Simple::frequent_triple;
@@ -607,7 +381,7 @@ struct Compiled {
     if (program.run_set >= 0 && program.minimum) simple = Simple::run;
     if (!program.straight) {
       sequence = Sequence(program);
-#if defined(__AVX2__) && !defined(REXC_DISABLE_SIMD)
+#if defined(REXC_DETAIL_AVX2)
       build_context();
 #endif
       if (!sequence.valid) {

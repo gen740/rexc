@@ -1,5 +1,6 @@
 #pragma once
-#include "scan.hh"
+#include "compiler.hh"
+#include "scan_literal.hh"
 
 namespace rexc::detail {
 

@@ -1,6 +1,7 @@
 #pragma once
 #include <optional>
 
+#include "scan_cursor.hh"
 #include "sequence.hh"
 
 namespace rexc::detail {

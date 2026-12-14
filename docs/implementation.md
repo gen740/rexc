@@ -1,7 +1,10 @@
 # Engine and memory use
 
 Static and dynamic patterns share [syntax handling](../include/rexc/detail/compiler.hh).
-Static patterns use C++20 constant evaluation to determine array sizes.
+Both use the same [program representation](../include/rexc/detail/program.hh).
+The [static plan](../include/rexc/detail/static_plan.hh) uses C++20 constant
+evaluation to size its arrays. The
+[runtime plan](../include/rexc/detail/compiled.hh) owns the compiled program, search filters and native code.
 
 - **Full-match tests.** `test` uses a DFA with a transition table compressed
   by character class. For word boundaries the DFA remembers whether the
@@ -18,11 +21,12 @@ Static patterns use C++20 constant evaluation to determine array sizes.
   optional outer anchors and up to eight captures. It also handles a single
   contiguous class with `+` or `*`. The source limit for this optimization
   is 120 bytes. Other patterns use the general compiler.
-- **JIT.** On macOS and Linux with little-endian AArch64 or
-  [x86-64](../include/rexc/detail/x86.hh), the
-  [emitter](../include/rexc/detail/jit.hh) writes instruction templates directly
-  into a writable buffer, patches branches with stack storage and changes the
-  mapping to read/execute before publishing the function. Unused space
+- **JIT.** On macOS and Linux with little-endian
+  [AArch64](../include/rexc/detail/jit_arm64.hh) or
+  [x86-64](../include/rexc/detail/jit_x86.hh), the selected emitter writes
+  instruction templates into a writable buffer and patches branches using
+  stack storage. The [shared JIT layer](../include/rexc/detail/jit.hh)
+  changes the mapping to read/execute before publishing the function. Unused space
   is filled with trap instructions before that transition, including on a
   reused page. The emitted byte count excludes this padding. Literal runs use
   8-, 4-, 2- and 1-byte loads after a length check. The engine can reuse one
@@ -49,9 +53,9 @@ Static patterns use C++20 constant evaluation to determine array sizes.
   highest-priority path reaching each instruction. Lazy quantifiers try the
   exit before the consuming branch. Greedy quantifiers do the reverse. For a fixed pattern, a
   single match or search takes linear time in the input length. Specialized
-  [scans](../include/rexc/detail/scan.hh) handle fixed-width sequences and
-  runs of a single character class. Fixed paths can skip to a required
-  literal byte. Literal alternatives with a shared final byte search for
+  [byte scans](../include/rexc/detail/scan.hh) support fixed-width sequences
+  and [character class runs](../include/rexc/detail/scan_class.hh). Fixed paths can
+  skip to a required literal byte. Literal alternatives with a shared final byte search for
   that byte first, then resolve matches by start position and source order.
   Otherwise a shared initial uses a single-byte search. Two branches with
   distinct initials use a vector scan for either byte.
@@ -66,8 +70,10 @@ Static patterns use C++20 constant evaluation to determine array sizes.
 
 Static and dynamic searches share these optimizations. They preserve source
 order for alternatives and greedy repetition within a match.
+The [SIMD configuration](../include/rexc/detail/simd.hh) selects the
+available intrinsics for all scanners.
 
-- [Fixed-width filters](../include/rexc/detail/scan.hh) can compare two
+- [Fixed-width filters](../include/rexc/detail/scan_literal.hh) can compare two
   required bytes at a fixed distance. The scanner combines their equality
   masks and verifies surviving windows in order. Long paired scans check 64 candidate
   starts on AVX2 and NEON, or 16 on SSSE3 and Wasm SIMD128. The tail uses
@@ -87,7 +93,8 @@ order for alternatives and greedy repetition within a match.
   AVX2 can retain lane membership across successive nonempty ASCII runs.
   No named group lookup needs the compiled pattern
   in these results. A proven anchored miss skips the expression copy.
-  Iterators retain exact three-byte match masks across increments.
+  The [literal cursor](../include/rexc/detail/scan_cursor.hh) retains
+  exact three-byte match masks across iterator increments.
   AVX2 can also keep a 64-bit mask of candidate starts for capitalized
   literals. Each candidate still needs verification of the remaining bytes.
   For two disjoint runs before a literal and an optional mirror pair of runs
@@ -103,8 +110,8 @@ order for alternatives and greedy repetition within a match.
   unambiguous boundaries and do not handle captures. For `A+ x B+ y B+`,
   a literal `x` outside both classes fixes the split. When `y` belongs to
   `B`, the scanner checks for it in the interior of the maximal body run.
-- [Prefix scanning](../include/rexc/detail/scan.hh) handles literal alternatives
-  with or without a shared greedy, non-empty class run. AVX2 compares
+- [Prefix scanning](../include/rexc/detail/scan_alternatives.hh) handles literal
+  alternatives with or without a shared greedy, non-empty class run. AVX2 compares
   two eligible prefixes at even and odd offsets in parallel. For three to eight
   branches with different initials and at least two literal bytes each,
   a Teddy-style filter intersects four nibble lookups per lane. One bit
@@ -175,13 +182,14 @@ short runs and dense inputs. All new paths require explicit opt-in.
 | 1,000 literals, sparse | 17.8 µs | 27.8 µs | Indexed 41.3 / 86.3 µs |
 | 1,000 literals, dense | 10.2 ms | 21.7 ms | Indexed 10.6 / 21.9 ms |
 
-UTF-8 compilation splits scalar ranges at length changes and base-64
-carries, producing byte alternatives that cannot begin on continuation
+[UTF-8 compilation](../include/rexc/detail/utf8_lower.hh) splits scalar ranges
+at length changes and base-64 carries, producing byte alternatives that cannot begin on continuation
 bytes. Validation excludes overlong encodings, surrogate values and
 out-of-range scalars. This avoids a Unicode database. Scalar dot iteration
 still costs 5.82 / 8.71 ms for 65,536 matches including validation.
 
-Each visited full-match DFA state builds a 256-bit self-loop set.
+The [lazy DFA](../include/rexc/detail/experimental/loop.hh) builds a 256-bit
+self-loop set for each visited state.
 Two nibble lookups test 16 bytes at once. This is safe for boolean
 acceptance because skipping a loop preserves the state including any word
 boundary context. The hot-state experiment emits scalar machine code on
@@ -189,11 +197,15 @@ the eighth loop visit. SIMD won on long runs and the default engine won
 on the 11-byte input, so the public loop cache uses SIMD and the hot JIT
 remains a benchmark option.
 
-The tagged compiler writes capture positions at deterministic transition
-boundaries. A disjoint delimiter proves when to leave each greedy loop.
+The [tagged compiler](../include/rexc/detail/experimental/tagged.hh) writes
+capture positions at deterministic transition boundaries. Its
+[kernels](../include/rexc/detail/experimental/kernel.hh) share page
+protection and cache flushing with the main JIT. A disjoint delimiter
+proves when to leave each greedy loop.
 Ambiguous tag histories and arbitrary alternatives are outside this subset.
-The chunk engine computes all incoming states for each of four 32-byte
-chunks with TBL or PSHUFB, then composes their maps in order. It never
+
+The [chunk engine](../include/rexc/detail/experimental/parallel.hh) computes
+all incoming states for each of four 32-byte chunks with TBL or PSHUFB, then composes their maps in order. It never
 needs to replay a failed guess. These measurements use elapsed time.
 They do not establish cycles per byte.
 

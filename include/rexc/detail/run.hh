@@ -4,6 +4,7 @@
 #include <optional>
 
 #include "lazy.hh"
+#include "scan_cursor.hh"
 #include "sequence.hh"
 
 namespace rexc::detail {

@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "detail/compiled.hh"
+#include "detail/static_plan.hh"
 
 /*******************************************************************************
  * Public API
@@ -71,7 +72,7 @@ struct StaticRegex {
   [[gnu::always_inline]] constexpr void advance(
       std::string_view s, size_t start, StaticMatch<P>& m,
       detail::LiteralCursor& cursor) const {
-#if defined(__AVX2__) && !defined(REXC_DISABLE_SIMD)
+#if defined(REXC_DETAIL_AVX2)
     if constexpr (program.run_set >= 0 && program.minimum == 1) {
       if constexpr (detail::run_table<P>.ascii) {
         if (!std::is_constant_evaluated()) {
@@ -370,7 +371,7 @@ inline void Regex::advance(std::string_view text, std::size_t start,
     current = run(text, detail::Mode::search, start);
   } else if (start >= text.size())
     current.small[0].reset();
-#if defined(__AVX2__) && !defined(REXC_DISABLE_SIMD)
+#if defined(REXC_DETAIL_AVX2)
   else if (data->simple == detail::Compiled::Simple::context ||
            data->simple == detail::Compiled::Simple::pair)
     current.small[0] = data->paired(text, start, cursor);
@@ -438,8 +439,7 @@ constexpr StaticMatch<P> StaticRegex<P>::run(std::string_view s,
     if constexpr (class_run.head < 0 && class_run.tail >= 0 &&
                   detail::fixed_filter(program).byte < 0) {
       if (mode == detail::Mode::search) {
-#if defined(__aarch64__) && defined(__ARM_NEON) && defined(__AARCH64EL__) && \
-    !defined(REXC_DISABLE_SIMD)
+#if defined(REXC_DETAIL_NEON)
         constexpr detail::NarrowClass narrow(program.sets[class_run.tail]);
         if constexpr (narrow.lo < 256 && class_run.starts.a < 0) {
           if (!std::is_constant_evaluated()) {
