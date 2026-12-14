@@ -71,17 +71,69 @@ def paired_report(prefix, read, cases, duration, table, cells):
     )
 
 
+def highlights(cases, times, trace, duration, release):
+    """Compare dynamic medians against the fastest peer on each input."""
+    peers = [e for e in DYNAMIC if e != "rexc"]
+    results = []
+    for name in cases:
+        peer = min(peers, key=lambda e: times[name, e])
+        ratio = times[name, "rexc"] / times[name, peer]
+        results.append((ratio, name, peer))
+    results.sort(reverse=True)
+    losses = sum(ratio > 1 for ratio, _, _ in results)
+    if losses:
+        label = "Largest gaps" if release else "Dynamic losses"
+        selected = results[:min(5, losses)] if release else results[:losses]
+        note = f"rexc trailed the fastest peer on {losses} of {len(cases)} dynamic workloads."
+    else:
+        label = "Closest races"
+        selected = results[:5]
+        note = "The five closest dynamic results against the fastest peer."
+
+    rows = []
+    for ratio, name, peer in selected:
+        case = cases[name]
+        size = int(case["bytes"])
+        unit = "MiB" if size >= 1048576 else "KiB" if size >= 1024 else "B"
+        scale = {"B": 1, "KiB": 1024, "MiB": 1048576}[unit]
+        slowest = max(times[name, "rexc"], times[name, peer])
+        bars = "".join(
+            f'<div><span>{"rexc" if e == "rexc" else DYNAMIC[e]}</span>'
+            f'<i style="width:{100 * times[name, e] / slowest:.3f}%"></i>'
+            f'<b>{duration(times[name, e])}</b></div>'
+            for e in ("rexc", peer)
+        )
+        visits, copies = int(trace[name]["visits"]), int(trace[name]["copies"])
+        counters = (f'<small>{visits:,} NFA visits · {copies:,} copies</small>'
+                    if visits or copies else "")
+        difference = (f"{abs(1 - ratio):.1%} {'less' if ratio < 1 else 'more'} time"
+                      if ratio != 1 else "Equal time")
+        rows.append(
+            f'<li><div><b>{escape(name)}</b>'
+            f'<small>{escape(case["suite"].split("/")[-1])} · {size / scale:.3g} {unit}</small>'
+            f'{counters}</div><div class="duel">{bars}</div>'
+            f'<div class="margin{" behind" if ratio > 1 else ""}">{difference}'
+            f'<small>{ratio:.3f}× peer time</small></div></li>'
+        )
+    return label, (
+        f'<div class="races"><p>{note} Each pair uses its own time scale. Shorter is better.</p>'
+        f'<ol>{"".join(rows)}</ol>'
+        '<small>Times are medians of seven rounds. Zero NFA visits and copies are omitted.</small></div>'
+    )
+
+
 def render(hosts, read, stats, duration, table, cells, *, release=False):
     cases = {r["name"]: r for r in read("external-cases.csv")}
     assert len(cases) == 50
     trace = {r["case"]: r for r in read("trace.csv")}
     assert set(trace) == set(cases)
     overview, scans, memory = "", "", ""
+    panels, downloads, labels = "", "", ""
     for arch, cpu, prefix in hosts:
         old = samples(read(prefix + "external-before.csv"), cases)
         times = samples(read(prefix + "external.csv"), cases)
         overview += f'<div class="{arch}"><div class="summaries">'
-        workloads = ""
+        workloads = {}
         for kind, engines in [("Static", STATIC), ("Dynamic", DYNAMIC)]:
             keys = [k for k in cases if (k, next(iter(engines))) in times]
             best = {k: min(times[k, e] for e in engines) for k in keys}
@@ -111,62 +163,32 @@ def render(hosts, read, stats, duration, table, cells, *, release=False):
             for k in keys:
                 c = cases[k]
                 rows += (
-                    f'<tr><th scope="row">{k}<small>{c["suite"].split("/")[-1]} · {c["model"]}</small>'
+                    f'<tr><th scope="row">{escape(k)}<small>{c["suite"].split("/")[-1]} · {c["model"]}</small>'
                     f"<code>{escape(c['pattern'])}</code></th><td>{int(c['bytes']):,}</td><td>{int(c['expected']):,}</td>"
                 )
                 for e in engines:
                     val = times[k, e]
                     css = ' class="win"' if val == best[k] else ""
-                    rows += f"<td{css}>{duration(val)}<small>{val / best[k]:.2f}×</small></td>"
+                    rows += f'<td{css} data-engine="{engines[e]}">{duration(val)}<small>{val / best[k]:.2f}×</small></td>'
                 rows += "</tr>"
-            workloads += f"<details><summary>Inspect all {len(keys)} {kind.lower()} workloads</summary>"
-            workloads += (
-                table(
+            workloads[kind] = (
+                f'<div class="workloads {kind.lower()}-list">'
+                + table(
                     ["Name and pattern", "Bytes", "Expected"] + list(engines.values()),
                     rows,
                 )
-                + "</details>"
+                + '<p hidden>No matching workloads. Try a shorter name or pattern.</p></div>'
             )
-        overview += "</div>" + workloads
-        peers = [e for e in DYNAMIC if release or e != "rexc"]
-        gaps = sorted(
-            cases,
-            key=lambda k: times[k, "rexc"] / min(times[k, e] for e in peers),
-            reverse=True,
+        label, races = highlights(cases, times, trace, duration, release)
+        labels += f'<span class="{arch}">{label}</span>'
+        overview += "</div></div>"
+        panels += (
+            f'<div class="{arch}">{races}{workloads["Dynamic"]}{workloads["Static"]}</div>'
         )
-        if release:
-            gaps = gaps[:5]
-            title = "Largest remaining gaps · dynamic"
-        else:
-            losses = [k for k in gaps if times[k, "rexc"] > min(times[k, e] for e in peers)]
-            if losses:
-                gaps = losses
-                title = f"Remaining dynamic losses · {len(gaps)} of {len(cases)}"
-            else:
-                gaps = gaps[:5]
-                title = "Closest dynamic results · rexc time relative to fastest peer"
-        overview += f"<details><summary>{title}</summary>"
-        rows = ""
-        for k in gaps:
-            fastest = min(peers, key=lambda e: times[k, e])
-            t = times[k, "rexc"]
-            rows += cells(
-                k,
-                [
-                    duration(t),
-                    DYNAMIC[fastest],
-                    duration(times[k, fastest]),
-                    f"{t / times[k, fastest]:.1f}×" if release else f"{t / times[k, fastest]:.3f}×",
-                    f"{int(trace[k]['visits']):,}",
-                    f"{int(trace[k]['copies']):,}",
-                ],
-            )
-        overview += table(
-            ["Case", "rexc", "Fastest" if release else "Fastest peer",
-             "Best time" if release else "Peer time", "Ratio", "NFA visits", "Copies"],
-            rows,
+        downloads += (
+            f'<a class="{arch}" href="{prefix}external.csv" download>'
+            'Download CSV <span>· 7 rounds</span> ↓</a>'
         )
-        overview += f'</details><a href="{prefix}external.csv">Download all seven rounds ↓</a></div>'
         scans += f'<h3>{cpu}</h3><a href="{prefix}external-before.csv">Before optimization ↓</a>'
         baseline = defaultdict(list)
         for r in read(prefix + "pre-scan.csv"):
@@ -385,4 +407,16 @@ def render(hosts, read, stats, duration, table, cells, *, release=False):
         memory += f'<div class="{arch}"><h3>{cpu} · Peak resident memory in MiB</h3>'
         memory += table(["Case", "Input bytes"] + list(DYNAMIC.values()), rows)
         memory += f'<a href="{prefix}memory.csv">Memory samples ↓</a></div>'
+    overview += (
+        '<div class="explorer"><div class="sectiontitle">'
+        '<div class="views" role="radiogroup" aria-label="Workload comparison">'
+        f'<label><input type="radio" name="view" value="races" checked>{labels}</label>'
+        f'<label><input type="radio" name="view" value="dynamic">Dynamic <b>{len(cases)}</b></label>'
+        f'<label><input type="radio" name="view" value="static">Static <b>{sum(c["static"] == "1" for c in cases.values())}</b></label>'
+        f'</div>{downloads}</div>'
+        '<div class="filter"><input type="search" aria-label="Filter workloads" '
+        'placeholder="Find a workload or regex pattern" oninput="filterCases(this.value)">'
+        '<small>Green marks the fastest median. 1.00× is the baseline for each row.</small></div>'
+        f'{panels}</div>'
+    )
     return overview, scans, memory

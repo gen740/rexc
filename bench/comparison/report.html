@@ -62,14 +62,73 @@ body:not(.x86) .intel,body.x86 .arm{display:none}
 .ours b,.ours strong{color:var(--accent);font-weight:700}
 summary{cursor:pointer;color:var(--accent);font-weight:600;padding:12px 0}
 details{border-top:1px solid var(--line)}
-#external details:last-of-type{margin-bottom:10px}
+.explorer{margin-top:28px}
+.explorer .sectiontitle{border-bottom:1px solid var(--line)}
+.views,.views label,.filter{display:flex;align-items:center}
+.views{gap:22px}
+.views label{position:relative;gap:7px;cursor:pointer;color:var(--sub);font-weight:650;padding:12px 2px;margin-bottom:-1px;border-bottom:3px solid transparent}
+.views input{position:absolute;width:1px;height:1px;opacity:0}
+.views label:hover,.views label:has(:checked){color:var(--accent);border-color:currentColor}
+.views label:has(:focus-visible){outline:2px solid var(--accent);outline-offset:2px}
+.views b{font-size:12px;padding:1px 7px;background:var(--soft);border:1px solid var(--line);border-radius:12px}
+.views label:has(:checked) b{background:var(--active);border-color:transparent}
+.explorer a{font-size:13px;text-decoration:none;font-weight:600}
+.explorer a span{color:var(--sub);font-weight:400}
+.explorer a:hover{text-decoration:underline}
+.explorer:has([value=races]:checked) :is(.workloads,.filter),
+.explorer:has([value=dynamic]:checked) :is(.races,.static-list),
+.explorer:has([value=static]:checked) :is(.races,.dynamic-list){display:none}
+.races p{font-size:14px;margin:14px 0 4px}
+.races ol{padding:0;margin:0 0 12px}
+.races li{display:grid;grid-template-columns:26% 1fr 17%;gap:16px;align-items:center;border-bottom:1px solid var(--line);padding:15px 12px;font-size:14px}
+.races li:hover{background:var(--soft)}
+.races li>div:first-child{overflow-wrap:anywhere}
+.races li small{margin-top:3px}
+.duel>div{display:grid;grid-template-columns:84px 1fr 82px;gap:12px;align-items:center;font-size:13px;color:var(--sub)}
+.duel>div:first-child{color:var(--accent);font-weight:650;margin-bottom:3px}
+.duel b,.margin{text-align:right}
+.duel i{height:8px;border-radius:0 4px 4px 0}
+.duel>div+div i{background:var(--other)}
+.margin{font-weight:700;color:var(--green)}
+.behind{color:var(--accent)}
+.filter{gap:14px;flex-wrap:wrap;margin-top:16px}
+.filter input{font:inherit;font-size:14px;border:1px solid var(--line);border-radius:7px;background:var(--soft);color:var(--ink);width:min(340px,100%);padding:10px}
+.filter input::placeholder{color:var(--sub)}
+.workloads th:first-child{max-width:320px;white-space:normal;overflow-wrap:anywhere}
+.workloads .scroll{max-height:65vh}
+@media(max-width:780px){
+  .races li{grid-template-columns:1fr auto;gap:10px;padding:14px 0}
+  .duel{grid-row:2;grid-column:1/-1}
+  .duel>div{grid-template-columns:78px 1fr 72px;gap:8px}
+  .views{gap:12px;font-size:14px}
+  .views label{gap:4px}
+  .explorer a span{display:none}
+  #external .workloads table,.workloads tbody{display:block;min-width:0}
+  .workloads thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+  .workloads tr:not([hidden]){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;border-bottom:1px solid var(--line);padding:12px 0}
+  .workloads tbody th,.workloads td{position:static;border:none;text-align:left;padding:5px 8px;border-radius:5px}
+  .workloads tbody th:first-child{grid-column:1/-1;max-width:none}
+  .workloads td::before{content:attr(data-engine);display:block;color:var(--sub);font-size:12px;font-weight:500}
+  .workloads td:nth-child(2)::before{content:'Bytes'}
+  .workloads td:nth-child(3)::before{content:'Expected'}
+  .workloads td small{display:inline;white-space:nowrap;margin-left:6px}
+  #external .workloads td{white-space:normal}
+}
+@media(max-width:540px){
+  .explorer .sectiontitle{gap:0;border:none}
+  .views{width:100%;justify-content:space-between;border-bottom:1px solid var(--line);gap:4px;font-size:13px}
+  .views b{font-size:11px;padding:1px 5px}
+  .explorer a{margin-top:10px}
+  .explorer a span{display:inline}
+  .explorer{margin-top:12px}
+  .filter{gap:6px}
+  .filter input{width:100%}
+}
 #overview table{min-width:1080px;font-size:13px}
 #overview td,#overview th{padding:10px 6px}
 #stress td,#cost td,#external td{white-space:nowrap}
 .scroll{margin:10px 0}
-#external details th:first-child{max-width:320px;white-space:normal;overflow-wrap:anywhere}
 #external code{margin-top:3px;font-size:12px;text-align:left}
-#external details .scroll{max-height:65vh}
 #external thead th{position:sticky;top:0;z-index:1}
 #external thead th:first-child{z-index:2}
 #external table{min-width:730px}
@@ -85,7 +144,6 @@ details{border-top:1px solid var(--line)}
   .platform button{flex:1;padding:5px 2px;font-size:12px}
   .platform button span{display:inline}
   article,section{scroll-margin-top:96px}
-  #external details th:first-child{max-width:140px}
   .score p{margin-bottom:4px}
   .rank{padding:4px 0}
 }
@@ -150,8 +208,26 @@ details{border-top:1px solid var(--line)}
 <footer>rexc / Benchmark report &nbsp; · &nbsp; <a href="#external">Back to results ↑</a></footer>
 </main>
 <script>
+function filterCases(query) {
+  const needle = query.trim().toLowerCase();
+  for (const list of document.querySelectorAll('.workloads')) {
+    let count = 0;
+    for (const row of list.querySelectorAll('tbody tr')) {
+      row.hidden = !row.cells[0].textContent.toLowerCase().includes(needle);
+      if (!row.hidden) count++;
+    }
+    list.querySelector('.scroll').scrollTop = 0;
+    list.querySelector('p').hidden = count > 0;
+  }
+}
 function platform(intel) {
+  const tables = [...document.querySelectorAll('.workloads .scroll')];
+  const top = tables.find(el => el.clientHeight)?.scrollTop;
   document.body.classList.toggle('x86', intel);
+  if (top !== undefined) {
+    const next = tables.find(el => el.clientHeight);
+    if (next) next.scrollTop = top;
+  }
   document.querySelectorAll('.platform button').forEach((b,i) => b.setAttribute('aria-pressed', String(i === Number(intel))));
 }
 function change(relative) {
