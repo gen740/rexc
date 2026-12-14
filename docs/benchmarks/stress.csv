@@ -1,0 +1,73 @@
+engine,length,status,median_ns
+rexc static,16,ok,18.2521
+rexc static,24,ok,28.1118
+rexc static,32,ok,46.9767
+rexc static,64,ok,102.417
+rexc static,256,ok,591.797
+rexc static,1024,ok,807.941
+rexc static,4096,ok,1849.94
+rexc static,16384,ok,5845.7
+rexc static,65536,ok,22005.2
+rexc dynamic,16,ok,8.36691
+rexc dynamic,24,ok,11.6425
+rexc dynamic,32,ok,14.8773
+rexc dynamic,64,ok,30.0242
+rexc dynamic,256,ok,110.86
+rexc dynamic,1024,ok,421.387
+rexc dynamic,4096,ok,1675.13
+rexc dynamic,16384,ok,6639.31
+rexc dynamic,65536,ok,26541.6
+CTRE,16,ok,6.9046
+CTRE,24,ok,8.90222
+CTRE,32,ok,11.0614
+CTRE,64,ok,19.6966
+CTRE,256,ok,80.8005
+CTRE,1024,ok,296.387
+CTRE,4096,ok,1125.16
+CTRE,16384,ok,4440.11
+CTRE,65536,ok,17705.7
+PCRE2-JIT,16,ok,10962.2
+PCRE2-JIT,24,ok,525959.0
+PCRE2-JIT,32,ok,24178500.0
+PCRE2-JIT,64,limit,
+PCRE2-JIT,256,skipped,
+PCRE2-JIT,1024,skipped,
+PCRE2-JIT,4096,skipped,
+PCRE2-JIT,16384,skipped,
+PCRE2-JIT,65536,skipped,
+RE2,16,ok,35.8937
+RE2,24,ok,48.5128
+RE2,32,ok,62.0627
+RE2,64,ok,119.629
+RE2,256,ok,444.824
+RE2,1024,ok,1690.76
+RE2,4096,ok,6682.28
+RE2,16384,ok,27682.2
+RE2,65536,ok,107188.0
+Vectorscan,16,ok,22.3465
+Vectorscan,24,ok,32.2571
+Vectorscan,32,ok,40.1001
+Vectorscan,64,ok,90.8406
+Vectorscan,256,ok,34.6222
+Vectorscan,1024,ok,34.7646
+Vectorscan,4096,ok,34.5917
+Vectorscan,16384,ok,34.4086
+Vectorscan,65536,ok,34.5917
+Rust regex,16,ok,17.2374
+Rust regex,24,ok,19.1396
+Rust regex,32,ok,20.7112
+Rust regex,64,ok,29.1342
+Rust regex,256,ok,87.9517
+Rust regex,1024,ok,322.185
+Rust regex,4096,ok,1201.66
+Rust regex,16384,ok,4657.55
+Rust regex,65536,ok,19442.7
+std::regex,16,ok,492375.0
+std::regex,24,limit,
+std::regex,32,skipped,
+std::regex,64,skipped,
+std::regex,256,skipped,
+std::regex,1024,skipped,
+std::regex,4096,skipped,
+std::regex,16384,skipped,
+std::regex,65536,skipped,

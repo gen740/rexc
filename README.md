@@ -1,0 +1,81 @@
+# rexc
+
+A header-only C++20 regex library for byte strings. Compile a fixed pattern
+at build time or load one at runtime. Both APIs return views into the input.
+
+[Documentation](https://gen740.github.io/rexc/) · [API reference](docs/api.md) ·
+[Benchmarks](https://gen740.github.io/rexc/benchmarks/) ·
+[CI](https://github.com/gen740/rexc/actions/workflows/ci.yml)
+
+## Quick start
+
+Add `include/` to your compiler's include path. The library needs no third-party
+dependencies. Save the following program as `example.cc`.
+
+```cpp
+#include <iostream>
+#include <rexc/rexc.hh>
+
+constexpr auto date =
+    rexc::regex<R"((?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2}))">;
+
+static_assert(date.match("2026-12-14").group<"year">() == "2026");
+
+int main() {
+  std::string_view input = "2026-12-14";
+  if (auto m = date.match(input)) {
+    auto [full, year, month, day] = m;
+    std::cout << year << ' ' << month << ' ' << day << '\n';
+  }
+
+  auto re = rexc::compile(R"((?<year>\d{4})-\d{2}-\d{2})");
+  if (!re) {
+    std::cerr << re.error().offset << ": " << re.error().detail << '\n';
+    return 1;
+  }
+  for (auto m : re->find_all("2026-12-14 and 2027-01-01")) {
+    std::cout << m.view() << ' ' << m["year"].value() << '\n';
+  }
+}
+```
+
+```sh
+c++ -std=c++20 -O2 -Iinclude example.cc -o example
+./example
+```
+
+For CMake projects, check out rexc in `vendor/rexc` and link the interface target.
+
+```cmake
+add_subdirectory(vendor/rexc)
+target_link_libraries(app PRIVATE rexc::rexc)
+```
+
+## Choose an operation
+
+| Operation | Use it for |
+| --- | --- |
+| `re.test(s)` or `re(s)` | Validate the whole input without computing captures |
+| `re.match(s)` | Match the whole input and read captures |
+| `re.prefix(s)` | Read a token from the start |
+| `re.search(s)` | Find the first match anywhere |
+| `re.find_all(s)` | Iterate over non-overlapping matches |
+
+Use `m[1]` or `m["year"]` for optional captures with either API.
+Static matches also support `m.group<"year">()` and structured bindings.
+Keep the input alive and unchanged while using matches and ranges.
+
+## Scope and platforms
+
+Patterns use byte semantics with ASCII character classes. Backreferences,
+lookaround and Unicode properties are unsupported. See the
+[syntax and limits](docs/api.md#pattern-syntax) before porting patterns.
+
+The optional native JIT targets ARM64 and x86-64 on macOS and Linux.
+WebAssembly uses the portable engine with optional SIMD128. For a one-off
+pattern, use `rexc::compile(pattern, rexc::Backend::portable)`. For repeated
+checks, compile once and reuse the result.
+
+- [Engine and memory use](docs/implementation.md)
+- [Build, test and benchmark](docs/testing.md)
+- [Assembly analysis](docs/benchmarks/assembly.md)

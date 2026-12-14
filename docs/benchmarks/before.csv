@@ -1,0 +1,496 @@
+case,engine,round,ns_per_input,inputs,batches,rexc_jit_available,pattern
+date,CTRE,1,1.988187432,2048,4096,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,rexc dynamic,1,4.535198212,2048,2048,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,std::regex,1,186.6537781,2048,32,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,rexc static,1,2.7115345,2048,2048,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,Vectorscan,1,24.24891853,2048,256,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,Rust regex,1,21.04493046,2048,512,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,PCRE2-JIT,1,10.24810457,2048,1024,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,RE2,1,31.68900871,2048,256,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,Vectorscan,2,24.18843842,2048,256,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,std::regex,2,190.1919098,2048,32,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,RE2,2,31.23609352,2048,256,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,PCRE2-JIT,2,10.24454832,2048,1024,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,Rust regex,2,21.37708664,2048,512,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,rexc dynamic,2,4.535367012,2048,2048,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,CTRE,2,1.993690968,2048,4096,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,rexc static,2,2.770940542,2048,2048,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,rexc dynamic,3,4.524300337,2048,2048,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,std::regex,3,187.8388672,2048,32,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,PCRE2-JIT,3,10.23779297,2048,1024,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,RE2,3,31.78135681,2048,256,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,rexc static,3,2.723465204,2048,2048,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,Rust regex,3,21.43220139,2048,512,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,Vectorscan,3,24.35835266,2048,256,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,CTRE,3,2.005447984,2048,4096,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,CTRE,4,1.999184489,2048,4096,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,Rust regex,4,21.3456955,2048,512,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,rexc static,4,2.699772358,2048,2048,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,Vectorscan,4,24.44283295,2048,256,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,PCRE2-JIT,4,10.23942232,2048,1024,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,RE2,4,31.8440609,2048,256,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,rexc dynamic,4,4.52960515,2048,2048,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,std::regex,4,189.44104,2048,32,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,Rust regex,5,21.67963982,2048,512,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,std::regex,5,191.5308685,2048,32,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,CTRE,5,2.037083149,2048,4096,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,rexc dynamic,5,4.537274361,2048,2048,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,RE2,5,31.12657738,2048,256,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,PCRE2-JIT,5,10.25470114,2048,1024,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,rexc static,5,2.73325038,2048,2048,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,Vectorscan,5,23.35222626,2048,256,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,rexc dynamic,6,4.47995472,2048,2048,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,std::regex,6,190.574646,2048,32,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,rexc static,6,2.711981535,2048,2048,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,RE2,6,30.64354324,2048,256,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,Vectorscan,6,24.18613434,2048,256,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,Rust regex,6,21.64344025,2048,512,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,PCRE2-JIT,6,10.19404316,2048,1024,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,CTRE,6,2.008313894,2048,4096,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,rexc static,7,2.768258333,2048,2048,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,CTRE,7,2.005432963,2048,4096,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,std::regex,7,187.0034485,2048,32,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,Vectorscan,7,24.16563034,2048,256,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,PCRE2-JIT,7,10.27786732,2048,1024,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,Rust regex,7,21.81502151,2048,512,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,RE2,7,31.64553642,2048,256,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,rexc dynamic,7,4.510968924,2048,2048,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,PCRE2-JIT,8,10.18099022,2048,1024,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,std::regex,8,192.1017914,2048,32,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,rexc dynamic,8,4.489739895,2048,2048,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,Rust regex,8,21.83262444,2048,512,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,Vectorscan,8,24.23715591,2048,256,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,CTRE,8,2.004563808,2048,4096,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,rexc static,8,2.718994856,2048,2048,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,RE2,8,31.54412842,2048,256,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,PCRE2-JIT,9,10.2080307,2048,1024,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,Vectorscan,9,24.60249138,2048,256,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,Rust regex,9,21.81593609,2048,512,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,RE2,9,31.72588348,2048,256,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,rexc dynamic,9,4.554440498,2048,2048,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,std::regex,9,187.1795654,2048,32,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,rexc static,9,2.708464861,2048,2048,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+date,CTRE,9,2.023547888,2048,4096,1,[0-9]{4}-[0-9]{2}-[0-9]{2}
+identifier,CTRE,1,52.09954453,2048,128,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,rexc dynamic,1,21.30130959,2048,512,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,std::regex,1,1210.431458,2048,8,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,rexc static,1,35.41096115,2048,256,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,Vectorscan,1,37.4955349,2048,256,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,Rust regex,1,20.92878056,2048,512,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,PCRE2-JIT,1,21.84375095,2048,512,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,RE2,1,56.00547791,2048,128,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,Vectorscan,2,37.69485092,2048,256,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,std::regex,2,1235.916138,2048,8,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,RE2,2,57.35620117,2048,128,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,PCRE2-JIT,2,21.85583115,2048,512,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,Rust regex,2,20.69540787,2048,512,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,rexc dynamic,2,21.95433712,2048,512,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,CTRE,2,50.7439003,2048,128,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,rexc static,2,35.3474617,2048,256,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,rexc dynamic,3,21.32324409,2048,512,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,std::regex,3,1230.695129,2048,8,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,PCRE2-JIT,3,21.82980347,2048,512,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,RE2,3,57.04721069,2048,128,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,rexc static,3,35.65065193,2048,256,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,Rust regex,3,20.22151184,2048,512,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,Vectorscan,3,37.85300255,2048,256,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,CTRE,3,56.03297424,2048,128,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,CTRE,4,49.72267151,2048,128,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,Rust regex,4,20.40628624,2048,512,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,rexc static,4,35.67353821,2048,256,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,Vectorscan,4,37.24988174,2048,256,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,PCRE2-JIT,4,22.23145962,2048,512,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,RE2,4,56.73328781,2048,128,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,rexc dynamic,4,21.29467297,2048,512,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,std::regex,4,1228.597046,2048,8,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,Rust regex,5,20.17509937,2048,512,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,std::regex,5,1248.845459,2048,8,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,CTRE,5,52.91207504,2048,128,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,rexc dynamic,5,21.24392986,2048,512,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,RE2,5,55.22187424,2048,128,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,PCRE2-JIT,5,21.84045315,2048,512,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,rexc static,5,35.44298744,2048,256,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,Vectorscan,5,36.52199173,2048,256,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,rexc dynamic,6,21.55371475,2048,512,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,std::regex,6,1202.936829,2048,8,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,rexc static,6,35.55854034,2048,256,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,RE2,6,54.59324646,2048,128,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,Vectorscan,6,36.70914841,2048,256,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,Rust regex,6,20.80110741,2048,512,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,PCRE2-JIT,6,21.93828392,2048,512,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,CTRE,6,54.5129776,2048,128,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,rexc static,7,35.4975853,2048,256,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,CTRE,7,53.47315216,2048,128,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,std::regex,7,1206.15387,2048,8,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,Vectorscan,7,36.7859211,2048,256,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,PCRE2-JIT,7,22.38992882,2048,512,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,Rust regex,7,20.46453953,2048,512,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,RE2,7,55.94936752,2048,128,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,rexc dynamic,7,21.1840868,2048,512,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,PCRE2-JIT,8,22.11336327,2048,512,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,std::regex,8,1233.947754,2048,8,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,rexc dynamic,8,21.06996346,2048,512,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,Rust regex,8,20.40008736,2048,512,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,Vectorscan,8,37.85133362,2048,256,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,CTRE,8,50.61260605,2048,128,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,rexc static,8,35.98634529,2048,256,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,RE2,8,54.74567413,2048,128,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,PCRE2-JIT,9,21.94849682,2048,512,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,Vectorscan,9,37.67561913,2048,256,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,Rust regex,9,21.21118736,2048,512,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,RE2,9,56.62663651,2048,128,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,rexc dynamic,9,21.23379707,2048,512,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,std::regex,9,1222.066284,2048,8,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,rexc static,9,35.10745239,2048,256,1,[A-Za-z_][A-Za-z0-9_]*
+identifier,CTRE,9,58.60217285,2048,128,1,[A-Za-z_][A-Za-z0-9_]*
+capture,CTRE,1,3.122617722,2048,2048,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,rexc dynamic,1,39.158741,2048,256,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,std::regex,1,223.3886719,2048,32,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,Rust regex,1,44.15527916,2048,256,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,RE2,1,41.00720024,2048,256,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,rexc static,1,3.413061142,2048,2048,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,PCRE2-JIT,1,15.86715412,2048,512,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,RE2,2,42.45058632,2048,256,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,std::regex,2,223.7510681,2048,32,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,rexc static,2,3.41579318,2048,2048,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,CTRE,2,3.133614779,2048,2048,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,PCRE2-JIT,2,15.72608948,2048,512,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,Rust regex,2,44.12261581,2048,256,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,rexc dynamic,2,37.67553902,2048,256,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,Rust regex,3,43.68178177,2048,256,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,std::regex,3,226.2223511,2048,32,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,CTRE,3,3.121097803,2048,2048,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,PCRE2-JIT,3,15.79777431,2048,512,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,rexc static,3,3.321866274,2048,2048,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,rexc dynamic,3,37.35566139,2048,256,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,RE2,3,41.59299469,2048,256,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,RE2,4,42.79065132,2048,256,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,rexc dynamic,4,37.59336472,2048,256,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,rexc static,4,3.445605278,2048,2048,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,CTRE,4,3.100534201,2048,2048,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,std::regex,4,221.010849,2048,32,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,Rust regex,4,43.166399,2048,256,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,PCRE2-JIT,4,15.83262253,2048,512,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,std::regex,5,219.4658966,2048,32,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,rexc static,5,3.443241119,2048,2048,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,Rust regex,5,43.16528702,2048,256,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,RE2,5,40.7743454,2048,256,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,PCRE2-JIT,5,15.77349567,2048,512,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,CTRE,5,3.127276897,2048,2048,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,rexc dynamic,5,37.96179962,2048,256,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,RE2,6,41.37007523,2048,256,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,Rust regex,6,43.33790207,2048,256,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,CTRE,6,3.093163252,2048,2048,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,rexc dynamic,6,38.15317154,2048,256,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,PCRE2-JIT,6,15.8309536,2048,512,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,std::regex,6,220.0686188,2048,32,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,rexc static,6,3.416061401,2048,2048,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,rexc dynamic,7,38.20721436,2048,256,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,Rust regex,7,43.12475395,2048,256,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,rexc static,7,3.442774296,2048,2048,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,CTRE,7,3.100166798,2048,2048,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,std::regex,7,220.0012207,2048,32,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,RE2,7,40.39009476,2048,256,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,PCRE2-JIT,7,15.88904858,2048,512,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,PCRE2-JIT,8,15.95481205,2048,512,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,CTRE,8,3.114889145,2048,2048,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,Rust regex,8,42.99092293,2048,256,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,RE2,8,41.37508011,2048,256,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,std::regex,8,216.627121,2048,32,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,rexc static,8,3.433565378,2048,2048,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,rexc dynamic,8,38.27810287,2048,256,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,std::regex,9,220.2758789,2048,32,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,Rust regex,9,43.54508781,2048,256,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,PCRE2-JIT,9,15.92504978,2048,512,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,CTRE,9,3.077050209,2048,2048,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,rexc dynamic,9,38.27754784,2048,256,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,RE2,9,42.46735573,2048,256,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+capture,rexc static,9,3.407130718,2048,2048,1,([0-9]{4})-([0-9]{2})-([0-9]{2})
+short_log,CTRE,1,35.05325317,2048,256,1,ERROR-[0-9]{4}
+short_log,rexc dynamic,1,81.56967163,2048,128,1,ERROR-[0-9]{4}
+short_log,std::regex,1,4983.418945,2048,2,1,ERROR-[0-9]{4}
+short_log,rexc static,1,42.66095161,2048,256,1,ERROR-[0-9]{4}
+short_log,Vectorscan,1,42.5337944,2048,256,1,ERROR-[0-9]{4}
+short_log,Rust regex,1,27.42536926,2048,256,1,ERROR-[0-9]{4}
+short_log,PCRE2-JIT,1,20.24392223,2048,512,1,ERROR-[0-9]{4}
+short_log,RE2,1,36.68538857,2048,256,1,ERROR-[0-9]{4}
+short_log,Vectorscan,2,41.76068306,2048,256,1,ERROR-[0-9]{4}
+short_log,std::regex,2,4952.066895,2048,2,1,ERROR-[0-9]{4}
+short_log,RE2,2,35.87818146,2048,256,1,ERROR-[0-9]{4}
+short_log,PCRE2-JIT,2,20.26816177,2048,512,1,ERROR-[0-9]{4}
+short_log,Rust regex,2,27.83417702,2048,256,1,ERROR-[0-9]{4}
+short_log,rexc dynamic,2,81.51245117,2048,128,1,ERROR-[0-9]{4}
+short_log,CTRE,2,34.56838989,2048,256,1,ERROR-[0-9]{4}
+short_log,rexc static,2,42.18999672,2048,256,1,ERROR-[0-9]{4}
+short_log,rexc dynamic,3,80.42399216,2048,128,1,ERROR-[0-9]{4}
+short_log,std::regex,3,5017.150879,2048,2,1,ERROR-[0-9]{4}
+short_log,PCRE2-JIT,3,20.25477123,2048,512,1,ERROR-[0-9]{4}
+short_log,RE2,3,36.36089897,2048,256,1,ERROR-[0-9]{4}
+short_log,rexc static,3,42.2232151,2048,256,1,ERROR-[0-9]{4}
+short_log,Rust regex,3,27.47964859,2048,256,1,ERROR-[0-9]{4}
+short_log,Vectorscan,3,42.63011551,2048,256,1,ERROR-[0-9]{4}
+short_log,CTRE,3,36.6744194,2048,256,1,ERROR-[0-9]{4}
+short_log,CTRE,4,37.12757301,2048,256,1,ERROR-[0-9]{4}
+short_log,Rust regex,4,27.61522865,2048,256,1,ERROR-[0-9]{4}
+short_log,rexc static,4,42.59506989,2048,256,1,ERROR-[0-9]{4}
+short_log,Vectorscan,4,42.24459457,2048,256,1,ERROR-[0-9]{4}
+short_log,PCRE2-JIT,4,20.34533024,2048,512,1,ERROR-[0-9]{4}
+short_log,RE2,4,36.43830681,2048,256,1,ERROR-[0-9]{4}
+short_log,rexc dynamic,4,80.92276382,2048,128,1,ERROR-[0-9]{4}
+short_log,std::regex,4,4980.509521,2048,2,1,ERROR-[0-9]{4}
+short_log,Rust regex,5,27.98724174,2048,256,1,ERROR-[0-9]{4}
+short_log,std::regex,5,4949.717285,2048,2,1,ERROR-[0-9]{4}
+short_log,CTRE,5,34.35015678,2048,256,1,ERROR-[0-9]{4}
+short_log,rexc dynamic,5,80.8930397,2048,128,1,ERROR-[0-9]{4}
+short_log,RE2,5,36.57849693,2048,256,1,ERROR-[0-9]{4}
+short_log,PCRE2-JIT,5,20.29887867,2048,512,1,ERROR-[0-9]{4}
+short_log,rexc static,5,42.49699974,2048,256,1,ERROR-[0-9]{4}
+short_log,Vectorscan,5,42.37143135,2048,256,1,ERROR-[0-9]{4}
+short_log,rexc dynamic,6,80.78797913,2048,128,1,ERROR-[0-9]{4}
+short_log,std::regex,6,4951.497314,2048,2,1,ERROR-[0-9]{4}
+short_log,rexc static,6,41.77864265,2048,256,1,ERROR-[0-9]{4}
+short_log,RE2,6,35.28944778,2048,256,1,ERROR-[0-9]{4}
+short_log,Vectorscan,6,43.28664017,2048,256,1,ERROR-[0-9]{4}
+short_log,Rust regex,6,27.73467636,2048,256,1,ERROR-[0-9]{4}
+short_log,PCRE2-JIT,6,19.15570068,2048,512,1,ERROR-[0-9]{4}
+short_log,CTRE,6,34.70110893,2048,256,1,ERROR-[0-9]{4}
+short_log,rexc static,7,43.09280777,2048,256,1,ERROR-[0-9]{4}
+short_log,CTRE,7,35.35270691,2048,256,1,ERROR-[0-9]{4}
+short_log,std::regex,7,5030.853271,2048,2,1,ERROR-[0-9]{4}
+short_log,Vectorscan,7,42.93433762,2048,256,1,ERROR-[0-9]{4}
+short_log,PCRE2-JIT,7,19.22305489,2048,512,1,ERROR-[0-9]{4}
+short_log,Rust regex,7,27.83298492,2048,256,1,ERROR-[0-9]{4}
+short_log,RE2,7,36.89853287,2048,256,1,ERROR-[0-9]{4}
+short_log,rexc dynamic,7,82.8537941,2048,128,1,ERROR-[0-9]{4}
+short_log,PCRE2-JIT,8,19.25444603,2048,512,1,ERROR-[0-9]{4}
+short_log,std::regex,8,4964.39624,2048,2,1,ERROR-[0-9]{4}
+short_log,rexc dynamic,8,83.58684921,2048,128,1,ERROR-[0-9]{4}
+short_log,Rust regex,8,27.29813194,2048,256,1,ERROR-[0-9]{4}
+short_log,Vectorscan,8,43.58490181,2048,256,1,ERROR-[0-9]{4}
+short_log,CTRE,8,35.73767281,2048,256,1,ERROR-[0-9]{4}
+short_log,rexc static,8,42.79979134,2048,256,1,ERROR-[0-9]{4}
+short_log,RE2,8,36.47875786,2048,256,1,ERROR-[0-9]{4}
+short_log,PCRE2-JIT,9,20.33885288,2048,512,1,ERROR-[0-9]{4}
+short_log,Vectorscan,9,42.85820389,2048,256,1,ERROR-[0-9]{4}
+short_log,Rust regex,9,27.70074272,2048,256,1,ERROR-[0-9]{4}
+short_log,RE2,9,37.36885262,2048,256,1,ERROR-[0-9]{4}
+short_log,rexc dynamic,9,79.95557785,2048,128,1,ERROR-[0-9]{4}
+short_log,std::regex,9,4961.100342,2048,2,1,ERROR-[0-9]{4}
+short_log,rexc static,9,41.96771049,2048,256,1,ERROR-[0-9]{4}
+short_log,CTRE,9,34.93221664,2048,256,1,ERROR-[0-9]{4}
+long_log,CTRE,1,2090.164185,64,128,1,ERROR-[0-9]{4}
+long_log,rexc dynamic,1,6170.837402,64,32,1,ERROR-[0-9]{4}
+long_log,std::regex,1,446999.3438,64,1,1,ERROR-[0-9]{4}
+long_log,rexc static,1,3303.873535,64,64,1,ERROR-[0-9]{4}
+long_log,Vectorscan,1,464.3300171,64,512,1,ERROR-[0-9]{4}
+long_log,Rust regex,1,255.9560089,64,1024,1,ERROR-[0-9]{4}
+long_log,PCRE2-JIT,1,248.8053589,64,1024,1,ERROR-[0-9]{4}
+long_log,RE2,1,201.4185486,64,1024,1,ERROR-[0-9]{4}
+long_log,Vectorscan,2,468.0747986,64,512,1,ERROR-[0-9]{4}
+long_log,std::regex,2,453687.5,64,1,1,ERROR-[0-9]{4}
+long_log,RE2,2,207.6575012,64,1024,1,ERROR-[0-9]{4}
+long_log,PCRE2-JIT,2,244.4388123,64,1024,1,ERROR-[0-9]{4}
+long_log,Rust regex,2,246.6646729,64,1024,1,ERROR-[0-9]{4}
+long_log,rexc dynamic,2,6124.470703,64,32,1,ERROR-[0-9]{4}
+long_log,CTRE,2,2077.957153,64,128,1,ERROR-[0-9]{4}
+long_log,rexc static,2,3241.231201,64,64,1,ERROR-[0-9]{4}
+long_log,rexc dynamic,3,6131.185059,64,32,1,ERROR-[0-9]{4}
+long_log,std::regex,3,440242.8281,64,1,1,ERROR-[0-9]{4}
+long_log,PCRE2-JIT,3,242.799118,64,1024,1,ERROR-[0-9]{4}
+long_log,RE2,3,198.2428284,64,1024,1,ERROR-[0-9]{4}
+long_log,rexc static,3,3303.334473,64,64,1,ERROR-[0-9]{4}
+long_log,Rust regex,3,250.6663055,64,1024,1,ERROR-[0-9]{4}
+long_log,Vectorscan,3,466.3607483,64,512,1,ERROR-[0-9]{4}
+long_log,CTRE,3,2091.654541,64,128,1,ERROR-[0-9]{4}
+long_log,CTRE,4,2094.401123,64,128,1,ERROR-[0-9]{4}
+long_log,Rust regex,4,249.238327,64,1024,1,ERROR-[0-9]{4}
+long_log,rexc static,4,3197.998047,64,64,1,ERROR-[0-9]{4}
+long_log,Vectorscan,4,449.1144714,64,512,1,ERROR-[0-9]{4}
+long_log,PCRE2-JIT,4,243.5766907,64,1024,1,ERROR-[0-9]{4}
+long_log,RE2,4,200.735733,64,1024,1,ERROR-[0-9]{4}
+long_log,rexc dynamic,4,6162.394043,64,32,1,ERROR-[0-9]{4}
+long_log,std::regex,4,441874.3438,64,1,1,ERROR-[0-9]{4}
+long_log,Rust regex,5,254.3665466,64,1024,1,ERROR-[0-9]{4}
+long_log,std::regex,5,450744.1406,64,1,1,ERROR-[0-9]{4}
+long_log,CTRE,5,2138.142822,64,128,1,ERROR-[0-9]{4}
+long_log,rexc dynamic,5,6079.488281,64,32,1,ERROR-[0-9]{4}
+long_log,RE2,5,197.7246704,64,1024,1,ERROR-[0-9]{4}
+long_log,PCRE2-JIT,5,250.3217163,64,1024,1,ERROR-[0-9]{4}
+long_log,rexc static,5,3301.300049,64,64,1,ERROR-[0-9]{4}
+long_log,Vectorscan,5,470.5708923,64,512,1,ERROR-[0-9]{4}
+long_log,rexc dynamic,6,6293.518066,64,32,1,ERROR-[0-9]{4}
+long_log,std::regex,6,444384.7656,64,1,1,ERROR-[0-9]{4}
+long_log,rexc static,6,3324.615479,64,64,1,ERROR-[0-9]{4}
+long_log,RE2,6,200.747818,64,1024,1,ERROR-[0-9]{4}
+long_log,Vectorscan,6,464.8297729,64,512,1,ERROR-[0-9]{4}
+long_log,Rust regex,6,253.2895508,64,1024,1,ERROR-[0-9]{4}
+long_log,PCRE2-JIT,6,247.6406097,64,1024,1,ERROR-[0-9]{4}
+long_log,CTRE,6,2142.913818,64,128,1,ERROR-[0-9]{4}
+long_log,rexc static,7,3301.452637,64,64,1,ERROR-[0-9]{4}
+long_log,CTRE,7,2114.512207,64,128,1,ERROR-[0-9]{4}
+long_log,std::regex,7,455273.4375,64,1,1,ERROR-[0-9]{4}
+long_log,Vectorscan,7,466.8985901,64,512,1,ERROR-[0-9]{4}
+long_log,PCRE2-JIT,7,246.6583252,64,1024,1,ERROR-[0-9]{4}
+long_log,Rust regex,7,258.8335571,64,1024,1,ERROR-[0-9]{4}
+long_log,RE2,7,201.8814087,64,1024,1,ERROR-[0-9]{4}
+long_log,rexc dynamic,7,6421.834473,64,32,1,ERROR-[0-9]{4}
+long_log,PCRE2-JIT,8,250.008255,64,1024,1,ERROR-[0-9]{4}
+long_log,std::regex,8,455520.8281,64,1,1,ERROR-[0-9]{4}
+long_log,rexc dynamic,8,6328.450684,64,32,1,ERROR-[0-9]{4}
+long_log,Rust regex,8,256.9268494,64,1024,1,ERROR-[0-9]{4}
+long_log,Vectorscan,8,465.7249451,64,512,1,ERROR-[0-9]{4}
+long_log,CTRE,8,2191.665649,64,128,1,ERROR-[0-9]{4}
+long_log,rexc static,8,3308.420898,64,64,1,ERROR-[0-9]{4}
+long_log,RE2,8,205.6026459,64,1024,1,ERROR-[0-9]{4}
+long_log,PCRE2-JIT,9,241.8149261,64,1024,1,ERROR-[0-9]{4}
+long_log,Vectorscan,9,459.200531,64,512,1,ERROR-[0-9]{4}
+long_log,Rust regex,9,251.3612061,64,1024,1,ERROR-[0-9]{4}
+long_log,RE2,9,199.5080414,64,1024,1,ERROR-[0-9]{4}
+long_log,rexc dynamic,9,6376.708984,64,32,1,ERROR-[0-9]{4}
+long_log,std::regex,9,446160.7969,64,1,1,ERROR-[0-9]{4}
+long_log,rexc static,9,3326.619629,64,64,1,ERROR-[0-9]{4}
+long_log,CTRE,9,2171.508789,64,128,1,ERROR-[0-9]{4}
+noisy,CTRE,1,2662.399292,64,128,1,ERROR-[0-9]{4}
+noisy,rexc dynamic,1,7174.906738,64,32,1,ERROR-[0-9]{4}
+noisy,std::regex,1,442985.0312,64,1,1,ERROR-[0-9]{4}
+noisy,rexc static,1,4128.112793,64,64,1,ERROR-[0-9]{4}
+noisy,Vectorscan,1,2004.725098,64,128,1,ERROR-[0-9]{4}
+noisy,Rust regex,1,919.9498291,64,256,1,ERROR-[0-9]{4}
+noisy,PCRE2-JIT,1,635.2259216,64,512,1,ERROR-[0-9]{4}
+noisy,RE2,1,974.6398926,64,256,1,ERROR-[0-9]{4}
+noisy,Vectorscan,2,2022.506714,64,128,1,ERROR-[0-9]{4}
+noisy,std::regex,2,445684.9062,64,1,1,ERROR-[0-9]{4}
+noisy,RE2,2,966.4789429,64,256,1,ERROR-[0-9]{4}
+noisy,PCRE2-JIT,2,636.5801392,64,512,1,ERROR-[0-9]{4}
+noisy,Rust regex,2,923.5509033,64,256,1,ERROR-[0-9]{4}
+noisy,rexc dynamic,2,7121.968262,64,32,1,ERROR-[0-9]{4}
+noisy,CTRE,2,2649.744751,64,128,1,ERROR-[0-9]{4}
+noisy,rexc static,2,4094.716309,64,64,1,ERROR-[0-9]{4}
+noisy,rexc dynamic,3,6999.73584,64,32,1,ERROR-[0-9]{4}
+noisy,std::regex,3,444626.3125,64,1,1,ERROR-[0-9]{4}
+noisy,PCRE2-JIT,3,656.9544678,64,512,1,ERROR-[0-9]{4}
+noisy,RE2,3,967.8726196,64,256,1,ERROR-[0-9]{4}
+noisy,rexc static,3,4114.786865,64,64,1,ERROR-[0-9]{4}
+noisy,Rust regex,3,921.6867676,64,256,1,ERROR-[0-9]{4}
+noisy,Vectorscan,3,2013.300537,64,128,1,ERROR-[0-9]{4}
+noisy,CTRE,3,2658.691406,64,128,1,ERROR-[0-9]{4}
+noisy,CTRE,4,2742.599487,64,128,1,ERROR-[0-9]{4}
+noisy,Rust regex,4,867.729187,64,256,1,ERROR-[0-9]{4}
+noisy,rexc static,4,4031.066895,64,64,1,ERROR-[0-9]{4}
+noisy,Vectorscan,4,1981.541992,64,128,1,ERROR-[0-9]{4}
+noisy,PCRE2-JIT,4,618.8570862,64,512,1,ERROR-[0-9]{4}
+noisy,RE2,4,949.9537354,64,256,1,ERROR-[0-9]{4}
+noisy,rexc dynamic,4,6970.743652,64,32,1,ERROR-[0-9]{4}
+noisy,std::regex,4,442924.4844,64,1,1,ERROR-[0-9]{4}
+noisy,Rust regex,5,918.078125,64,256,1,ERROR-[0-9]{4}
+noisy,std::regex,5,439600.9062,64,1,1,ERROR-[0-9]{4}
+noisy,CTRE,5,2663.375854,64,128,1,ERROR-[0-9]{4}
+noisy,rexc dynamic,5,6978.922852,64,32,1,ERROR-[0-9]{4}
+noisy,RE2,5,944.3944702,64,256,1,ERROR-[0-9]{4}
+noisy,PCRE2-JIT,5,630.065918,64,512,1,ERROR-[0-9]{4}
+noisy,rexc static,5,4119.659424,64,64,1,ERROR-[0-9]{4}
+noisy,Vectorscan,5,2026.036621,64,128,1,ERROR-[0-9]{4}
+noisy,rexc dynamic,6,7044.555664,64,32,1,ERROR-[0-9]{4}
+noisy,std::regex,6,442668.625,64,1,1,ERROR-[0-9]{4}
+noisy,rexc static,6,4108.103271,64,64,1,ERROR-[0-9]{4}
+noisy,RE2,6,929.255188,64,256,1,ERROR-[0-9]{4}
+noisy,Vectorscan,6,2014.607666,64,128,1,ERROR-[0-9]{4}
+noisy,Rust regex,6,920.8551636,64,256,1,ERROR-[0-9]{4}
+noisy,PCRE2-JIT,6,635.8413696,64,512,1,ERROR-[0-9]{4}
+noisy,CTRE,6,2678.675293,64,128,1,ERROR-[0-9]{4}
+noisy,rexc static,7,4081.624268,64,64,1,ERROR-[0-9]{4}
+noisy,CTRE,7,2685.882568,64,128,1,ERROR-[0-9]{4}
+noisy,std::regex,7,440244.7969,64,1,1,ERROR-[0-9]{4}
+noisy,Vectorscan,7,2007.639526,64,128,1,ERROR-[0-9]{4}
+noisy,PCRE2-JIT,7,639.4665833,64,512,1,ERROR-[0-9]{4}
+noisy,Rust regex,7,916.3640137,64,256,1,ERROR-[0-9]{4}
+noisy,RE2,7,947.9725952,64,256,1,ERROR-[0-9]{4}
+noisy,rexc dynamic,7,6949.951172,64,32,1,ERROR-[0-9]{4}
+noisy,PCRE2-JIT,8,629.8357544,64,512,1,ERROR-[0-9]{4}
+noisy,std::regex,8,440295.5625,64,1,1,ERROR-[0-9]{4}
+noisy,rexc dynamic,8,6926.391602,64,32,1,ERROR-[0-9]{4}
+noisy,Rust regex,8,918.0170288,64,256,1,ERROR-[0-9]{4}
+noisy,Vectorscan,8,1996.200562,64,128,1,ERROR-[0-9]{4}
+noisy,CTRE,8,2663.981079,64,128,1,ERROR-[0-9]{4}
+noisy,rexc static,8,4060.689453,64,64,1,ERROR-[0-9]{4}
+noisy,RE2,8,934.9161987,64,256,1,ERROR-[0-9]{4}
+noisy,PCRE2-JIT,9,657.0142212,64,512,1,ERROR-[0-9]{4}
+noisy,Vectorscan,9,2002.344849,64,128,1,ERROR-[0-9]{4}
+noisy,Rust regex,9,915.9189453,64,256,1,ERROR-[0-9]{4}
+noisy,RE2,9,953.7785645,64,256,1,ERROR-[0-9]{4}
+noisy,rexc dynamic,9,6948.669434,64,32,1,ERROR-[0-9]{4}
+noisy,std::regex,9,439011.7188,64,1,1,ERROR-[0-9]{4}
+noisy,rexc static,9,4095.875977,64,64,1,ERROR-[0-9]{4}
+noisy,CTRE,9,2682.500244,64,128,1,ERROR-[0-9]{4}
+alerts,CTRE,1,10331.35986,64,32,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,rexc dynamic,1,189330.0781,64,1,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,std::regex,1,1443832.031,64,1,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,rexc static,1,177881.8359,64,2,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,Vectorscan,1,241.9993134,64,1024,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,Rust regex,1,730.6976318,64,512,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,PCRE2-JIT,1,3160.329102,64,64,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,RE2,1,12348.0625,64,16,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,Vectorscan,2,235.6332245,64,1024,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,std::regex,2,1445731.781,64,1,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,RE2,2,12271.19922,64,16,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,PCRE2-JIT,2,3151.977539,64,64,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,Rust regex,2,727.7183533,64,512,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,rexc dynamic,2,191067.7031,64,1,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,CTRE,2,10299.03125,64,32,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,rexc static,2,177563.4766,64,2,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,rexc dynamic,3,192929.0469,64,1,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,std::regex,3,1443245.453,64,1,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,PCRE2-JIT,3,3181.376221,64,64,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,RE2,3,12387.6543,64,16,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,rexc static,3,177399.7344,64,2,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,Rust regex,3,733.5128784,64,512,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,Vectorscan,3,237.7910614,64,1024,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,CTRE,3,10195.27197,64,32,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,CTRE,4,10241.55664,64,32,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,Rust regex,4,725.5910339,64,512,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,rexc static,4,177724.6094,64,2,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,Vectorscan,4,241.2102966,64,1024,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,PCRE2-JIT,4,3165.964844,64,64,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,RE2,4,12376.75,64,16,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,rexc dynamic,4,193250,64,1,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,std::regex,4,1461587.234,64,1,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,Rust regex,5,722.90802,64,512,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,std::regex,5,1459832.672,64,1,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,CTRE,5,10423.31934,64,32,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,rexc dynamic,5,191915.375,64,1,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,RE2,5,12424.1543,64,16,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,PCRE2-JIT,5,3136.535645,64,64,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,rexc static,5,179318.3594,64,2,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,Vectorscan,5,239.8141174,64,1024,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,rexc dynamic,6,192472,64,1,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,std::regex,6,1469770.828,64,1,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,rexc static,6,179015.2969,64,2,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,RE2,6,12436.88965,64,16,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,Vectorscan,6,237.0300293,64,1024,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,Rust regex,6,734.1117859,64,512,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,PCRE2-JIT,6,3164.448975,64,64,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,CTRE,6,10322.26562,64,32,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,rexc static,7,178081.375,64,2,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,CTRE,7,10318.15625,64,32,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,std::regex,7,1451064.453,64,1,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,Vectorscan,7,238.7727051,64,1024,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,PCRE2-JIT,7,3168.457031,64,64,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,Rust regex,7,730.3708496,64,512,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,RE2,7,12368.32715,64,16,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,rexc dynamic,7,191059.25,64,1,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,PCRE2-JIT,8,3180.969238,64,64,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,std::regex,8,1453350.25,64,1,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,rexc dynamic,8,194675.125,64,1,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,Rust regex,8,728.2702026,64,512,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,Vectorscan,8,243.5862274,64,1024,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,CTRE,8,10279.35791,64,32,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,rexc static,8,179529.2969,64,2,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,RE2,8,12382.03906,64,16,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,PCRE2-JIT,9,3186.828613,64,64,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,Vectorscan,9,240.9852295,64,1024,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,Rust regex,9,728.9721069,64,512,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,RE2,9,12253.58105,64,16,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,rexc dynamic,9,193493.4844,64,1,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,std::regex,9,1474016.281,64,1,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,rexc static,9,178342.7734,64,2,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:
+alerts,CTRE,9,10337.21924,64,32,1,WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:

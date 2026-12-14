@@ -1,0 +1,9 @@
+case,median_ns,p25_ns,p75_ns,new_calls,code_bytes
+digits,1917,1833,2084,1,44
+literal,1875,1791,2167,1,72
+date,1791,1750,1958,1,176
+captures,1792,1750,2083,1,176
+code,1750,1750,1916,1,124
+identifier,2667,2500,2875,7,164
+alternation,8625,8375,8958,7,1380
+nested,2708,2708,2750,8,292

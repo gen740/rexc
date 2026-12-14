@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rexc · Regex performance on ARM64 and x86-64</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#152940;--sub:#4d6378;--line:#dce4ea;--green:#007762;--blue:#3159c5;--paper:#f6f8fa}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main,nav{width:min(1150px,94%);margin:auto}
+nav,.sectiontitle,.actions{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+nav{height:64px;font-size:14px}nav strong{font:800 24px monospace;letter-spacing:-1px}nav a{margin-left:18px}
+a{color:var(--blue);text-underline-offset:4px;text-decoration-thickness:1px}
+header{background:#11283c;color:white;padding:36px 0 38px}
+header>div{width:min(1150px,94%);margin:auto}
+header p{color:#c9d9e7;margin:8px 0 0}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(30px,4vw,48px);letter-spacing:-.045em;line-height:1.15}
+h2{font-size:23px;letter-spacing:-.035em}h3{font-size:16px;margin:16px 0 4px}
+small,.kicker{display:block;font-size:12px;color:var(--sub);font-weight:500}
+.kicker{color:#86e4c6;letter-spacing:.14em;text-transform:uppercase;font-weight:700;margin-bottom:12px}
+.notes{display:grid;grid-template-columns:repeat(3,1fr);gap:26px;margin:26px 0}
+.notes div{padding-left:16px;border-left:3px solid var(--green)}
+.notes div:nth-child(2){border-color:var(--blue)}.notes div:last-child{border-color:#cc7824}
+.notes b{display:block;margin-bottom:4px}
+section,article{background:white;border:1px solid var(--line);border-radius:14px;padding:clamp(15px,2.6vw,32px);margin:18px 0;scroll-margin-top:16px}
+section p,article p,footer{color:var(--sub);margin:12px 0}
+section:target{border-color:var(--blue)}
+em{color:var(--green);font:600 15px monospace;margin-right:14px}
+code{display:inline-block;max-width:100%;overflow-wrap:anywhere;background:#edf2f5;border-radius:5px;padding:4px 9px;font:14px/1.6 monospace;margin-top:10px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;min-width:860px;width:100%;text-align:right;font-size:14px}
+td,th{padding:11px 9px;border-bottom:1px solid var(--line)}
+th:first-child{text-align:left;position:sticky;left:0;background:white;white-space:nowrap}
+thead tr:first-child th{text-transform:uppercase;letter-spacing:.1em;font-size:11px;text-align:center;color:var(--sub);background:#f0f4f7}
+thead a{display:block;text-decoration:none}thead a:hover{text-decoration:underline}
+th:nth-child(4),th:nth-child(5),td:nth-child(4),td:nth-child(5){border-left:1px solid var(--line)}
+.win{background:#d9f5e9;color:#075e49;font-weight:750}
+.static{--accent:var(--green)}.dynamic{--accent:var(--blue)}.other{--accent:#8599ae}
+.static th,.dynamic th,.static b,.dynamic b{color:var(--accent)}
+button{border:1px solid var(--line);font:inherit;color:var(--ink);padding:7px 12px;background:white;cursor:pointer;border-radius:7px}
+button[aria-pressed=true]{color:white;background:var(--ink);border-color:var(--ink)}
+.ratio,.relative .time{display:none}.relative .ratio{display:inline}
+.bar{display:grid;grid-template-columns:140px minmax(0,1fr) 105px 110px 180px;align-items:center;gap:12px;padding:7px 0;text-align:right;font-size:14px}
+.bar b,.bar div{text-align:left}.track{background:#eff3f6;height:14px;border-radius:3px;overflow:hidden}
+i{display:block;background:var(--accent);height:100%}
+.labels,.spread{font-size:12px;color:var(--sub)}.labels{border-bottom:1px solid var(--line);margin-bottom:4px}
+footer{padding:12px 0 28px}
+@media(max-width:880px){.bar{grid-template-columns:116px 1fr 90px 95px}.spread{grid-column:1/-1;text-align:right}.bar:not(.labels) .spread:before{content:'Q1 – Q3 (ns)  '}.labels .spread{display:none}.notes{grid-template-columns:1fr;gap:14px}}
+@media(max-width:590px){.bar{gap:5px;font-size:12px}.labels div{font-size:0}.labels div:before{content:"Rate";font-size:11px}.labels{font-size:11px}nav a{margin-left:8px}h2{font-size:20px}.bar strong{font-size:11px}.actions{gap:5px}section{padding:12px}.bar{grid-template-columns:94px 1fr 68px 76px}}
+@media print{section{break-inside:avoid}body{background:white}table{min-width:0;font-size:10px}th,td{padding:5px}.actions,nav{display:none}*{print-color-adjust:exact}}
+body:not(.x86) .intel,body.x86 .arm{display:none}
+.stop{color:#a43814}
+.platform{background:var(--paper);position:sticky;top:0;z-index:4;padding:12px 0;border-bottom:1px solid var(--line)}
+.platform a{margin:0 5px}
+.platform .actions{gap:5px}
+article,section{scroll-margin-top:115px}
+@media(max-width:590px){.platform{position:static}article,section{scroll-margin-top:12px}}
+#overview table{min-width:1080px;font-size:13px}
+#overview td,#overview th{padding:10px 6px}
+#stress td,#cost td{white-space:nowrap}
+#stress .scroll,#cost .scroll{margin:10px 0}
+@media(max-width:700px){.platform{font-size:12px}.platform button{padding:6px}.platform .actions{flex-wrap:nowrap}.platform{gap:5px}nav{font-size:12px}}
+summary{cursor:pointer;color:var(--blue);font-weight:650;margin:16px 0}
+.scores{display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:10px;margin:10px 0}
+.scores div{background:var(--paper);border-radius:8px;padding:14px}
+.scores div:first-child{background:#e0f6ee}
+.scores strong{display:block;font-size:26px;line-height:1.4}
+#external details th:first-child{max-width:320px;white-space:normal;overflow-wrap:anywhere}
+#external code{margin-top:3px;font-size:12px;text-align:left}
+#external td,#assembly td{white-space:nowrap}
+#external details .scroll{max-height:65vh}
+#external thead th{position:sticky;top:0;z-index:1}
+#external thead th:first-child{z-index:2}
+#external table,#assembly table{min-width:730px}
+#assembly .notes{margin:18px 0}
+@media(max-width:600px){#external details th:first-child{max-width:150px}.scores{grid-template-columns:1fr 1fr}.scores div{padding:9px}}
+</style>
+<nav><strong>rexc</strong><div><a href="#external">Results</a><a href="#cost">Compile</a><a href="#stress">Stress</a><a href="#method">Method</a></div></nav>
+<header><div><div class="kicker">Performance report · 14 December 2026</div>
+<h1>Regex performance by workload</h1>
+<p>ARM64 and x86-64 &nbsp; / &nbsp; C++20 &nbsp; / &nbsp; 50 rebar cases &nbsp; / &nbsp; 11 microbenchmarks &nbsp; / &nbsp; compilation and stress</p></div></header>
+<main>
+<div class="sectiontitle platform">
+<div class="actions"><button aria-pressed="true" onclick="platform(false)">Apple M3 Max · ARM64</button>
+<button aria-pressed="false" onclick="platform(true)">Intel i9-9880H · x86-64</button></div>
+<div><a href="#external">Rebar</a> · <a href="#assembly">Assembly</a> · <a href="#overview">Micro</a> · <a href="#cost">JIT cost</a> · <a href="#memory">Memory</a></div></div>
+<article id="external">
+<div class="sectiontitle"><h2>Independent workloads</h2><a href="external-cases.csv">Cases and expected results ↓</a></div>
+<p>Each score is the geometric mean of the engine’s time divided by the fastest median in each shared case. Lower is better. A score of 1.00× means the engine led every case. Compare scores within a group only.</p>
+<p>These selected <a href="https://github.com/BurntSushi/rebar/tree/463d00f31887e84c38467805b9e3122c314b9521/benchmarks/definitions">rebar definitions</a> cover English prose, source code, synthetic needles and adversarial inputs. Each case contributes equally, including related variants. The subset emphasizes byte-oriented search and iteration. It cannot establish a general engine ranking.</p>
+{{EXTERNAL}}
+<p>Visits count calls to the ordered NFA, including visits rejected as duplicates. Copies count transfers of capture offsets into the next state bank. These are algorithmic counts from a separate, untimed 64-bit run. A zero means this path was bypassed. <a href="trace.csv">Operation counts ↓</a></p>
+<p>Our C++ harness checks the upstream aggregate before timing and again in each batch. Each sample uses a fresh process, with compilation and I/O excluded. The batch doubles until it takes at least 5 ms. Medians use seven shuffled rounds. Timings cover a full input, including iteration over non-overlapping matches. Count reports matches, count-spans sums their byte lengths and grep counts matching lines.</p>
+<p>The static subset uses 17 shared specializations. The dynamic set compares four engines through C or C++ APIs. This uses rebar inputs and expected counts with local adapters. It is separate from the upstream timing harness. See the <a href="../../bench/rebar/README.md">selection and reproduction guide</a>.</p>
+</article>
+<article id="assembly"><h2>What changed in the search loop?</h2>
+<div class="notes">
+<div><b>Mandatory bytes</b>Find the delimiter with memchr, then walk back over disjoint character runs. A URL candidate must pass two slash checks before full verification.</div>
+<div><b>Variable captures</b>For unambiguous sequences, record offsets at field boundaries. Static patterns can turn literal and range tests into direct comparisons.</div>
+<div><b>Slow path</b>Overlapping alternatives can still require the ordered NFA. It tracks visited states and copies capture registers for each surviving thread.</div>
+</div>
+<p>Speedup is the previous median divided by the current median. Values below 1 indicate a slowdown. These separate runs include normal measurement variation. <a href="assembly.md">Read the assembly analysis</a> · <a href="../../bench/rebar/probes.cc">Compiler probes</a></p>
+{{SCAN_CHANGES}}
+</article>
+<article id="overview">
+<div class="sectiontitle"><h2>Microbenchmarks · time per input</h2>
+<div class="actions"><button aria-pressed="true" onclick="change(false)">Nanoseconds</button>
+<button aria-pressed="false" onclick="change(true)">Relative to fastest</button></div></div>
+<p>Lower is better. Green marks the lowest median in each column. Select a column heading for the pattern, throughput and spread.</p>
+<div class="scroll" tabindex="0" role="region" aria-label="Benchmark results">
+<table><thead><tr><th></th><th colspan="2">Full match</th><th>Captures</th><th colspan="5">Boolean search</th><th colspan="3">Extraction</th></tr>
+<tr><th scope="col">Engine</th>{{HEADERS}}</tr></thead><tbody>{{ROWS}}</tbody></table>
+</div><p id="legend">Times are in nanoseconds. N/A means the harness has no equivalent capture or first-span operation for this engine.</p>
+<small>These eleven synthetic workloads are regression checks. Each has 50% hits. Patterns are compiled before timing. Small differences can fall within run-to-run variation.</small>
+</article>
+<article id="cost"><h2>When does JIT pay off?</h2>
+<p>Use <code>rexc::compile(pattern, rexc::Backend::portable)</code> for one-off dynamic checks. It avoids native code generation. The default backend generates code when supported. A compile-time pattern avoids runtime compilation entirely.</p>
+{{COST}}
+<p>Each engine compiled four patterns 101 times after five warm-up iterations. The first call for each pattern is shown separately for rexc. It is a single sample within a running process. Timings include JIT generation where requested, and exclude object destruction, matching and separate scratch setup. Some engines defer work until the first match.</p>
+<p>Break-even divides the difference in median compile times by the savings on one successful full match, rounded up. Each test time is the median of nine batches of 100,000 calls using one valid input. Actual hit rates and data distributions matter. For the date input, the estimates are {{ARM_DATE}} tests on ARM and {{INTEL_DATE}} on Intel. The identifier input goes through the same SIMD code in both modes. A slower JIT test has no break-even on that input.</p></article>
+<article id="memory"><h2>How much memory did the process use?</h2>
+<p>Median high-water RSS from three new processes, each compiling one expression and checking the upstream result once. This includes the executable, loaded libraries, input and scratch space. Small differences can reflect page accounting. These values do not isolate the compiled regex. Compare only within a host.</p>
+{{MEMORY}}</article>
+<article id="stress"><h2>Backtracking stress test</h2>
+<p>Full match of <code>(a|aa)+</code> against <em>n</em> copies of <code>a</code> followed by <code>!</code>. Every input must fail. Columns give the number of a characters.</p>
+{{STRESS}}
+<p>Each cell ran in a separate process with a one-second wall-clock budget including setup and calibration. Successful timings show the median of five batches after calibration. <b>limit</b> means the engine reported a resource limit. <b>timeout</b> means the process exceeded the budget. A dash marks subsequent lengths skipped for that engine.</p>
+<p>Both rexc variants and CTRE completed the largest case. PCRE2-JIT hit its limit at 64 on both hosts. This single pattern does not establish worst-case complexity for any engine.</p></article>
+<details class="arm"><summary>Historical ARM64 compilation and matching baselines</summary>
+<article id="compile">
+<div class="sectiontitle"><h2>Dynamic compilation on AArch64</h2><a href="../../bench/compile.cc">Benchmark source</a></div>
+<p>The first five patterns use direct emission. The other three build a DFA and emit its transitions. Both paths patch branches in the destination buffer before making it executable.</p>
+<div class="scroll" tabindex="0" role="region" aria-label="Compilation results">
+<table><thead><tr><th></th><th colspan="3">Median compile time</th><th colspan="2">operator new calls</th><th colspan="2">Code bytes</th></tr>
+<tr><th>Pattern</th><th>Before</th><th>After</th><th>Speedup</th><th>Before</th><th>After</th><th>Before</th><th>After</th></tr></thead>
+<tbody>{{COMPILATION}}</tbody></table>
+</div>
+<p>Each row measures 1,001 calls to rexc::compile after 32 warm-ups. Every call parses the pattern and generates fresh code. The optimized implementation can reuse one idle mapping. Result checks and destruction happen outside the timed interval. These are warm compile times, not first-use latency.</p>
+<p>The allocation counter tracks C++ operator new calls. It excludes OS mappings. The code size counts emitted instructions, while the new mapping reserves 16 KiB. Small direct patterns still allocate a shared owner.</p>
+<a href="compile-before.csv" download>Before JIT changes ↓</a> · <a href="compile-after.csv" download>After JIT changes ↓</a>
+</article>
+<article id="changes">
+<h2>Matching before and after optimization</h2>
+<p>Median time per input for rexc on the same machine. Speedup is the previous median divided by the new median. The matching baseline predates both the scan and JIT changes. The seven shared workloads use the same compiler flags and input recipes.</p>
+<div class="scroll" tabindex="0" role="region" aria-label="Optimization results">
+<table><thead><tr><th></th><th colspan="3">Static</th><th colspan="3">Dynamic</th></tr>
+<tr><th>Workload</th><th>Before</th><th>After</th><th>Speedup</th><th>Before</th><th>After</th><th>Speedup</th></tr></thead>
+<tbody>{{CHANGES}}</tbody></table></div>
+<p>The alert case has a rare shared suffix. The gain depends on how often that byte occurs. A different mix of patterns or dense punctuation can reduce it substantially.</p>
+<a href="before.csv" download>Previous measurements ↓</a>
+</article>
+</details><div class="sectiontitle"><h2>Workload details</h2><small>Bars show millions of inputs per second, scaled independently for each workload.</small></div>
+{{PANELS}}
+<section id="method"><h2>How to read this run</h2>
+<h3>Microbenchmark protocol</h3>
+<p>One thread processed shuffled batches of synthetic ASCII inputs. Short workloads use 2,048 records each. The 8 KiB workloads use 64 buffers each. Every engine saw the same bytes in the same order. Each output was checked against an independently generated expected result before timing. Error-code and tag searches return a Boolean. The access log and date cases consume three captures. URL and email extraction return the first match offset and length. All eleven microbenchmark inputs are synthetic. The standard library shuffle can give different orderings on the two hosts.</p>
+<p>Input generation, compilation, JIT generation and reusable scratch setup are outside the timed loop. Per-call API overhead and allocations are included. For each engine, warm-up doubled the batch count until one interval reached 12 ms. Nine measured rounds used shuffled engine order. Each sample is elapsed time divided by inputs processed. Q1, median and Q3 are the third, fifth and seventh sorted samples. Throughput is the reciprocal of the median.</p>
+<h3>Engine configuration</h3>
+<p>CTRE 3.11.0 and rexc static use compile-time patterns. rexc dynamic generated native code on both platforms. rexc uses NEON on ARM64 and SSSE3 on x86-64 for eligible ASCII scans. Dynamic error-code search checks candidate windows with generated code. PCRE2 10.46 used pcre2_jit_match with reusable match data. RE2 2025-11-05 used Latin-1 mode. Rust regex 1.12.3 ran via rure 0.2.5 in byte mode. Vectorscan 5.4.12 used block scans with early termination. std::regex used ECMAScript with optimize.</p>
+<h3>Scope</h3>
+<p>Apple M3 Max used macOS 27.2.1 and Apple Clang 21.0.0 with libc++. Intel Core i9-9880H used NixOS and GCC 15.2.0 with libstdc++. Both used C++20, -O3, -DNDEBUG and native CPU tuning. Compare engines within a host. Hardware, OS and toolchain differ. The benchmark does not cover Unicode or all possible patterns.</p>
+<p><a href="../../bench/comparison/README.md">Reproduction guide</a> · <a href="../../bench/comparison/main.cc">C++ source</a> · <a href="results.csv" download>756 ARM64 samples</a> · <a href="x86-results.csv" download>756 x86-64 samples</a></p>
+</section>
+<footer>rexc / Benchmark report &nbsp; · &nbsp; <a href="#external">Back to results ↑</a></footer>
+</main>
+<script>
+function platform(intel) {
+  document.body.classList.toggle('x86', intel);
+  document.querySelectorAll('.platform button').forEach((b,i) => b.setAttribute('aria-pressed', String(i === Number(intel))));
+}
+function change(relative) {
+  document.querySelector('#overview table').classList.toggle('relative', relative);
+  document.querySelectorAll('#overview button').forEach((button,i) => button.setAttribute('aria-pressed', String(i === Number(relative))));
+  document.getElementById('legend').textContent = (relative ? '1.00× is the fastest median. 2.00× means twice the elapsed time.' : 'Times are in nanoseconds.') + ' N/A means the harness has no equivalent capture or first-span operation for this engine.';
+}
+</script>
+</html>

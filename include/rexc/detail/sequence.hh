@@ -1,0 +1,268 @@
+#pragma once
+#include "scan.hh"
+
+namespace rexc::detail {
+
+// A mandatory byte after one or two disjoint runs identifies the only
+// possible run boundary. All starts inside the first run have the same
+// possible suffixes. Rewind only to the earliest eligible start.
+struct Candidate {
+  int byte = -1;
+  int first = -1, second = -1;
+  bool anchored = false;
+
+  static constexpr bool disjoint(const Bits& a, const Bits& b) {
+    for (int i = 0; i < 4; ++i)
+      if (a.words[i] & b.words[i]) return false;
+    return true;
+  }
+
+  static constexpr int plus(const auto& p, int pc) {
+    auto n = p.code[pc];
+    if (n.op != Op::byte) return -1;
+    auto branch = p.code[n.b];
+    if (branch.op != Op::alt) return -1;
+    auto child = p.code[branch.a];
+    if (child.op != Op::byte || child.b != n.b || child.a != n.a) return -1;
+    return branch.b;
+  }
+
+  constexpr Candidate() = default;
+
+  constexpr explicit Candidate(const auto& p) {
+    int pc = p.entry;
+    auto head = p.code[pc];
+    if (head.op == Op::begin) {
+      anchored = true;
+      return;
+    }
+    if (head.op != Op::byte) return;
+    int next = plus(p, pc);
+    if (next >= 0) {
+      auto n = p.code[next];
+      if (n.op != Op::byte || !disjoint(p.sets[head.a], p.sets[n.a])) return;
+      first = head.a;
+      pc = next;
+      next = plus(p, pc);
+      if (next >= 0) {
+        auto tail = p.code[next];
+        if (tail.op != Op::byte || !disjoint(p.sets[n.a], p.sets[tail.a]))
+          return;
+        second = n.a;
+        pc = next;
+      }
+    }
+    Interval r(p.sets[p.code[pc].a]);
+    if (r.lo == r.hi) byte = r.lo;
+  }
+
+  [[gnu::always_inline]] constexpr size_t next(const auto& p, View s,
+                                               size_t start) const {
+    if (anchored) return start == 0 ? 0 : View::npos;
+    if (byte < 0) return start;
+    if (first < 0) return s.find(char(byte), start);
+    for (size_t i = start; i < s.size();) {
+      auto hit = s.find(char(byte), i);
+      if (hit == View::npos) break;
+      i = hit + 1;
+      if (second >= 0) {
+        auto end = hit;
+        while (hit > start && p.sets[second].has((unsigned char)s[hit - 1]))
+          --hit;
+        if (hit == end) continue;
+      }
+      auto end = hit;
+      while (hit > start && p.sets[first].has((unsigned char)s[hit - 1])) --hit;
+      if (hit < end) return hit;
+    }
+    return View::npos;
+  }
+};
+
+// A sequence of bytes, capture tags and greedy single-byte loops/options
+// needs no backtracking if every exit is unambiguous. Reject adjacent
+// nullable choices and any overlap with the next required character.
+struct Sequence {
+  Candidate candidate;
+  bool valid = false;
+  // A literal following one optional byte has only two possible offsets.
+  unsigned prefix = 0;
+  char suffix[3]{};
+
+  constexpr Sequence() = default;
+
+  constexpr explicit Sequence(const auto& p) : candidate(p) {
+    if (p.names.size() > 9 || p.straight || p.run_set >= 0) return;
+    unsigned saved = 0;
+    for (int pc = p.entry; pc; pc = p.code[pc].b) {
+      auto n = p.code[pc];
+      if (n.op == Op::save) saved |= 1u << n.a;
+      if (n.op == Op::byte || n.op == Op::save) continue;
+      if (n.op != Op::alt) return;
+      auto child = p.code[n.a];
+      if (child.op != Op::byte || (child.b != pc && child.b != n.b)) return;
+      int after = n.b;
+      while (p.code[after].op == Op::save) after = p.code[after].b;
+      if (!after) continue;
+      auto exit = p.code[after];
+      if (exit.op != Op::byte ||
+          !Candidate::disjoint(p.sets[child.a], p.sets[exit.a]))
+        return;
+    }
+    // A group removed by {0} must stay unmatched.
+    if (saved + 4 != (1u << (2 * p.names.size()))) return;
+    valid = true;
+    if (candidate.first >= 0 || candidate.byte < 0) return;
+    unsigned offset = 0;
+    int pc = p.entry;
+    while (p.code[pc].op == Op::byte) {
+      pc = p.code[pc].b;
+      ++offset;
+    }
+    auto branch = p.code[pc];
+    if (branch.op != Op::alt || p.code[branch.a].b != branch.b) return;
+    pc = branch.b;
+    for (char& c : suffix) {
+      auto n = p.code[pc];
+      if (n.op != Op::byte) return;
+      Interval r(p.sets[n.a]);
+      if (r.lo != r.hi) return;
+      c = char(r.lo);
+      pc = n.b;
+    }
+    prefix = offset;
+  }
+
+  [[gnu::always_inline]] constexpr size_t locate(const auto& p, View s,
+                                                 size_t start) const {
+    if (!prefix) return candidate.next(p, s, start);
+    if (s.size() - start < prefix + 3) return View::npos;
+    for (size_t pos = start + prefix; pos <= s.size() - 3;) {
+      pos = s.find(suffix[0], pos);
+      if (pos > s.size() - 3) break;
+      if (s[pos + 1] == suffix[1] && s[pos + 2] == suffix[2]) {
+        size_t base = pos - prefix;
+        if (base > start && s[base - 1] == char(candidate.byte)) return base - 1;
+        if (s[base] == char(candidate.byte)) return base;
+      }
+      ++pos;
+    }
+    return View::npos;
+  }
+
+  // The compiler unrolls static paths. Dynamic paths use the same operations
+  // with the program counter read from the instruction stream.
+  struct Cursor {
+    View text;
+    size_t pos;
+    size_t tags[18];
+
+    [[gnu::always_inline]] constexpr bool step(const auto& p, int pc) {
+      auto n = p.code[pc];
+      if (n.op == Op::save) {
+        tags[n.a] = pos;
+        return true;
+      }
+      if (n.op == Op::byte) {
+        if (pos == text.size() || !p.sets[n.a].has((unsigned char)text[pos]))
+          return false;
+        ++pos;
+        return true;
+      }
+      auto child = p.code[n.a];
+      while (pos < text.size() &&
+             p.sets[child.a].has((unsigned char)text[pos])) {
+        ++pos;
+        if (child.b != pc) break;
+      }
+      return true;
+    }
+
+    // Lower contiguous classes and their complements to direct comparisons.
+    // A literal then needs neither an indexed mask load nor a variable shift.
+    template <Bits Set>
+    static constexpr bool accepts(unsigned char c) {
+      constexpr Interval r(Set);
+      constexpr Interval inv([] {
+        auto bits = Set;
+        bits.invert();
+        return bits;
+      }());
+      if constexpr (r.hi >= 0)
+        return unsigned(c - r.lo) <= unsigned(r.hi - r.lo);
+      else if constexpr (inv.hi >= 0)
+        return unsigned(c - inv.lo) > unsigned(inv.hi - inv.lo);
+      else
+        return Set.has(c);
+    }
+
+    template <const auto& P, int PC = P.entry>
+    [[gnu::always_inline]] constexpr bool unroll() {
+      if constexpr (PC == 0)
+        return true;
+      else {
+        constexpr auto n = P.code[PC];
+        if constexpr (n.op == Op::save)
+          tags[n.a] = pos;
+        else if constexpr (n.op == Op::byte) {
+          if (pos == text.size() || !accepts<P.sets[n.a]>(text[pos]))
+            return false;
+          ++pos;
+        } else {
+          constexpr auto child = P.code[n.a];
+          while (pos < text.size() && accepts<P.sets[child.a]>(text[pos])) {
+            ++pos;
+            if constexpr (child.b != PC) break;
+          }
+        }
+        return unroll<P, n.b>();
+      }
+    }
+
+    constexpr bool interpret(const auto& p) {
+      for (int pc = p.entry; pc; pc = p.code[pc].b)
+        if (!step(p, pc)) return false;
+      return true;
+    }
+  };
+
+  // False asks the caller to restart with Thompson simulation. Bound the
+  // total bytes inspected across failed attempts even on overlapping runs.
+  [[gnu::always_inline]] constexpr bool match(const auto& p, View s, bool search,
+                                              bool full, size_t start, auto* out,
+                                              auto walk) const {
+    if (!valid || (search && candidate.byte < 0)) return false;
+    if (start > s.size()) return true;
+    size_t budget = s.size() - start;
+    for (;;) {
+      if (search) {
+        start = locate(p, s, start);
+        if (start == View::npos) return true;
+      }
+      // Every tag we read has an unconditional save on a successful path.
+      // Value-initializing all 18 slots cost nine vector stores per candidate.
+      Cursor c;
+      c.text = s;
+      c.pos = start;
+      if (walk(c) && (!full || c.pos == s.size())) {
+        out[0] = s.substr(start, c.pos - start);
+        for (size_t i = 1; i < p.names.size(); ++i)
+          out[i] = s.substr(c.tags[2 * i], c.tags[2 * i + 1] - c.tags[2 * i]);
+        return true;
+      }
+      if (!search || start == s.size()) return true;
+      if (c.pos - start > budget) return false;
+      budget -= c.pos - start;
+      if (candidate.first >= 0) {
+        // Every later start in this run must reach the same delimiter.
+        do {
+          ++start;
+        } while (start < s.size() &&
+                 p.sets[candidate.first].has((unsigned char)s[start]));
+      } else
+        ++start;
+    }
+  }
+};
+
+}  // namespace rexc::detail

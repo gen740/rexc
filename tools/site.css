@@ -1,0 +1,20 @@
+* { box-sizing: border-box }
+body { margin: 0; color: #173149; background: #f6f8fa; font: 16px/1.65 system-ui,sans-serif }
+nav,main { width: min(94%, 920px); margin: auto }
+nav { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; padding: 20px 0; font-size: 14px }
+nav strong { font: 700 24px monospace; margin-right: auto }
+a { color: #2759b6; text-underline-offset: .2em }
+nav a { text-decoration: none }
+a:hover { text-decoration: underline }
+main { padding: clamp(16px,5vw,56px); background: white; border: 1px solid #dce4ea; border-radius: 16px; margin-bottom: 36px; overflow-wrap: anywhere }
+h1,h2,h3 { line-height: 1.22; letter-spacing: -.025em }
+h1 { font-size: clamp(32px,6vw,46px); margin-top: 0 }
+h2 { margin-top: 40px; border-top: 1px solid #dce4ea; padding-top: 24px }
+pre { background: #12293d; color: #d7f9ec; padding: 20px; border-radius: 10px; overflow: auto; line-height: 1.5 }
+code { font: .89em/1.5 ui-monospace,monospace }
+:not(pre)>code { background: #edf3f6; color: #085a55; border-radius: 4px; padding: 2px 4px }
+table { display: block; overflow-x: auto; border-collapse: collapse; text-align: left }
+th,td { padding: 10px 14px; border-bottom: 1px solid #dce4ea; vertical-align: top }
+th { background: #edf3f6 }
+li { margin: 6px 0 }
+footer { margin-top: 44px; font-size: 14px }

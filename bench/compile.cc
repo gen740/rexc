@@ -1,0 +1,65 @@
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstdlib>
+#include <iostream>
+#include <new>
+#include <rexc/rexc.hh>
+
+namespace {
+
+std::size_t calls;
+
+struct Case {
+  const char* name;
+  const char* pattern;
+  const char* good;
+};
+
+constexpr Case cases[] = {
+    {"digits", R"(\d+)", "012345"},
+    {"literal", "status-ready", "status-ready"},
+    {"date", "[0-9]{4}-[0-9]{2}-[0-9]{2}", "2026-12-14"},
+    {"captures", R"((?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2}))",
+     "2026-12-14"},
+    {"code", "ERROR-[0-9]{4}", "ERROR-1234"},
+    {"identifier", "[A-Za-z_][A-Za-z0-9_]*", "a123"},
+    {"alternation",
+     "WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:", "DROP:"},
+    {"nested", "(ab|a)+[0-9]*", "aba123"}};
+
+}  // namespace
+
+void* operator new(std::size_t n) {
+  ++calls;
+  if (auto* ptr = std::malloc(n ? n : 1)) return ptr;
+  throw std::bad_alloc{};
+}
+
+void operator delete(void* p) noexcept { std::free(p); }
+
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+
+int main() {
+  using Clock = std::chrono::steady_clock;
+  std::cout << "case,median_ns,p25_ns,p75_ns,new_calls,code_bytes\n";
+  for (auto c : cases) {
+    std::array<long long, 1001> times;
+    std::size_t alloc = 0, bytes = 0;
+    for (int i = -32; i < int(times.size()); ++i) {
+      auto before = calls;
+      auto begin = Clock::now();
+      auto re = rexc::compile(c.pattern);
+      auto elapsed = Clock::now() - begin;
+      alloc = calls - before;
+      if (!re || !re->test(c.good) || re->test("")) return 1;
+      bytes = re->code_size();
+      if (i >= 0)
+        times[i] = std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed)
+                       .count();
+    }
+    std::sort(times.begin(), times.end());
+    std::cout << c.name << ',' << times[500] << ',' << times[250] << ','
+              << times[750] << ',' << alloc << ',' << bytes << '\n';
+  }
+}

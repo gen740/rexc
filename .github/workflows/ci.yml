@@ -1,0 +1,92 @@
+name: CI
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, cxx: g++, jit: 'ON', flags: '-mssse3'}
+          - {os: ubuntu-24.04, cxx: clang++, jit: 'OFF', flags: '-fsanitize=address,undefined -fno-omit-frame-pointer'}
+          - {os: macos-15, cxx: clang++, jit: 'ON'}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python3 tests/fowler.py
+      - name: Configure
+        env:
+          CXX: ${{ matrix.cxx }}
+          CXXFLAGS: ${{ matrix.flags }}
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DREXC_ENABLE_FOWLER=ON -DREXC_ENABLE_JIT=${{ matrix.jit }}
+      - run: cmake --build build -j2
+      - name: Run tests and verify native execution on JIT builds
+        run: |
+          if [[ "${{ matrix.jit }}" == ON ]]; then export REXC_REQUIRE_JIT=1; fi
+          ctest --test-dir build --output-on-failure
+      - name: Verify the standalone rebar protocol
+        env:
+          CXX: ${{ matrix.cxx }}
+        run: |
+          "$CXX" -std=c++20 -O2 -Iinclude bench/rebar/runner.cc -o build/rexc-klv
+          python3 tests/klv.py build/rexc-klv
+  wasm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python3 tests/fowler.py
+      - name: Install pinned Emscripten SDK
+        run: |
+          git clone --depth 1 --branch 4.0.23 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install 4.0.23
+          "$RUNNER_TEMP/emsdk/emsdk" activate 4.0.23
+      - name: Run scalar and SIMD128 tests with Node
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          tests/wasm.sh
+  documentation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Validate benchmark snapshots
+        run: |
+          python3 -B bench/comparison/report.py
+          git diff --exit-code -- docs/benchmarks/index.html
+      - name: Render documentation, check links and run the C++ examples
+        run: |
+          python3 -m pip install Markdown==3.8.2
+          python3 tools/site.py
+      - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          path: build/site
+  pages:
+    needs: [native, wasm, documentation]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346

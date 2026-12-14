@@ -1,0 +1,84 @@
+# Testing and benchmarks
+
+## Build and test
+
+Add `include/` to your include path. With CMake, you can also use
+`add_subdirectory(rexc)` and `target_link_libraries(app PRIVATE rexc::rexc)`.
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DREXC_BUILD_BENCH=ON
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+./build/rexc_bench
+./build/rexc_compile_bench
+```
+
+If HOSQ is checked out alongside rexc, add
+`-DREXC_HOSQ_INCLUDE="$PWD/../hosq/include"` to the configure command to
+enable the integration test.
+
+The benchmark cycles through four date strings and measures full-match tests
+and year extraction separately. It excludes pattern compilation time.
+
+### External tests and WebAssembly
+
+The native [differential test](../tests/differential.cc) compares 225,000
+operations with the unfiltered Thompson matcher, including capture offsets
+and nonzero search positions.
+
+The [CI workflow](../.github/workflows/ci.yml) covers Linux, macOS, a portable
+ASan/UBSan build and Emscripten. To run all 345 cases from the
+[Fowler tables in Rust regex 1.12.3](https://github.com/rust-lang/regex/tree/1.12.3/testdata/fowler),
+use Python 3.11 or later. The generator checks the archive SHA-256 before
+reading the basic, nullsubexpr and repetition tables. For offline runs,
+pass `--archive path/to/regex-1.12.3.tar.gz` to the generator.
+
+```sh
+python3 tests/fowler.py
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DREXC_ENABLE_FOWLER=ON
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+```
+
+The runner checks first-match and capture offsets, including unmatched
+groups. This is a subset of the upstream repository's tests.
+
+With the fixture generated and `em++` and Node.js on PATH, run
+`tests/wasm.sh` to execute the core and Fowler tests twice, once with
+scalar code and once with `-msimd128`. Wasm uses the portable backend.
+For standalone Emscripten builds use `-fexceptions` and link with
+`-sSTACK_SIZE=2097152`, as in the test script.
+
+## Engine comparison
+
+[Open the HTML report](benchmarks/index.html) for ARM64 and x86-64.
+The [external suite](../bench/rebar/README.md) compares four dynamic engines on
+50 selected rebar workloads and two static engines on a shared subset of 17.
+It includes a standalone byte-mode KLV runner. The
+[eleven synthetic microbenchmarks](../bench/comparison/README.md) separately
+compare rexc with CTRE, PCRE2-JIT, RE2, Vectorscan, Rust regex and
+`std::regex`. The [assembly analysis](benchmarks/assembly.md) connects
+the measurements with compiler output and operation counts.
+
+For one-off runtime patterns, try `rexc::Backend::portable`. For repeated
+checks, compile once and reuse the result. The [cost comparison](benchmarks/index.html#cost)
+estimates how many successful tests recover the cost of code generation.
+
+The [compilation benchmark](../bench/compile.cc) measures warm compilation
+latency, C++ heap allocations and generated instruction bytes separately
+from matching. See the [JIT results](benchmarks/index.html#cost).
+
+## Documentation
+
+Use Python 3.11 or later with Markdown 3.8.2 installed. From the repository
+root, regenerate the HTML report and run the site builder.
+
+```sh
+python3 -B bench/comparison/report.py
+python3 tools/site.py
+```
+
+The builder compiles and runs every C++ example in the README and API reference,
+checks local links, and writes the static site to `build/site/`. CI publishes
+that directory to GitHub Pages after the native, Wasm and documentation jobs
+pass on `main`.

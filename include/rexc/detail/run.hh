@@ -1,0 +1,249 @@
+#pragma once
+#include <algorithm>
+#include <iterator>
+#include <optional>
+
+#include "sequence.hh"
+
+namespace rexc::detail {
+
+enum class Mode { full, prefix, search };
+using Capture = std::optional<View>;
+
+constexpr bool test(const auto& p, View text) {
+  int state = 0;
+  for (unsigned char c : text) state = p.edges[state * p.width + p.classes[c]];
+  return p.rows[state].accept;
+}
+
+// A single path has fixed width. Capture offsets are independent of input,
+// so materialize the views only after verifying a window.
+constexpr void straight_match(const auto& p, View text, Mode mode, size_t start,
+                              Capture* out, Filter filter) {
+  if (text.size() < p.length || (mode == Mode::full && text.size() != p.length))
+    return;
+  auto last = mode == Mode::search ? text.size() - p.length : 0;
+  for (size_t i = start; i <= last; ++i) {
+    if (mode == Mode::search) {
+      i = filter.next(text, i, last);
+      if (i == View::npos) return;
+    }
+    size_t pos = i;
+    int pc = p.entry;
+    while (pc) {
+      auto n = p.code[pc];
+      if (n.op == Op::byte &&
+          !p.sets[n.a].has(static_cast<unsigned char>(text[pos++])))
+        break;
+      if ((n.op == Op::begin && pos != 0) ||
+          (n.op == Op::end && pos != text.size()))
+        break;
+      pc = n.b;
+    }
+    if (pc) continue;
+    out[0] = text.substr(i, p.length);
+    if (p.names.size() > 1) {
+      size_t opens[33]{};
+      pos = i;
+      for (int j = p.entry; j; j = p.code[j].b) {
+        auto n = p.code[j];
+        if (n.op == Op::byte) ++pos;
+        if (n.op == Op::save) {
+          auto id = n.a / 2;
+          if (n.a % 2 == 0)
+            opens[id] = pos;
+          else
+            out[id] = text.substr(opens[id], pos - opens[id]);
+        }
+      }
+    }
+    return;
+  }
+}
+
+// A single repeated class can be scanned in runs without a thread list.
+constexpr void scan_class(const auto& set, size_t minimum, View text, Mode mode,
+                          size_t start, Capture* out) {
+  while (start <= text.size()) {
+    size_t end = start;
+    while (end < text.size() && set.has(static_cast<unsigned char>(text[end])))
+      ++end;
+    if (end - start >= minimum && (mode != Mode::full || end == text.size())) {
+      out[0] = text.substr(start, end - start);
+      return;
+    }
+    if (mode != Mode::search || end == text.size()) return;
+    start = end + 1;
+  }
+}
+
+constexpr void scan_run(const auto& p, View text, Mode mode, size_t start,
+                        Capture* out) {
+  scan_class(p.sets[p.run_set], p.minimum, text, mode, start, out);
+}
+
+// Ordered Thompson simulation. The first path reaching an instruction
+// dominates all later paths there, including starts at later offsets.
+template <class P>
+struct Runner {
+  const P& p;
+  View text;
+  Mode mode;
+  size_t* banks;
+  Capture* output;
+  size_t stride;
+  size_t pos;
+  int pending[2][limit];
+  size_t visited[limit]{};
+  int bank = 0, count = 0;
+  bool found = false;
+
+  constexpr bool visit(int pc, size_t* regs) {
+    if (visited[pc] == pos + 1) return false;
+    visited[pc] = pos + 1;
+    auto n = p.code[pc];
+    switch (n.op) {
+      case Op::accept:
+        if (mode == Mode::full && pos != text.size()) return false;
+        found = true;
+        output[0] = text.substr(regs[0], pos - regs[0]);
+        for (size_t i = 2; i < stride; i += 2) {
+          if (regs[i] == View::npos || regs[i + 1] < regs[i] ||
+              regs[i + 1] == View::npos)
+            output[i / 2].reset();
+          else
+            output[i / 2] = text.substr(regs[i], regs[i + 1] - regs[i]);
+        }
+        return true;
+      case Op::begin:
+        return pos == 0 && visit(n.b, regs);
+      case Op::end:
+        return pos == text.size() && visit(n.b, regs);
+      case Op::alt:
+        return visit(n.a, regs) || visit(n.b, regs);
+      case Op::save: {
+        auto old = regs[n.a];
+        regs[n.a] = pos;
+        bool stop = visit(n.b, regs);
+        regs[n.a] = old;
+        return stop;
+      }
+      case Op::byte:
+        if (pos < text.size() &&
+            p.sets[n.a].has(static_cast<unsigned char>(text[pos]))) {
+          std::copy_n(regs, stride,
+                      banks + ((1 - bank) * p.code.size() + count) * stride);
+          pending[1 - bank][count++] = n.b;
+        }
+        return false;
+      default:
+        return false;
+    }
+  }
+
+  constexpr void run(Candidate candidate) {
+    size_t initial[66];
+    std::fill_n(initial, stride, View::npos);
+    for (;; ++pos) {
+      if (!count && !found && mode == Mode::search) {
+        pos = candidate.next(p, text, pos);
+        if (pos == View::npos) return;
+      }
+      int active = count;
+      count = 0;
+      // A candidate suppresses new starts while higher priority paths
+      // continue (e.g. the consuming arm of a greedy repetition).
+      for (int i = 0; i < active; ++i)
+        if (visit(pending[bank][i], banks + (bank * p.code.size() + i) * stride))
+          break;
+      if (!found && (mode == Mode::search || pos == 0)) {
+        initial[0] = pos;
+        visit(p.entry, initial);
+      }
+      if (pos == text.size() || (!count && (found || mode != Mode::search)))
+        return;
+      bank = 1 - bank;
+    }
+  }
+};
+
+template <class P>
+constexpr void execute(const P& p, View text, Mode mode, size_t start,
+                       size_t* scratch, Capture* out, Candidate candidate = {}) {
+  if (start > text.size()) return;
+  Runner<P>{p, text, mode, scratch, out, 2 * p.names.size(), start, {}}.run(
+      candidate);
+}
+
+// Keep the large NFA state and register banks out of the fast stack frame.
+template <size_t N>
+[[gnu::noinline]] constexpr void simulate(const auto& p, View text, Mode mode,
+                                          size_t start, Capture* out,
+                                          Candidate candidate) {
+  size_t scratch[N];
+  execute(p, text, mode, start, scratch, out, candidate);
+}
+
+constexpr size_t lookup(View pattern, const auto& names, View name) {
+  for (size_t i = 1; i < names.size(); ++i) {
+    auto n = names[i];
+    if (n.length && pattern.substr(n.offset, n.length) == name) return i;
+  }
+  return names.size();
+}
+
+template <class Regex>
+struct Range {
+  Regex regex;
+  View text;
+
+  struct Iterator {
+    using value_type = decltype(regex.match(text));
+    using difference_type = std::ptrdiff_t;
+    using iterator_concept = std::input_iterator_tag;
+    const Range* range;
+    value_type current;
+
+    constexpr const value_type& operator*() const { return current; }
+
+    constexpr bool operator==(std::default_sentinel_t) const { return !current; }
+
+    constexpr Iterator& operator++() {
+      View s = range->text, v = current.view();
+      size_t end = s.empty() ? 0 : size_t(v.data() - s.data()) + v.size();
+      if (v.empty() && end == s.size())
+        current = {};
+      else
+        current = range->regex.search_from(s, end + v.empty());
+      return *this;
+    }
+
+    constexpr void operator++(int) { ++*this; }
+  };
+
+  constexpr Iterator begin() const { return {this, regex.search(text)}; }
+
+  constexpr std::default_sentinel_t end() const { return {}; }
+};
+
+template <class R>
+struct Operations {
+  constexpr auto match(View s) const { return self().run(s, Mode::full, 0); }
+
+  constexpr auto prefix(View s) const { return self().run(s, Mode::prefix, 0); }
+
+  constexpr auto search(View s) const { return search_from(s, 0); }
+
+  constexpr auto search_from(View s, size_t start) const {
+    return self().run(s, Mode::search, start);
+  }
+
+  constexpr auto find_all(View s) const { return Range<R>{self(), s}; }
+
+  constexpr bool operator()(View s) const { return self().test(s); }
+
+ private:
+  constexpr const R& self() const { return static_cast<const R&>(*this); }
+};
+
+}  // namespace rexc::detail

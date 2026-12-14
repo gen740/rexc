@@ -1,0 +1,43 @@
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
+#include <cassert>
+#include <cstdlib>
+#include <new>
+#include <rexc/rexc.hh>
+
+static std::size_t allocations;
+
+void* operator new(std::size_t n) {
+  ++allocations;
+  if (void* p = std::malloc(n ? n : 1)) return p;
+  throw std::bad_alloc{};
+}
+
+void operator delete(void* p) noexcept { std::free(p); }
+
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+
+int main() {
+  auto start = allocations;
+  auto direct = rexc::compile("ERROR-[0-9]{4}");
+  assert(direct && direct->search("msg ERROR-1234"));
+  assert(allocations - start == 1);  // shared ownership only
+
+  constexpr auto small = rexc::regex<"(?<a>a+)(b+)">;
+  auto dynamic = rexc::compile("(?<a>a+)(b+)");
+  auto many = rexc::compile("(a)(b)(c)(d)(e)(f)(g)(h)(i+)");
+  rexc::Captures caps;
+  assert(many->search("abcdefghi", caps));
+  auto before = allocations;
+  for (int i = 0; i < 100; ++i) {
+    assert(small.test("aaab"));
+    assert(small.match("aaab").group<"a">() == "aaa");
+    assert(dynamic->test("aaab"));
+    assert(dynamic->search("!aaab")["a"] == "aaa");
+    assert(many->search("abcdefghii", caps)[9] == "ii");
+    for (auto m : dynamic->find_all("ab!ab")) assert(m[2] == "b");
+    for (auto m : small.find_all("ab!ab")) assert(m[2] == "b");
+  }
+  assert(allocations == before);
+}

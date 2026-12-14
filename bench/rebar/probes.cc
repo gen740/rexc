@@ -1,0 +1,22 @@
+#include <rexc/rexc.hh>
+using S = std::string_view;
+
+S mailbox(S text) {
+  return rexc::regex<R"([a-z0-9._%+\-]+@[a-z0-9\-]+\.[a-z]+)">.search(text).view();
+}
+
+S link_span(S text) {
+  return rexc::regex<R"(https?://[a-z0-9.\-]+/[a-z0-9/_\-]+)">.search(text).view();
+}
+
+S person(S text) {
+  return rexc::regex<R"(Sherlock\s+Holmes)">.search(text).view();
+}
+
+auto access_fields(S text) {
+  return rexc::regex<R"log(([0-9.]+) - - \[[^\]]+\] "([A-Z]+) ([^ ]+) HTTP/1\.1" [0-9]{3} [0-9]+)log">.match(text);
+}
+
+S dynamic_search(const rexc::Regex& re, S text) {
+  return re.search(text).view();
+}

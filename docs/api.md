@@ -1,0 +1,157 @@
+# API reference
+
+Include `<rexc/rexc.hh>` and compile with C++20. All inputs are
+`std::string_view` values. Offsets and lengths count bytes.
+
+## Creating a pattern
+
+- **Static** — `rexc::regex<"pattern">` is an inline constexpr variable of
+  type `rexc::StaticRegex<"pattern">`. Invalid patterns fail during constant
+  evaluation. Matching and capture lookup can run at compile time.
+- **Dynamic** — `rexc::compile(pattern, backend)` returns a `rexc::Result`.
+  Check it with `if (re)` before using `*re` or `re->`. On failure,
+  `re.error()` returns a `rexc::Error` with a byte offset and diagnostic.
+  Copying a compiled `rexc::Regex` shares the compiled program.
+- **Backend** — `rexc::Backend::automatic` is the default. It attempts
+  native code generation when supported. `rexc::Backend::portable` skips
+  generation and keeps eligible SIMD scans. `re->jit_enabled()` indicates
+  whether native code exists. `re->code_size()` gives the emitted byte count.
+  A specialized scan may handle an operation even when JIT is enabled.
+
+```cpp
+#include <iostream>
+#include <rexc/rexc.hh>
+
+int main(int argc, char** argv) {
+  if (argc != 3) return 2;
+  auto re = rexc::compile(argv[1], rexc::Backend::portable);
+  if (!re) {
+    auto err = re.error();
+    std::cerr << err.offset << ": " << err.detail << '\n';
+    return 2;
+  }
+  for (auto m : re->find_all(argv[2])) std::cout << m.view() << '\n';
+}
+```
+
+## Matching
+
+Use the same operations with a static pattern or a dynamically compiled one.
+In the table, `re` is either a `rexc::regex<...>` object or the dereferenced
+result of a successful call to `rexc::compile`.
+
+| Operation | Result |
+| --- | --- |
+| `re.match(s)` | A match covering the entire input |
+| `re.prefix(s)` | A match starting at the first byte |
+| `re.search(s)` | The leftmost match |
+| `re.search_from(s, offset)` | Start searching at a byte offset, keeping anchors relative to the original input |
+| `re.capture_count()` | Number of capturing groups, excluding group 0 |
+| `re.find_all(s)` | An input range of non-overlapping matches in order |
+| `re.test(s)` or `re(s)` | A Boolean indicating a full match, without computing captures |
+
+The free functions `rexc::match(re, s)`, `rexc::prefix(re, s)`,
+`rexc::search(re, s)`, `rexc::find_all(re, s)` and `rexc::test(re, s)` accept
+either kind of expression. A search offset past the end yields no match.
+
+In a HOSQ pipeline, use
+`hosq::validate::predicate<rexc::regex<"[A-Z]{2}">>` to validate a two-letter
+code. See the [JSON integration test](../tests/hosq.cc).
+
+### Captures and lifetimes
+
+- Use `if (auto m = ...)` to check for success. An empty match counts as a
+  success. Both `m.view()` and group 0 refer to the entire match. Capture
+  groups are numbered from 1 in order of opening parenthesis.
+- For static patterns, `m.group<1>()`, `m.group<"year">()`, and structured
+  bindings yield `std::string_view` values. A group that did not participate
+  yields an empty view. An invalid index or name is a compile-time error.
+- `m[i]` and the name lookup `m["name"]` return
+  `std::optional<std::string_view>`. An unknown or unmatched group yields
+  `std::nullopt`.
+- **Matches and ranges borrow the input.** Keep the input buffer alive and
+  unchanged while using them. Dynamic matches share ownership of the compiled
+  pattern and its group names. You can discard the original pattern string
+  after compilation.
+
+A successful empty capture and a missing capture are distinct.
+
+```cpp
+#include <rexc/rexc.hh>
+
+int main() {
+  constexpr auto fields = rexc::regex<"(?<first>a)?(?<second>b*)">;
+  constexpr auto m = fields.match("");
+  static_assert(m && !m["first"]);
+  static_assert(m["second"].has_value() && m["second"]->empty());
+  static_assert(fields.capture_count() == 2);
+}
+```
+
+### Reusing capture storage
+
+Static matches store all offsets or views inline. A dynamic `rexc::Match`
+stores up to eight groups plus group zero inline. For larger patterns,
+`re->search(text, caps)` reuses a `rexc::Captures` object's storage after
+it has grown to fit. A borrowed result and all its copies become invalid
+when you reuse or destroy `caps`. Each concurrent search needs its own
+scratch object.
+
+```cpp
+#include <rexc/rexc.hh>
+
+int main() {
+  auto re = rexc::compile("(a)(b)(c)(d)(e)(f)(g)(h)(?<tail>i+)");
+  if (!re) return 1;
+  rexc::Captures caps;
+  for (auto text : {"abcdefghi", "abcdefghii"}) {
+    auto m = re->search(text, caps);
+    if (!m || !m["tail"]) return 1;
+  }
+}
+```
+
+### Match order
+
+Alternatives take priority from left to right, and repetitions are greedy.
+For example, with pattern `a|ab` and input `ab`, `prefix` returns `a` and
+`match` returns `ab`.
+
+After an empty match, `find_all` advances by one byte. An empty match at the
+end of the input ends the iteration. Anchors always refer to the original
+input.
+
+## Pattern syntax
+
+Matching operates on bytes. Character shorthands and group names use ASCII.
+Use `a|b` for alternation and `ab` for concatenation.
+
+| Syntax | Meaning |
+| --- | --- |
+| `(?i)` | ASCII case-insensitive matching at the start of the pattern |
+| `\xHH` | Byte specified by two hexadecimal digits |
+| `[[:alpha:]]` | ASCII classes include `alpha`, `alnum`, `digit`, `lower`, `upper` and `space` |
+| `.` | Any byte except LF |
+| `^`, `$` | Start and end of the input |
+| `[abc]`, `[a-z]`, `[^a-z]` | Character classes, ranges, and negated classes |
+| `\d`, `\w`, `\s` | Digit, word character, and whitespace |
+| `\D`, `\W`, `\S` | Complements of the corresponding lowercase classes |
+| `\n`, `\r`, `\t`, `\0` | LF, CR, tab, and NUL |
+| `\.`, `\*` | Examples of escaped punctuation |
+| `ab` | Concatenation |
+| `(...)`, `(?:...)`, `(?<name>...)` | Capturing, non-capturing, and named groups |
+| `*`, `+`, `?`, `{n}`, `{n,}`, `{n,m}` | Greedy repetition |
+
+Backreferences, lookahead, lookbehind, lazy quantifiers, and Unicode character
+properties are unsupported.
+
+### Compilation limits
+
+A pattern can have up to 32 capture groups and 63 levels of nested parentheses.
+The syntax tree and expanded instruction sequence each have a limit of 256
+entries. The DFA can have up to 512 states. The compiler also limits the
+number of expansion steps.
+
+For dynamic patterns, `error().offset` gives the byte offset of a syntax or
+resource-limit error and `error().detail` explains the cause. Static patterns
+are also subject to the C++ compiler's constant evaluation limits.

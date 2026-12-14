@@ -1,0 +1,157 @@
+"""Independent workload tables for the self-contained report."""
+
+from collections import defaultdict
+from html import escape
+from statistics import geometric_mean, median
+
+DYNAMIC = {
+    "rexc": "rexc dynamic",
+    "pcre2": "PCRE2-JIT",
+    "re2": "RE2",
+    "rust": "Rust regex",
+}
+STATIC = {"static": "rexc static", "ctre": "CTRE"}
+
+
+def samples(rows, cases):
+    raw = defaultdict(dict)
+    for r in rows:
+        assert r["status"] == "ok", "A timed-out run cannot be ranked"
+        key = r["name"], r["engine"]
+        i = int(r["round"])
+        assert i not in raw[key]
+        raw[key][i] = int(r["elapsed_ns"]) / int(r["loops"])
+    assert set(raw) == {
+        (k, e)
+        for k, c in cases.items()
+        for e in (list(DYNAMIC) + (list(STATIC) if c["static"] == "1" else []))
+    }
+    assert all(
+        sorted(s) == list(range(1, 8)) and min(s.values()) > 0 for s in raw.values()
+    )
+    return {k: median(s.values()) for k, s in raw.items()}
+
+
+def render(hosts, read, stats, duration, table, cells):
+    cases = {r["name"]: r for r in read("external-cases.csv")}
+    assert len(cases) == 50
+    trace = {r["case"]: r for r in read("trace.csv")}
+    assert set(trace) == set(cases)
+    overview, scans, memory = "", "", ""
+    for arch, cpu, prefix in hosts:
+        old = samples(read(prefix + "external-before.csv"), cases)
+        times = samples(read(prefix + "external.csv"), cases)
+        overview += f'<div class="{arch}"><h3>{cpu}</h3>'
+        for kind, engines in [("Dynamic", DYNAMIC), ("Static", STATIC)]:
+            keys = [k for k in cases if (k, next(iter(engines))) in times]
+            best = {k: min(times[k, e] for e in engines) for k in keys}
+            avg = {
+                e: geometric_mean(times[k, e] / best[k] for k in keys) for e in engines
+            }
+            overview += (
+                f'<h3>{kind} · {len(keys)} shared cases</h3><div class="scores">'
+            )
+            for e in sorted(engines, key=avg.get):
+                wins = sum(times[k, e] == best[k] for k in keys)
+                overview += f"<div><b>{engines[e]}</b><strong>{avg[e]:.2f}×</strong><small>Lowest median in {wins} of {len(keys)}</small></div>"
+            overview += "</div>"
+            rows = ""
+            for k in keys:
+                c = cases[k]
+                rows += (
+                    f'<tr><th scope="row">{k}<small>{c["suite"].split("/")[-1]} · {c["model"]}</small>'
+                    f"<code>{escape(c['pattern'])}</code></th><td>{int(c['bytes']):,}</td><td>{int(c['expected']):,}</td>"
+                )
+                for e in engines:
+                    val = times[k, e]
+                    css = ' class="win"' if val == best[k] else ""
+                    rows += f"<td{css}>{duration(val)}<small>{val / best[k]:.2f}×</small></td>"
+                rows += "</tr>"
+            overview += f"<details><summary>Inspect all {len(keys)} {kind.lower()} workloads</summary>"
+            overview += (
+                table(
+                    ["Name and pattern", "Bytes", "Expected"] + list(engines.values()),
+                    rows,
+                )
+                + "</details>"
+            )
+        gaps = sorted(
+            (k for k in cases),
+            key=lambda k: times[k, "rexc"] / min(times[k, e] for e in DYNAMIC),
+            reverse=True,
+        )
+        overview += "<h3>Largest remaining gaps · dynamic</h3>"
+        rows = ""
+        for k in gaps[:5]:
+            fastest = min(DYNAMIC, key=lambda e: times[k, e])
+            t = times[k, "rexc"]
+            rows += cells(
+                k,
+                [
+                    duration(t),
+                    DYNAMIC[fastest],
+                    duration(times[k, fastest]),
+                    f"{t / times[k, fastest]:.1f}×",
+                    f"{int(trace[k]['visits']):,}",
+                    f"{int(trace[k]['copies']):,}",
+                ],
+            )
+        overview += table(
+            ["Case", "rexc", "Fastest", "Best time", "Ratio", "NFA visits", "Copies"],
+            rows,
+        )
+        overview += f'<p><a href="{prefix}external.csv">Seven rounds ↓</a> · <a href="{prefix}external-before.csv">Before optimization ↓</a></p></div>'
+        baseline = defaultdict(list)
+        for r in read(prefix + "pre-scan.csv"):
+            baseline[r["case"], r["engine"]].append(float(r["ns_per_input"]))
+        rows = ""
+
+        def delta(a, b):
+            return [duration(a), duration(b), f"<b>{a / b:.2f}×</b>"]
+
+        for k in ["access", "email", "url"]:
+            values = []
+            for e in ["rexc static", "rexc dynamic"]:
+                assert len(baseline[k, e]) == 9
+                values += delta(median(baseline[k, e]), stats[arch, k, e][1])
+            rows += cells(k, values)
+        scans += f'<div class="{arch}"><h3>{cpu} · Synthetic extraction</h3>'
+        scans += table(
+            [
+                "Case",
+                "Static before",
+                "After",
+                "Speedup",
+                "Dynamic before",
+                "After",
+                "Speedup",
+            ],
+            rows,
+        )
+        scans += f'<a href="{prefix}pre-scan.csv">Earlier microbenchmarks ↓</a>'
+        rows = ""
+        for k in cases:
+            a, b = old[k, "rexc"], times[k, "rexc"]
+            rows += cells(k, delta(a, b))
+        scans += (
+            "<details><summary>All 50 dynamic changes, including regressions</summary>"
+        )
+        scans += (
+            table(["External case", "Before", "After", "Speedup"], rows)
+            + "</details></div>"
+        )
+        rss = defaultdict(list)
+        for r in read(prefix + "memory.csv"):
+            rss[r["case"], r["engine"]].append(int(r["peak_bytes"]) / 1048576)
+        assert len(rss) == 20 and all(len(v) == 3 for v in rss.values())
+        rows = ""
+        for k in ("literal", "name-sherlock", "words", "email", "uri"):
+            rows += cells(
+                k,
+                [f"{int(cases[k]['bytes']):,}"]
+                + [f"{median(rss[k, e]):.2f}" for e in DYNAMIC],
+            )
+        memory += f'<div class="{arch}"><h3>{cpu} · Peak resident memory in MiB</h3>'
+        memory += table(["Case", "Input bytes"] + list(DYNAMIC.values()), rows)
+        memory += f'<a href="{prefix}memory.csv">Memory samples ↓</a></div>'
+    return overview, scans, memory

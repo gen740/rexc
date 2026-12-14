@@ -1,0 +1,780 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rexc · Regex performance on ARM64 and x86-64</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#152940;--sub:#4d6378;--line:#dce4ea;--green:#007762;--blue:#3159c5;--paper:#f6f8fa}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main,nav{width:min(1150px,94%);margin:auto}
+nav,.sectiontitle,.actions{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+nav{height:64px;font-size:14px}nav strong{font:800 24px monospace;letter-spacing:-1px}nav a{margin-left:18px}
+a{color:var(--blue);text-underline-offset:4px;text-decoration-thickness:1px}
+header{background:#11283c;color:white;padding:36px 0 38px}
+header>div{width:min(1150px,94%);margin:auto}
+header p{color:#c9d9e7;margin:8px 0 0}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(30px,4vw,48px);letter-spacing:-.045em;line-height:1.15}
+h2{font-size:23px;letter-spacing:-.035em}h3{font-size:16px;margin:16px 0 4px}
+small,.kicker{display:block;font-size:12px;color:var(--sub);font-weight:500}
+.kicker{color:#86e4c6;letter-spacing:.14em;text-transform:uppercase;font-weight:700;margin-bottom:12px}
+.notes{display:grid;grid-template-columns:repeat(3,1fr);gap:26px;margin:26px 0}
+.notes div{padding-left:16px;border-left:3px solid var(--green)}
+.notes div:nth-child(2){border-color:var(--blue)}.notes div:last-child{border-color:#cc7824}
+.notes b{display:block;margin-bottom:4px}
+section,article{background:white;border:1px solid var(--line);border-radius:14px;padding:clamp(15px,2.6vw,32px);margin:18px 0;scroll-margin-top:16px}
+section p,article p,footer{color:var(--sub);margin:12px 0}
+section:target{border-color:var(--blue)}
+em{color:var(--green);font:600 15px monospace;margin-right:14px}
+code{display:inline-block;max-width:100%;overflow-wrap:anywhere;background:#edf2f5;border-radius:5px;padding:4px 9px;font:14px/1.6 monospace;margin-top:10px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;min-width:860px;width:100%;text-align:right;font-size:14px}
+td,th{padding:11px 9px;border-bottom:1px solid var(--line)}
+th:first-child{text-align:left;position:sticky;left:0;background:white;white-space:nowrap}
+thead tr:first-child th{text-transform:uppercase;letter-spacing:.1em;font-size:11px;text-align:center;color:var(--sub);background:#f0f4f7}
+thead a{display:block;text-decoration:none}thead a:hover{text-decoration:underline}
+th:nth-child(4),th:nth-child(5),td:nth-child(4),td:nth-child(5){border-left:1px solid var(--line)}
+.win{background:#d9f5e9;color:#075e49;font-weight:750}
+.static{--accent:var(--green)}.dynamic{--accent:var(--blue)}.other{--accent:#8599ae}
+.static th,.dynamic th,.static b,.dynamic b{color:var(--accent)}
+button{border:1px solid var(--line);font:inherit;color:var(--ink);padding:7px 12px;background:white;cursor:pointer;border-radius:7px}
+button[aria-pressed=true]{color:white;background:var(--ink);border-color:var(--ink)}
+.ratio,.relative .time{display:none}.relative .ratio{display:inline}
+.bar{display:grid;grid-template-columns:140px minmax(0,1fr) 105px 110px 180px;align-items:center;gap:12px;padding:7px 0;text-align:right;font-size:14px}
+.bar b,.bar div{text-align:left}.track{background:#eff3f6;height:14px;border-radius:3px;overflow:hidden}
+i{display:block;background:var(--accent);height:100%}
+.labels,.spread{font-size:12px;color:var(--sub)}.labels{border-bottom:1px solid var(--line);margin-bottom:4px}
+footer{padding:12px 0 28px}
+@media(max-width:880px){.bar{grid-template-columns:116px 1fr 90px 95px}.spread{grid-column:1/-1;text-align:right}.bar:not(.labels) .spread:before{content:'Q1 – Q3 (ns)  '}.labels .spread{display:none}.notes{grid-template-columns:1fr;gap:14px}}
+@media(max-width:590px){.bar{gap:5px;font-size:12px}.labels div{font-size:0}.labels div:before{content:"Rate";font-size:11px}.labels{font-size:11px}nav a{margin-left:8px}h2{font-size:20px}.bar strong{font-size:11px}.actions{gap:5px}section{padding:12px}.bar{grid-template-columns:94px 1fr 68px 76px}}
+@media print{section{break-inside:avoid}body{background:white}table{min-width:0;font-size:10px}th,td{padding:5px}.actions,nav{display:none}*{print-color-adjust:exact}}
+body:not(.x86) .intel,body.x86 .arm{display:none}
+.stop{color:#a43814}
+.platform{background:var(--paper);position:sticky;top:0;z-index:4;padding:12px 0;border-bottom:1px solid var(--line)}
+.platform a{margin:0 5px}
+.platform .actions{gap:5px}
+article,section{scroll-margin-top:115px}
+@media(max-width:590px){.platform{position:static}article,section{scroll-margin-top:12px}}
+#overview table{min-width:1080px;font-size:13px}
+#overview td,#overview th{padding:10px 6px}
+#stress td,#cost td{white-space:nowrap}
+#stress .scroll,#cost .scroll{margin:10px 0}
+@media(max-width:700px){.platform{font-size:12px}.platform button{padding:6px}.platform .actions{flex-wrap:nowrap}.platform{gap:5px}nav{font-size:12px}}
+summary{cursor:pointer;color:var(--blue);font-weight:650;margin:16px 0}
+.scores{display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:10px;margin:10px 0}
+.scores div{background:var(--paper);border-radius:8px;padding:14px}
+.scores div:first-child{background:#e0f6ee}
+.scores strong{display:block;font-size:26px;line-height:1.4}
+#external details th:first-child{max-width:320px;white-space:normal;overflow-wrap:anywhere}
+#external code{margin-top:3px;font-size:12px;text-align:left}
+#external td,#assembly td{white-space:nowrap}
+#external details .scroll{max-height:65vh}
+#external thead th{position:sticky;top:0;z-index:1}
+#external thead th:first-child{z-index:2}
+#external table,#assembly table{min-width:730px}
+#assembly .notes{margin:18px 0}
+@media(max-width:600px){#external details th:first-child{max-width:150px}.scores{grid-template-columns:1fr 1fr}.scores div{padding:9px}}
+</style>
+<nav><strong>rexc</strong><div><a href="#external">Results</a><a href="#cost">Compile</a><a href="#stress">Stress</a><a href="#method">Method</a></div></nav>
+<header><div><div class="kicker">Performance report · 14 December 2026</div>
+<h1>Regex performance by workload</h1>
+<p>ARM64 and x86-64 &nbsp; / &nbsp; C++20 &nbsp; / &nbsp; 50 rebar cases &nbsp; / &nbsp; 11 microbenchmarks &nbsp; / &nbsp; compilation and stress</p></div></header>
+<main>
+<div class="sectiontitle platform">
+<div class="actions"><button aria-pressed="true" onclick="platform(false)">Apple M3 Max · ARM64</button>
+<button aria-pressed="false" onclick="platform(true)">Intel i9-9880H · x86-64</button></div>
+<div><a href="#external">Rebar</a> · <a href="#assembly">Assembly</a> · <a href="#overview">Micro</a> · <a href="#cost">JIT cost</a> · <a href="#memory">Memory</a></div></div>
+<article id="external">
+<div class="sectiontitle"><h2>Independent workloads</h2><a href="external-cases.csv">Cases and expected results ↓</a></div>
+<p>Each score is the geometric mean of the engine’s time divided by the fastest median in each shared case. Lower is better. A score of 1.00× means the engine led every case. Compare scores within a group only.</p>
+<p>These selected <a href="https://github.com/BurntSushi/rebar/tree/463d00f31887e84c38467805b9e3122c314b9521/benchmarks/definitions">rebar definitions</a> cover English prose, source code, synthetic needles and adversarial inputs. Each case contributes equally, including related variants. The subset emphasizes byte-oriented search and iteration. It cannot establish a general engine ranking.</p>
+<div class="arm"><h3>Apple M3 Max</h3><h3>Dynamic · 50 shared cases</h3><div class="scores"><div><b>Rust regex</b><strong>1.23×</strong><small>Lowest median in 30 of 50</small></div><div><b>PCRE2-JIT</b><strong>3.58×</strong><small>Lowest median in 9 of 50</small></div><div><b>rexc dynamic</b><strong>4.99×</strong><small>Lowest median in 8 of 50</small></div><div><b>RE2</b><strong>5.97×</strong><small>Lowest median in 3 of 50</small></div></div><details><summary>Inspect all 50 dynamic workloads</summary><div class="scroll" tabindex="0"><table><thead><tr><th>Name and pattern</th><th>Bytes</th><th>Expected</th><th>rexc dynamic</th><th>PCRE2-JIT</th><th>RE2</th><th>Rust regex</th></tr></thead><tbody><tr><th scope="row">name-sherlock<small>sherlock · count-spans</small><code>Sherlock</code></th><td>594,933</td><td>776</td><td>20.42 µs<small>1.16×</small></td><td>23.70 µs<small>1.34×</small></td><td>23.91 µs<small>1.36×</small></td><td class="win">17.63 µs<small>1.00×</small></td></tr><tr><th scope="row">name-holmes<small>sherlock · count-spans</small><code>Holmes</code></th><td>594,933</td><td>2,766</td><td>26.25 µs<small>1.12×</small></td><td>26.17 µs<small>1.11×</small></td><td>48.56 µs<small>2.06×</small></td><td class="win">23.52 µs<small>1.00×</small></td></tr><tr><th scope="row">name-sherlock-holmes<small>sherlock · count-spans</small><code>Sherlock Holmes</code></th><td>594,933</td><td>1,365</td><td>20.36 µs<small>1.17×</small></td><td>20.77 µs<small>1.19×</small></td><td>25.29 µs<small>1.45×</small></td><td class="win">17.38 µs<small>1.00×</small></td></tr><tr><th scope="row">name-sherlock-casei<small>sherlock · count-spans</small><code>(?i)Sherlock</code></th><td>594,933</td><td>816</td><td>618.1 µs<small>10.03×</small></td><td>121.3 µs<small>1.97×</small></td><td>172.7 µs<small>2.80×</small></td><td class="win">61.61 µs<small>1.00×</small></td></tr><tr><th scope="row">name-whitespace<small>sherlock · count-spans</small><code>Sherlock\s+Holmes</code></th><td>594,933</td><td>1,461</td><td>23.33 µs<small>1.14×</small></td><td class="win">20.45 µs<small>1.00×</small></td><td>25.88 µs<small>1.27×</small></td><td>21.47 µs<small>1.05×</small></td></tr><tr><th scope="row">name-alt1<small>sherlock · count-spans</small><code>Sherlock|Street</code></th><td>594,933</td><td>1,142</td><td>40.57 µs<small>2.20×</small></td><td>48.97 µs<small>2.66×</small></td><td>29.64 µs<small>1.61×</small></td><td class="win">18.43 µs<small>1.00×</small></td></tr><tr><th scope="row">name-alt2<small>sherlock · count-spans</small><code>Sherlock|Holmes</code></th><td>594,933</td><td>3,542</td><td>71.49 µs<small>1.22×</small></td><td class="win">58.79 µs<small>1.00×</small></td><td>1.02 ms<small>17.35×</small></td><td>75.57 µs<small>1.29×</small></td></tr><tr><th scope="row">name-alt3<small>sherlock · count-spans</small><code>Sherlock|Holmes|Watson|Irene|Adler|John|Baker</code></th><td>594,933</td><td>4,507</td><td>361.4 µs<small>4.37×</small></td><td>317.2 µs<small>3.83×</small></td><td>1.03 ms<small>12.39×</small></td><td class="win">82.79 µs<small>1.00×</small></td></tr><tr><th scope="row">name-alt4<small>sherlock · count-spans</small><code>Sher[a-z]+|Hol[a-z]+</code></th><td>594,933</td><td>3,686</td><td>3.92 ms<small>65.28×</small></td><td class="win">60.12 µs<small>1.00×</small></td><td>1.01 ms<small>16.78×</small></td><td>77.46 µs<small>1.29×</small></td></tr><tr><th scope="row">name-alt5<small>sherlock · count-spans</small><code>Sherlock|Holmes|Watson</code></th><td>594,933</td><td>4,028</td><td>96.26 µs<small>1.23×</small></td><td>452.4 µs<small>5.76×</small></td><td>1.03 ms<small>13.13×</small></td><td class="win">78.55 µs<small>1.00×</small></td></tr><tr><th scope="row">no-match-uncommon<small>sherlock · count-spans</small><code>zqj</code></th><td>594,933</td><td>0</td><td class="win">13.15 µs<small>1.00×</small></td><td>15.99 µs<small>1.22×</small></td><td>13.40 µs<small>1.02×</small></td><td>15.41 µs<small>1.17×</small></td></tr><tr><th scope="row">no-match-common<small>sherlock · count-spans</small><code>aqj</code></th><td>594,933</td><td>0</td><td>414.2 µs<small>26.69×</small></td><td>16.04 µs<small>1.03×</small></td><td>359.1 µs<small>23.14×</small></td><td class="win">15.52 µs<small>1.00×</small></td></tr><tr><th scope="row">no-match-really-common<small>sherlock · count-spans</small><code>aei</code></th><td>594,933</td><td>0</td><td>429.1 µs<small>26.42×</small></td><td class="win">16.24 µs<small>1.00×</small></td><td>363.8 µs<small>22.40×</small></td><td>20.05 µs<small>1.23×</small></td></tr><tr><th scope="row">the-lower<small>sherlock · count-spans</small><code>the</code></th><td>594,933</td><td>21,654</td><td>650.3 µs<small>4.47×</small></td><td>211.5 µs<small>1.45×</small></td><td>797.3 µs<small>5.48×</small></td><td class="win">145.6 µs<small>1.00×</small></td></tr><tr><th scope="row">the-upper<small>sherlock · count-spans</small><code>The</code></th><td>594,933</td><td>2,223</td><td>28.76 µs<small>1.05×</small></td><td>30.24 µs<small>1.10×</small></td><td>59.09 µs<small>2.15×</small></td><td class="win">27.43 µs<small>1.00×</small></td></tr><tr><th scope="row">the-casei<small>sherlock · count-spans</small><code>(?i)the</code></th><td>594,933</td><td>23,961</td><td>889.7 µs<small>2.76×</small></td><td>324.1 µs<small>1.00×</small></td><td>663.5 µs<small>2.06×</small></td><td class="win">322.7 µs<small>1.00×</small></td></tr><tr><th scope="row">words<small>sherlock · count-spans</small><code>\w+</code></th><td>594,933</td><td>447,639</td><td>2.44 ms<small>1.17×</small></td><td class="win">2.09 ms<small>1.00×</small></td><td>7.08 ms<small>3.39×</small></td><td>5.14 ms<small>2.46×</small></td></tr><tr><th scope="row">before-holmes<small>sherlock · count-spans</small><code>\w+\s+Holmes</code></th><td>594,933</td><td>4,073</td><td class="win">34.22 µs<small>1.00×</small></td><td>1.62 ms<small>47.43×</small></td><td>1.01 ms<small>29.39×</small></td><td>40.80 µs<small>1.19×</small></td></tr><tr><th scope="row">before-after-holmes<small>sherlock · count-spans</small><code>\w+\s+Holmes\s+\w+</code></th><td>594,933</td><td>2,593</td><td class="win">33.27 µs<small>1.00×</small></td><td>1.61 ms<small>48.47×</small></td><td>991.7 µs<small>29.81×</small></td><td>39.38 µs<small>1.18×</small></td></tr><tr><th scope="row">repeated-class-negation<small>sherlock · count-spans</small><code>[a-q][^u-z]{13}x</code></th><td>594,933</td><td>2,130</td><td class="win">21.97 µs<small>1.00×</small></td><td>2.98 ms<small>135.66×</small></td><td>2.05 ms<small>93.14×</small></td><td>32.85 µs<small>1.50×</small></td></tr><tr><th scope="row">ing-suffix<small>sherlock · count-spans</small><code>[a-zA-Z]+ing</code></th><td>594,933</td><td>20,547</td><td>9.80 ms<small>57.50×</small></td><td>1.44 ms<small>8.43×</small></td><td>1.18 ms<small>6.95×</small></td><td class="win">170.4 µs<small>1.00×</small></td></tr><tr><th scope="row">ing-suffix-limited-space<small>sherlock · count-spans</small><code>\s[a-zA-Z]{0,12}ing\s</code></th><td>594,933</td><td>19,658</td><td>47.87 ms<small>287.06×</small></td><td>1.77 ms<small>10.63×</small></td><td>1.14 ms<small>6.85×</small></td><td class="win">166.7 µs<small>1.00×</small></td></tr><tr><th scope="row">quotes<small>sherlock · count-spans</small><code>[&quot;&#x27;][^&quot;&#x27;]{0,30}[?!.][&quot;&#x27;]</code></th><td>594,933</td><td>14,437</td><td>20.44 ms<small>97.46×</small></td><td>230.5 µs<small>1.10×</small></td><td>1.05 ms<small>5.01×</small></td><td class="win">209.7 µs<small>1.00×</small></td></tr><tr><th scope="row">literal<small>rsc · count-spans</small><code>y</code></th><td>51</td><td>1</td><td>23.02 ns<small>1.80×</small></td><td>18.85 ns<small>1.48×</small></td><td>72.38 ns<small>5.67×</small></td><td class="win">12.77 ns<small>1.00×</small></td></tr><tr><th scope="row">not-literal<small>rsc · count-spans</small><code>.y</code></th><td>51</td><td>2</td><td>25.52 ns<small>1.30×</small></td><td class="win">19.63 ns<small>1.00×</small></td><td>135.5 ns<small>6.90×</small></td><td>30.53 ns<small>1.56×</small></td></tr><tr><th scope="row">match-class<small>rsc · count-spans</small><code>[abcdw]</code></th><td>81</td><td>1</td><td>80.76 ns<small>4.40×</small></td><td>37.91 ns<small>2.07×</small></td><td>184.1 ns<small>10.03×</small></td><td class="win">18.36 ns<small>1.00×</small></td></tr><tr><th scope="row">match-class-in-range<small>rsc · count-spans</small><code>[ac]</code></th><td>81</td><td>1</td><td>79.15 ns<small>6.34×</small></td><td>19.62 ns<small>1.57×</small></td><td>183.1 ns<small>14.66×</small></td><td class="win">12.49 ns<small>1.00×</small></td></tr><tr><th scope="row">anchored-literal-short-non-match<small>rsc · count-spans</small><code>^zbc(d|e)</code></th><td>26</td><td>0</td><td>73.49 ns<small>11.09×</small></td><td>8.48 ns<small>1.28×</small></td><td class="win">6.63 ns<small>1.00×</small></td><td>11.07 ns<small>1.67×</small></td></tr><tr><th scope="row">anchored-literal-long-non-match<small>rsc · count-spans</small><code>^zbc(d|e)</code></th><td>390</td><td>0</td><td>56.47 ns<small>8.46×</small></td><td>8.47 ns<small>1.27×</small></td><td class="win">6.67 ns<small>1.00×</small></td><td>11.12 ns<small>1.67×</small></td></tr><tr><th scope="row">anchored-literal-short-match<small>rsc · count-spans</small><code>^.bc(d|e)</code></th><td>26</td><td>4</td><td>157.5 ns<small>9.09×</small></td><td class="win">17.33 ns<small>1.00×</small></td><td>29.18 ns<small>1.68×</small></td><td>18.41 ns<small>1.06×</small></td></tr><tr><th scope="row">anchored-literal-long-match<small>rsc · count-spans</small><code>^.bc(d|e)</code></th><td>390</td><td>4</td><td>162.4 ns<small>9.27×</small></td><td class="win">17.52 ns<small>1.00×</small></td><td>28.94 ns<small>1.65×</small></td><td>18.31 ns<small>1.05×</small></td></tr><tr><th scope="row">one-pass-short<small>rsc · count-spans</small><code>^.bc(d|e)*$</code></th><td>17</td><td>17</td><td>510.4 ns<small>22.57×</small></td><td>34.53 ns<small>1.53×</small></td><td>40.40 ns<small>1.79×</small></td><td class="win">22.61 ns<small>1.00×</small></td></tr><tr><th scope="row">one-pass-short-not<small>rsc · count-spans</small><code>.bc(d|e)*$</code></th><td>17</td><td>17</td><td>639.0 ns<small>28.57×</small></td><td>35.52 ns<small>1.59×</small></td><td>58.58 ns<small>2.62×</small></td><td class="win">22.37 ns<small>1.00×</small></td></tr><tr><th scope="row">long-needle1<small>rsc · count-spans</small><code>aaaaaaaaaaaaaaaaaaaaaaaaaaaaaab</code></th><td>100,002</td><td>31</td><td class="win">1.76 µs<small>1.00×</small></td><td>282.1 µs<small>160.19×</small></td><td>664.0 µs<small>377.03×</small></td><td>2.50 µs<small>1.42×</small></td></tr><tr><th scope="row">long-needle2<small>rsc · count-spans</small><code>bbbbbbbbbbbbbbbbbbbbbbbbbbbbbba</code></th><td>100,002</td><td>31</td><td class="win">1.78 µs<small>1.00×</small></td><td>280.8 µs<small>157.92×</small></td><td>672.8 µs<small>378.38×</small></td><td>317.7 µs<small>178.71×</small></td></tr><tr><th scope="row">easy0-32<small>rsc · count-spans</small><code>ABCDEFGHIJKLMNOPQRSTUVWXYZ</code></th><td>58</td><td>26</td><td>22.45 ns<small>1.41×</small></td><td>27.92 ns<small>1.75×</small></td><td>132.4 ns<small>8.31×</small></td><td class="win">15.94 ns<small>1.00×</small></td></tr><tr><th scope="row">easy0-1k<small>rsc · count-spans</small><code>ABCDEFGHIJKLMNOPQRSTUVWXYZ</code></th><td>1,050</td><td>26</td><td class="win">39.58 ns<small>1.00×</small></td><td>54.93 ns<small>1.39×</small></td><td>147.7 ns<small>3.73×</small></td><td>39.61 ns<small>1.00×</small></td></tr><tr><th scope="row">easy0-32k<small>rsc · count-spans</small><code>ABCDEFGHIJKLMNOPQRSTUVWXYZ</code></th><td>32,794</td><td>26</td><td class="win">614.5 ns<small>1.00×</small></td><td>926.1 ns<small>1.51×</small></td><td>723.8 ns<small>1.18×</small></td><td>851.4 ns<small>1.39×</small></td></tr><tr><th scope="row">easy0-1mb<small>rsc · count-spans</small><code>ABCDEFGHIJKLMNOPQRSTUVWXYZ</code></th><td>1,048,602</td><td>26</td><td>19.87 µs<small>1.03×</small></td><td>28.43 µs<small>1.48×</small></td><td class="win">19.21 µs<small>1.00×</small></td><td>26.59 µs<small>1.38×</small></td></tr><tr><th scope="row">twain<small>leipzig · count</small><code>Twain</code></th><td>16,013,977</td><td>811</td><td>906.7 µs<small>2.06×</small></td><td>459.1 µs<small>1.04×</small></td><td>891.8 µs<small>2.02×</small></td><td class="win">440.7 µs<small>1.00×</small></td></tr><tr><th scope="row">twain-insensitive<small>leipzig · count</small><code>(?i)Twain</code></th><td>16,013,977</td><td>965</td><td>19.28 ms<small>15.30×</small></td><td class="win">1.26 ms<small>1.00×</small></td><td>4.53 ms<small>3.59×</small></td><td>1.58 ms<small>1.25×</small></td></tr><tr><th scope="row">shing<small>leipzig · count</small><code>[a-z]shing</code></th><td>16,013,977</td><td>1,540</td><td>11.60 ms<small>16.55×</small></td><td>39.58 ms<small>56.45×</small></td><td>26.71 ms<small>38.09×</small></td><td class="win">701.1 µs<small>1.00×</small></td></tr><tr><th scope="row">tom-sawyer-huckle-finn<small>leipzig · count</small><code>Tom|Sawyer|Huckleberry|Finn</code></th><td>16,013,977</td><td>2,598</td><td>5.00 ms<small>3.96×</small></td><td>7.37 ms<small>5.84×</small></td><td>26.38 ms<small>20.92×</small></td><td class="win">1.26 ms<small>1.00×</small></td></tr><tr><th scope="row">ing<small>leipzig · count</small><code>[a-zA-Z]+ing</code></th><td>16,013,977</td><td>78,424</td><td>266.6 ms<small>47.17×</small></td><td>36.32 ms<small>6.43×</small></td><td>32.47 ms<small>5.75×</small></td><td class="win">5.65 ms<small>1.00×</small></td></tr><tr><th scope="row">email<small>mariomka · count</small><code>[\w\.+-]+@[\w\.-]+\.[\w\.-]+</code></th><td>6,839,410</td><td>92</td><td>227.7 µs<small>1.96×</small></td><td>13.27 ms<small>114.02×</small></td><td>11.36 ms<small>97.63×</small></td><td class="win">116.4 µs<small>1.00×</small></td></tr><tr><th scope="row">uri<small>mariomka · count</small><code>[\w]+://[^/\s?#]+[^\s?#]+(?:\?[^\s#]*)?(?:#[^\s]*)?</code></th><td>6,839,410</td><td>5,301</td><td>8.02 ms<small>9.29×</small></td><td>13.12 ms<small>15.20×</small></td><td>12.13 ms<small>14.04×</small></td><td class="win">863.5 µs<small>1.00×</small></td></tr><tr><th scope="row">ip<small>mariomka · count</small><code>(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9])</code></th><td>6,839,410</td><td>5</td><td>92.01 ms<small>52.42×</small></td><td>3.17 ms<small>1.81×</small></td><td>11.17 ms<small>6.37×</small></td><td class="win">1.76 ms<small>1.00×</small></td></tr><tr><th scope="row">simplified-short<small>06-cloud-flare-redos · count-spans</small><code>.*.*=.*</code></th><td>102</td><td>102</td><td>2.98 µs<small>14.54×</small></td><td>2.61 µs<small>12.71×</small></td><td>410.9 ns<small>2.00×</small></td><td class="win">205.3 ns<small>1.00×</small></td></tr><tr><th scope="row">simplified-long<small>06-cloud-flare-redos · count-spans</small><code>.*.*=.*</code></th><td>10,001</td><td>10,000</td><td>277.0 µs<small>16.86×</small></td><td>20.63 ms<small>1255.63×</small></td><td>33.35 µs<small>2.03×</small></td><td class="win">16.43 µs<small>1.00×</small></td></tr><tr><th scope="row">quick<small>09-aws-keys · grep</small><code>((?:ASIA|AKIA|AROA|AIDA)([A-Z0-7]{16}))</code></th><td>32,514,634</td><td>0</td><td>544.3 ms<small>25.05×</small></td><td>29.52 ms<small>1.36×</small></td><td>30.75 ms<small>1.42×</small></td><td class="win">21.72 ms<small>1.00×</small></td></tr></tbody></table></div></details><h3>Static · 17 shared cases</h3><div class="scores"><div><b>rexc static</b><strong>1.23×</strong><small>Lowest median in 14 of 17</small></div><div><b>CTRE</b><strong>4.98×</strong><small>Lowest median in 3 of 17</small></div></div><details><summary>Inspect all 17 static workloads</summary><div class="scroll" tabindex="0"><table><thead><tr><th>Name and pattern</th><th>Bytes</th><th>Expected</th><th>rexc static</th><th>CTRE</th></tr></thead><tbody><tr><th scope="row">name-sherlock<small>sherlock · count-spans</small><code>Sherlock</code></th><td>594,933</td><td>776</td><td class="win">19.23 µs<small>1.00×</small></td><td>181.3 µs<small>9.43×</small></td></tr><tr><th scope="row">name-holmes<small>sherlock · count-spans</small><code>Holmes</code></th><td>594,933</td><td>2,766</td><td class="win">22.34 µs<small>1.00×</small></td><td>198.0 µs<small>8.86×</small></td></tr><tr><th scope="row">name-whitespace<small>sherlock · count-spans</small><code>Sherlock\s+Holmes</code></th><td>594,933</td><td>1,461</td><td class="win">19.33 µs<small>1.00×</small></td><td>182.3 µs<small>9.43×</small></td></tr><tr><th scope="row">name-alt3<small>sherlock · count-spans</small><code>Sherlock|Holmes|Watson|Irene|Adler|John|Baker</code></th><td>594,933</td><td>4,507</td><td class="win">355.4 µs<small>1.00×</small></td><td>871.7 µs<small>2.45×</small></td></tr><tr><th scope="row">name-alt4<small>sherlock · count-spans</small><code>Sher[a-z]+|Hol[a-z]+</code></th><td>594,933</td><td>3,686</td><td>4.01 ms<small>11.29×</small></td><td class="win">355.1 µs<small>1.00×</small></td></tr><tr><th scope="row">no-match-uncommon<small>sherlock · count-spans</small><code>zqj</code></th><td>594,933</td><td>0</td><td class="win">13.04 µs<small>1.00×</small></td><td>192.0 µs<small>14.72×</small></td></tr><tr><th scope="row">no-match-common<small>sherlock · count-spans</small><code>aqj</code></th><td>594,933</td><td>0</td><td class="win">364.6 µs<small>1.00×</small></td><td>482.9 µs<small>1.32×</small></td></tr><tr><th scope="row">the-lower<small>sherlock · count-spans</small><code>the</code></th><td>594,933</td><td>21,654</td><td class="win">482.6 µs<small>1.00×</small></td><td>517.4 µs<small>1.07×</small></td></tr><tr><th scope="row">words<small>sherlock · count-spans</small><code>\w+</code></th><td>594,933</td><td>447,639</td><td class="win">1.46 ms<small>1.00×</small></td><td>1.48 ms<small>1.02×</small></td></tr><tr><th scope="row">before-holmes<small>sherlock · count-spans</small><code>\w+\s+Holmes</code></th><td>594,933</td><td>4,073</td><td class="win">27.19 µs<small>1.00×</small></td><td>5.25 ms<small>192.96×</small></td></tr><tr><th scope="row">repeated-class-negation<small>sherlock · count-spans</small><code>[a-q][^u-z]{13}x</code></th><td>594,933</td><td>2,130</td><td class="win">19.09 µs<small>1.00×</small></td><td>3.24 ms<small>169.51×</small></td></tr><tr><th scope="row">ing-suffix<small>sherlock · count-spans</small><code>[a-zA-Z]+ing</code></th><td>594,933</td><td>20,547</td><td>9.64 ms<small>2.42×</small></td><td class="win">3.99 ms<small>1.00×</small></td></tr><tr><th scope="row">match-class<small>rsc · count-spans</small><code>[abcdw]</code></th><td>81</td><td>1</td><td>39.53 ns<small>1.19×</small></td><td class="win">33.19 ns<small>1.00×</small></td></tr><tr><th scope="row">easy0-32<small>rsc · count-spans</small><code>ABCDEFGHIJKLMNOPQRSTUVWXYZ</code></th><td>58</td><td>26</td><td class="win">8.62 ns<small>1.00×</small></td><td>17.81 ns<small>2.07×</small></td></tr><tr><th scope="row">easy0-1mb<small>rsc · count-spans</small><code>ABCDEFGHIJKLMNOPQRSTUVWXYZ</code></th><td>1,048,602</td><td>26</td><td class="win">19.77 µs<small>1.00×</small></td><td>315.9 µs<small>15.97×</small></td></tr><tr><th scope="row">shing<small>leipzig · count</small><code>[a-z]shing</code></th><td>16,013,977</td><td>1,540</td><td class="win">11.25 ms<small>1.00×</small></td><td>33.88 ms<small>3.01×</small></td></tr><tr><th scope="row">uri<small>mariomka · count</small><code>[\w]+://[^/\s?#]+[^\s?#]+(?:\?[^\s#]*)?(?:#[^\s]*)?</code></th><td>6,839,410</td><td>5,301</td><td class="win">7.48 ms<small>1.00×</small></td><td>40.11 ms<small>5.36×</small></td></tr></tbody></table></div></details><h3>Largest remaining gaps · dynamic</h3><div class="scroll" tabindex="0"><table><thead><tr><th>Case</th><th>rexc</th><th>Fastest</th><th>Best time</th><th>Ratio</th><th>NFA visits</th><th>Copies</th></tr></thead><tbody><tr><th scope="row">ing-suffix-limited-space</th><td>47.87 ms</td><td>Rust regex</td><td>166.7 µs</td><td>287.1×</td><td>15,368,169</td><td>4,343,170</td></tr><tr><th scope="row">quotes</th><td>20.44 ms</td><td>Rust regex</td><td>209.7 µs</td><td>97.5×</td><td>6,677,976</td><td>1,993,543</td></tr><tr><th scope="row">name-alt4</th><td>3.92 ms</td><td>PCRE2-JIT</td><td>60.12 µs</td><td>65.3×</td><td>1,790,241</td><td>5,536</td></tr><tr><th scope="row">ing-suffix</th><td>9.80 ms</td><td>Rust regex</td><td>170.4 µs</td><td>57.5×</td><td>2,302,556</td><td>815,191</td></tr><tr><th scope="row">ip</th><td>92.01 ms</td><td>Rust regex</td><td>1.76 ms</td><td>52.4×</td><td>48,107,780</td><td>225,093</td></tr></tbody></table></div><p><a href="external.csv">Seven rounds ↓</a> · <a href="external-before.csv">Before optimization ↓</a></p></div><div class="intel"><h3>Intel Core i9-9880H</h3><h3>Dynamic · 50 shared cases</h3><div class="scores"><div><b>Rust regex</b><strong>1.37×</strong><small>Lowest median in 32 of 50</small></div><div><b>PCRE2-JIT</b><strong>4.13×</strong><small>Lowest median in 4 of 50</small></div><div><b>RE2</b><strong>4.65×</strong><small>Lowest median in 3 of 50</small></div><div><b>rexc dynamic</b><strong>4.67×</strong><small>Lowest median in 11 of 50</small></div></div><details><summary>Inspect all 50 dynamic workloads</summary><div class="scroll" tabindex="0"><table><thead><tr><th>Name and pattern</th><th>Bytes</th><th>Expected</th><th>rexc dynamic</th><th>PCRE2-JIT</th><th>RE2</th><th>Rust regex</th></tr></thead><tbody><tr><th scope="row">name-sherlock<small>sherlock · count-spans</small><code>Sherlock</code></th><td>594,933</td><td>776</td><td class="win">23.58 µs<small>1.00×</small></td><td>40.35 µs<small>1.71×</small></td><td>29.65 µs<small>1.26×</small></td><td>24.32 µs<small>1.03×</small></td></tr><tr><th scope="row">name-holmes<small>sherlock · count-spans</small><code>Holmes</code></th><td>594,933</td><td>2,766</td><td>39.15 µs<small>1.08×</small></td><td>52.11 µs<small>1.44×</small></td><td>85.64 µs<small>2.36×</small></td><td class="win">36.31 µs<small>1.00×</small></td></tr><tr><th scope="row">name-sherlock-holmes<small>sherlock · count-spans</small><code>Sherlock Holmes</code></th><td>594,933</td><td>1,365</td><td>24.10 µs<small>1.01×</small></td><td>30.96 µs<small>1.29×</small></td><td>31.24 µs<small>1.31×</small></td><td class="win">23.94 µs<small>1.00×</small></td></tr><tr><th scope="row">name-sherlock-casei<small>sherlock · count-spans</small><code>(?i)Sherlock</code></th><td>594,933</td><td>816</td><td>1.97 ms<small>22.22×</small></td><td>89.59 µs<small>1.01×</small></td><td>269.4 µs<small>3.04×</small></td><td class="win">88.69 µs<small>1.00×</small></td></tr><tr><th scope="row">name-whitespace<small>sherlock · count-spans</small><code>Sherlock\s+Holmes</code></th><td>594,933</td><td>1,461</td><td class="win">27.60 µs<small>1.00×</small></td><td>31.24 µs<small>1.13×</small></td><td>32.65 µs<small>1.18×</small></td><td>31.42 µs<small>1.14×</small></td></tr><tr><th scope="row">name-alt1<small>sherlock · count-spans</small><code>Sherlock|Street</code></th><td>594,933</td><td>1,142</td><td>90.50 µs<small>2.26×</small></td><td>41.83 µs<small>1.04×</small></td><td>41.76 µs<small>1.04×</small></td><td class="win">40.11 µs<small>1.00×</small></td></tr><tr><th scope="row">name-alt2<small>sherlock · count-spans</small><code>Sherlock|Holmes</code></th><td>594,933</td><td>3,542</td><td>161.0 µs<small>2.68×</small></td><td class="win">59.98 µs<small>1.00×</small></td><td>763.6 µs<small>12.73×</small></td><td>100.1 µs<small>1.67×</small></td></tr><tr><th scope="row">name-alt3<small>sherlock · count-spans</small><code>Sherlock|Holmes|Watson|Irene|Adler|John|Baker</code></th><td>594,933</td><td>4,507</td><td>630.4 µs<small>5.72×</small></td><td>641.8 µs<small>5.83×</small></td><td>785.3 µs<small>7.13×</small></td><td class="win">110.1 µs<small>1.00×</small></td></tr><tr><th scope="row">name-alt4<small>sherlock · count-spans</small><code>Sher[a-z]+|Hol[a-z]+</code></th><td>594,933</td><td>3,686</td><td>6.38 ms<small>92.62×</small></td><td class="win">68.90 µs<small>1.00×</small></td><td>764.5 µs<small>11.10×</small></td><td>114.8 µs<small>1.67×</small></td></tr><tr><th scope="row">name-alt5<small>sherlock · count-spans</small><code>Sherlock|Holmes|Watson</code></th><td>594,933</td><td>4,028</td><td>207.3 µs<small>2.00×</small></td><td>600.0 µs<small>5.79×</small></td><td>770.1 µs<small>7.43×</small></td><td class="win">103.7 µs<small>1.00×</small></td></tr><tr><th scope="row">no-match-uncommon<small>sherlock · count-spans</small><code>zqj</code></th><td>594,933</td><td>0</td><td>11.83 µs<small>1.04×</small></td><td>25.75 µs<small>2.26×</small></td><td class="win">11.37 µs<small>1.00×</small></td><td>17.14 µs<small>1.51×</small></td></tr><tr><th scope="row">no-match-common<small>sherlock · count-spans</small><code>aqj</code></th><td>594,933</td><td>0</td><td>392.1 µs<small>22.99×</small></td><td>26.34 µs<small>1.54×</small></td><td>228.8 µs<small>13.42×</small></td><td class="win">17.05 µs<small>1.00×</small></td></tr><tr><th scope="row">no-match-really-common<small>sherlock · count-spans</small><code>aei</code></th><td>594,933</td><td>0</td><td>400.0 µs<small>16.23×</small></td><td>26.29 µs<small>1.07×</small></td><td>253.3 µs<small>10.28×</small></td><td class="win">24.64 µs<small>1.00×</small></td></tr><tr><th scope="row">the-lower<small>sherlock · count-spans</small><code>the</code></th><td>594,933</td><td>21,654</td><td>669.0 µs<small>2.22×</small></td><td>382.4 µs<small>1.27×</small></td><td>1.18 ms<small>3.94×</small></td><td class="win">300.7 µs<small>1.00×</small></td></tr><tr><th scope="row">the-upper<small>sherlock · count-spans</small><code>The</code></th><td>594,933</td><td>2,223</td><td>43.55 µs<small>1.10×</small></td><td>54.86 µs<small>1.39×</small></td><td>114.9 µs<small>2.90×</small></td><td class="win">39.60 µs<small>1.00×</small></td></tr><tr><th scope="row">the-casei<small>sherlock · count-spans</small><code>(?i)the</code></th><td>594,933</td><td>23,961</td><td>2.36 ms<small>5.39×</small></td><td class="win">437.7 µs<small>1.00×</small></td><td>1.39 ms<small>3.17×</small></td><td>500.9 µs<small>1.14×</small></td></tr><tr><th scope="row">words<small>sherlock · count-spans</small><code>\w+</code></th><td>594,933</td><td>447,639</td><td class="win">3.74 ms<small>1.00×</small></td><td>3.87 ms<small>1.04×</small></td><td>14.20 ms<small>3.80×</small></td><td>9.04 ms<small>2.42×</small></td></tr><tr><th scope="row">before-holmes<small>sherlock · count-spans</small><code>\w+\s+Holmes</code></th><td>594,933</td><td>4,073</td><td class="win">59.51 µs<small>1.00×</small></td><td>2.11 ms<small>35.49×</small></td><td>735.6 µs<small>12.36×</small></td><td>60.36 µs<small>1.01×</small></td></tr><tr><th scope="row">before-after-holmes<small>sherlock · count-spans</small><code>\w+\s+Holmes\s+\w+</code></th><td>594,933</td><td>2,593</td><td>66.40 µs<small>1.16×</small></td><td>2.50 ms<small>43.69×</small></td><td>710.4 µs<small>12.41×</small></td><td class="win">57.26 µs<small>1.00×</small></td></tr><tr><th scope="row">repeated-class-negation<small>sherlock · count-spans</small><code>[a-q][^u-z]{13}x</code></th><td>594,933</td><td>2,130</td><td class="win">23.94 µs<small>1.00×</small></td><td>4.19 ms<small>175.12×</small></td><td>3.10 ms<small>129.56×</small></td><td>51.13 µs<small>2.14×</small></td></tr><tr><th scope="row">ing-suffix<small>sherlock · count-spans</small><code>[a-zA-Z]+ing</code></th><td>594,933</td><td>20,547</td><td>12.55 ms<small>43.15×</small></td><td>2.22 ms<small>7.63×</small></td><td>1.07 ms<small>3.69×</small></td><td class="win">290.7 µs<small>1.00×</small></td></tr><tr><th scope="row">ing-suffix-limited-space<small>sherlock · count-spans</small><code>\s[a-zA-Z]{0,12}ing\s</code></th><td>594,933</td><td>19,658</td><td>59.16 ms<small>201.06×</small></td><td>2.78 ms<small>9.46×</small></td><td>975.6 µs<small>3.32×</small></td><td class="win">294.3 µs<small>1.00×</small></td></tr><tr><th scope="row">quotes<small>sherlock · count-spans</small><code>[&quot;&#x27;][^&quot;&#x27;]{0,30}[?!.][&quot;&#x27;]</code></th><td>594,933</td><td>14,437</td><td>23.88 ms<small>73.04×</small></td><td>453.8 µs<small>1.39×</small></td><td>792.0 µs<small>2.42×</small></td><td class="win">326.9 µs<small>1.00×</small></td></tr><tr><th scope="row">literal<small>rsc · count-spans</small><code>y</code></th><td>51</td><td>1</td><td>44.17 ns<small>1.50×</small></td><td>59.39 ns<small>2.02×</small></td><td>160.7 ns<small>5.47×</small></td><td class="win">29.36 ns<small>1.00×</small></td></tr><tr><th scope="row">not-literal<small>rsc · count-spans</small><code>.y</code></th><td>51</td><td>2</td><td class="win">46.82 ns<small>1.00×</small></td><td>60.16 ns<small>1.28×</small></td><td>220.8 ns<small>4.72×</small></td><td>62.12 ns<small>1.33×</small></td></tr><tr><th scope="row">match-class<small>rsc · count-spans</small><code>[abcdw]</code></th><td>81</td><td>1</td><td>271.5 ns<small>6.16×</small></td><td>82.33 ns<small>1.87×</small></td><td>256.2 ns<small>5.82×</small></td><td class="win">44.06 ns<small>1.00×</small></td></tr><tr><th scope="row">match-class-in-range<small>rsc · count-spans</small><code>[ac]</code></th><td>81</td><td>1</td><td>267.5 ns<small>8.76×</small></td><td>59.34 ns<small>1.94×</small></td><td>251.3 ns<small>8.22×</small></td><td class="win">30.55 ns<small>1.00×</small></td></tr><tr><th scope="row">anchored-literal-short-non-match<small>rsc · count-spans</small><code>^zbc(d|e)</code></th><td>26</td><td>0</td><td>81.28 ns<small>6.56×</small></td><td>32.14 ns<small>2.59×</small></td><td class="win">12.40 ns<small>1.00×</small></td><td>25.67 ns<small>2.07×</small></td></tr><tr><th scope="row">anchored-literal-long-non-match<small>rsc · count-spans</small><code>^zbc(d|e)</code></th><td>390</td><td>0</td><td>82.65 ns<small>6.56×</small></td><td>30.26 ns<small>2.40×</small></td><td class="win">12.59 ns<small>1.00×</small></td><td>25.13 ns<small>2.00×</small></td></tr><tr><th scope="row">anchored-literal-short-match<small>rsc · count-spans</small><code>^.bc(d|e)</code></th><td>26</td><td>4</td><td>211.9 ns<small>4.67×</small></td><td>60.08 ns<small>1.32×</small></td><td>67.10 ns<small>1.48×</small></td><td class="win">45.38 ns<small>1.00×</small></td></tr><tr><th scope="row">anchored-literal-long-match<small>rsc · count-spans</small><code>^.bc(d|e)</code></th><td>390</td><td>4</td><td>212.8 ns<small>4.60×</small></td><td>60.85 ns<small>1.32×</small></td><td>67.03 ns<small>1.45×</small></td><td class="win">46.21 ns<small>1.00×</small></td></tr><tr><th scope="row">one-pass-short<small>rsc · count-spans</small><code>^.bc(d|e)*$</code></th><td>17</td><td>17</td><td>618.8 ns<small>9.79×</small></td><td>81.06 ns<small>1.28×</small></td><td>82.72 ns<small>1.31×</small></td><td class="win">63.20 ns<small>1.00×</small></td></tr><tr><th scope="row">one-pass-short-not<small>rsc · count-spans</small><code>.bc(d|e)*$</code></th><td>17</td><td>17</td><td>768.3 ns<small>12.39×</small></td><td>81.32 ns<small>1.31×</small></td><td>131.6 ns<small>2.12×</small></td><td class="win">62.03 ns<small>1.00×</small></td></tr><tr><th scope="row">long-needle1<small>rsc · count-spans</small><code>aaaaaaaaaaaaaaaaaaaaaaaaaaaaaab</code></th><td>100,002</td><td>31</td><td class="win">941.2 ns<small>1.00×</small></td><td>528.8 µs<small>561.89×</small></td><td>453.6 µs<small>481.92×</small></td><td>3.32 µs<small>3.52×</small></td></tr><tr><th scope="row">long-needle2<small>rsc · count-spans</small><code>bbbbbbbbbbbbbbbbbbbbbbbbbbbbbba</code></th><td>100,002</td><td>31</td><td class="win">909.3 ns<small>1.00×</small></td><td>531.6 µs<small>584.60×</small></td><td>453.4 µs<small>498.60×</small></td><td>575.9 µs<small>633.33×</small></td></tr><tr><th scope="row">easy0-32<small>rsc · count-spans</small><code>ABCDEFGHIJKLMNOPQRSTUVWXYZ</code></th><td>58</td><td>26</td><td>47.00 ns<small>1.40×</small></td><td>60.75 ns<small>1.81×</small></td><td>233.9 ns<small>6.98×</small></td><td class="win">33.48 ns<small>1.00×</small></td></tr><tr><th scope="row">easy0-1k<small>rsc · count-spans</small><code>ABCDEFGHIJKLMNOPQRSTUVWXYZ</code></th><td>1,050</td><td>26</td><td class="win">52.57 ns<small>1.00×</small></td><td>92.47 ns<small>1.76×</small></td><td>244.0 ns<small>4.64×</small></td><td>65.70 ns<small>1.25×</small></td></tr><tr><th scope="row">easy0-32k<small>rsc · count-spans</small><code>ABCDEFGHIJKLMNOPQRSTUVWXYZ</code></th><td>32,794</td><td>26</td><td class="win">286.5 ns<small>1.00×</small></td><td>1.19 µs<small>4.15×</small></td><td>613.3 ns<small>2.14×</small></td><td>1.10 µs<small>3.84×</small></td></tr><tr><th scope="row">easy0-1mb<small>rsc · count-spans</small><code>ABCDEFGHIJKLMNOPQRSTUVWXYZ</code></th><td>1,048,602</td><td>26</td><td class="win">17.16 µs<small>1.00×</small></td><td>45.60 µs<small>2.66×</small></td><td>18.08 µs<small>1.05×</small></td><td>36.71 µs<small>2.14×</small></td></tr><tr><th scope="row">twain<small>leipzig · count</small><code>Twain</code></th><td>16,013,977</td><td>811</td><td>1.33 ms<small>1.68×</small></td><td>907.5 µs<small>1.15×</small></td><td>1.15 ms<small>1.47×</small></td><td class="win">786.6 µs<small>1.00×</small></td></tr><tr><th scope="row">twain-insensitive<small>leipzig · count</small><code>(?i)Twain</code></th><td>16,013,977</td><td>965</td><td>54.15 ms<small>42.41×</small></td><td class="win">1.28 ms<small>1.00×</small></td><td>7.08 ms<small>5.54×</small></td><td>2.24 ms<small>1.76×</small></td></tr><tr><th scope="row">shing<small>leipzig · count</small><code>[a-z]shing</code></th><td>16,013,977</td><td>1,540</td><td>10.74 ms<small>9.76×</small></td><td>55.06 ms<small>50.02×</small></td><td>18.34 ms<small>16.66×</small></td><td class="win">1.10 ms<small>1.00×</small></td></tr><tr><th scope="row">tom-sawyer-huckle-finn<small>leipzig · count</small><code>Tom|Sawyer|Huckleberry|Finn</code></th><td>16,013,977</td><td>2,598</td><td>6.86 ms<small>3.89×</small></td><td>13.02 ms<small>7.38×</small></td><td>18.52 ms<small>10.50×</small></td><td class="win">1.76 ms<small>1.00×</small></td></tr><tr><th scope="row">ing<small>leipzig · count</small><code>[a-zA-Z]+ing</code></th><td>16,013,977</td><td>78,424</td><td>340.0 ms<small>40.64×</small></td><td>55.08 ms<small>6.59×</small></td><td>28.97 ms<small>3.46×</small></td><td class="win">8.36 ms<small>1.00×</small></td></tr><tr><th scope="row">email<small>mariomka · count</small><code>[\w\.+-]+@[\w\.-]+\.[\w\.-]+</code></th><td>6,839,410</td><td>92</td><td>274.1 µs<small>1.22×</small></td><td>19.92 ms<small>88.63×</small></td><td>7.90 ms<small>35.15×</small></td><td class="win">224.7 µs<small>1.00×</small></td></tr><tr><th scope="row">uri<small>mariomka · count</small><code>[\w]+://[^/\s?#]+[^\s?#]+(?:\?[^\s#]*)?(?:#[^\s]*)?</code></th><td>6,839,410</td><td>5,301</td><td>10.95 ms<small>10.00×</small></td><td>18.43 ms<small>16.83×</small></td><td>9.11 ms<small>8.32×</small></td><td class="win">1.10 ms<small>1.00×</small></td></tr><tr><th scope="row">ip<small>mariomka · count</small><code>(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9])</code></th><td>6,839,410</td><td>5</td><td>143.8 ms<small>53.34×</small></td><td>6.44 ms<small>2.39×</small></td><td>7.72 ms<small>2.86×</small></td><td class="win">2.70 ms<small>1.00×</small></td></tr><tr><th scope="row">simplified-short<small>06-cloud-flare-redos · count-spans</small><code>.*.*=.*</code></th><td>102</td><td>102</td><td>3.92 µs<small>13.35×</small></td><td>3.20 µs<small>10.91×</small></td><td>476.8 ns<small>1.62×</small></td><td class="win">293.5 ns<small>1.00×</small></td></tr><tr><th scope="row">simplified-long<small>06-cloud-flare-redos · count-spans</small><code>.*.*=.*</code></th><td>10,001</td><td>10,000</td><td>370.6 µs<small>16.32×</small></td><td>22.36 ms<small>984.53×</small></td><td>29.93 µs<small>1.32×</small></td><td class="win">22.71 µs<small>1.00×</small></td></tr><tr><th scope="row">quick<small>09-aws-keys · grep</small><code>((?:ASIA|AKIA|AROA|AIDA)([A-Z0-7]{16}))</code></th><td>32,514,634</td><td>0</td><td>871.0 ms<small>25.31×</small></td><td>42.76 ms<small>1.24×</small></td><td>58.46 ms<small>1.70×</small></td><td class="win">34.41 ms<small>1.00×</small></td></tr></tbody></table></div></details><h3>Static · 17 shared cases</h3><div class="scores"><div><b>rexc static</b><strong>1.31×</strong><small>Lowest median in 14 of 17</small></div><div><b>CTRE</b><strong>6.16×</strong><small>Lowest median in 3 of 17</small></div></div><details><summary>Inspect all 17 static workloads</summary><div class="scroll" tabindex="0"><table><thead><tr><th>Name and pattern</th><th>Bytes</th><th>Expected</th><th>rexc static</th><th>CTRE</th></tr></thead><tbody><tr><th scope="row">name-sherlock<small>sherlock · count-spans</small><code>Sherlock</code></th><td>594,933</td><td>776</td><td class="win">16.41 µs<small>1.00×</small></td><td>205.0 µs<small>12.50×</small></td></tr><tr><th scope="row">name-holmes<small>sherlock · count-spans</small><code>Holmes</code></th><td>594,933</td><td>2,766</td><td class="win">22.32 µs<small>1.00×</small></td><td>290.9 µs<small>13.03×</small></td></tr><tr><th scope="row">name-whitespace<small>sherlock · count-spans</small><code>Sherlock\s+Holmes</code></th><td>594,933</td><td>1,461</td><td class="win">18.78 µs<small>1.00×</small></td><td>281.6 µs<small>14.99×</small></td></tr><tr><th scope="row">name-alt3<small>sherlock · count-spans</small><code>Sherlock|Holmes|Watson|Irene|Adler|John|Baker</code></th><td>594,933</td><td>4,507</td><td class="win">375.6 µs<small>1.00×</small></td><td>1.57 ms<small>4.18×</small></td></tr><tr><th scope="row">name-alt4<small>sherlock · count-spans</small><code>Sher[a-z]+|Hol[a-z]+</code></th><td>594,933</td><td>3,686</td><td>6.33 ms<small>7.49×</small></td><td class="win">845.4 µs<small>1.00×</small></td></tr><tr><th scope="row">no-match-uncommon<small>sherlock · count-spans</small><code>zqj</code></th><td>594,933</td><td>0</td><td class="win">11.36 µs<small>1.00×</small></td><td>198.8 µs<small>17.50×</small></td></tr><tr><th scope="row">no-match-common<small>sherlock · count-spans</small><code>aqj</code></th><td>594,933</td><td>0</td><td class="win">284.9 µs<small>1.00×</small></td><td>806.2 µs<small>2.83×</small></td></tr><tr><th scope="row">the-lower<small>sherlock · count-spans</small><code>the</code></th><td>594,933</td><td>21,654</td><td class="win">413.1 µs<small>1.00×</small></td><td>887.8 µs<small>2.15×</small></td></tr><tr><th scope="row">words<small>sherlock · count-spans</small><code>\w+</code></th><td>594,933</td><td>447,639</td><td class="win">1.85 ms<small>1.00×</small></td><td>1.87 ms<small>1.01×</small></td></tr><tr><th scope="row">before-holmes<small>sherlock · count-spans</small><code>\w+\s+Holmes</code></th><td>594,933</td><td>4,073</td><td class="win">41.62 µs<small>1.00×</small></td><td>4.35 ms<small>104.57×</small></td></tr><tr><th scope="row">repeated-class-negation<small>sherlock · count-spans</small><code>[a-q][^u-z]{13}x</code></th><td>594,933</td><td>2,130</td><td class="win">17.68 µs<small>1.00×</small></td><td>3.50 ms<small>198.23×</small></td></tr><tr><th scope="row">ing-suffix<small>sherlock · count-spans</small><code>[a-zA-Z]+ing</code></th><td>594,933</td><td>20,547</td><td>11.12 ms<small>2.81×</small></td><td class="win">3.96 ms<small>1.00×</small></td></tr><tr><th scope="row">match-class<small>rsc · count-spans</small><code>[abcdw]</code></th><td>81</td><td>1</td><td>89.94 ns<small>4.51×</small></td><td class="win">19.93 ns<small>1.00×</small></td></tr><tr><th scope="row">easy0-32<small>rsc · count-spans</small><code>ABCDEFGHIJKLMNOPQRSTUVWXYZ</code></th><td>58</td><td>26</td><td class="win">20.40 ns<small>1.00×</small></td><td>35.47 ns<small>1.74×</small></td></tr><tr><th scope="row">easy0-1mb<small>rsc · count-spans</small><code>ABCDEFGHIJKLMNOPQRSTUVWXYZ</code></th><td>1,048,602</td><td>26</td><td class="win">16.76 µs<small>1.00×</small></td><td>722.9 µs<small>43.14×</small></td></tr><tr><th scope="row">shing<small>leipzig · count</small><code>[a-z]shing</code></th><td>16,013,977</td><td>1,540</td><td class="win">8.52 ms<small>1.00×</small></td><td>46.51 ms<small>5.46×</small></td></tr><tr><th scope="row">uri<small>mariomka · count</small><code>[\w]+://[^/\s?#]+[^\s?#]+(?:\?[^\s#]*)?(?:#[^\s]*)?</code></th><td>6,839,410</td><td>5,301</td><td class="win">10.50 ms<small>1.00×</small></td><td>29.71 ms<small>2.83×</small></td></tr></tbody></table></div></details><h3>Largest remaining gaps · dynamic</h3><div class="scroll" tabindex="0"><table><thead><tr><th>Case</th><th>rexc</th><th>Fastest</th><th>Best time</th><th>Ratio</th><th>NFA visits</th><th>Copies</th></tr></thead><tbody><tr><th scope="row">ing-suffix-limited-space</th><td>59.16 ms</td><td>Rust regex</td><td>294.3 µs</td><td>201.1×</td><td>15,368,169</td><td>4,343,170</td></tr><tr><th scope="row">name-alt4</th><td>6.38 ms</td><td>PCRE2-JIT</td><td>68.90 µs</td><td>92.6×</td><td>1,790,241</td><td>5,536</td></tr><tr><th scope="row">quotes</th><td>23.88 ms</td><td>Rust regex</td><td>326.9 µs</td><td>73.0×</td><td>6,677,976</td><td>1,993,543</td></tr><tr><th scope="row">ip</th><td>143.8 ms</td><td>Rust regex</td><td>2.70 ms</td><td>53.3×</td><td>48,107,780</td><td>225,093</td></tr><tr><th scope="row">ing-suffix</th><td>12.55 ms</td><td>Rust regex</td><td>290.7 µs</td><td>43.2×</td><td>2,302,556</td><td>815,191</td></tr></tbody></table></div><p><a href="x86-external.csv">Seven rounds ↓</a> · <a href="x86-external-before.csv">Before optimization ↓</a></p></div>
+<p>Visits count calls to the ordered NFA, including visits rejected as duplicates. Copies count transfers of capture offsets into the next state bank. These are algorithmic counts from a separate, untimed 64-bit run. A zero means this path was bypassed. <a href="trace.csv">Operation counts ↓</a></p>
+<p>Our C++ harness checks the upstream aggregate before timing and again in each batch. Each sample uses a fresh process, with compilation and I/O excluded. The batch doubles until it takes at least 5 ms. Medians use seven shuffled rounds. Timings cover a full input, including iteration over non-overlapping matches. Count reports matches, count-spans sums their byte lengths and grep counts matching lines.</p>
+<p>The static subset uses 17 shared specializations. The dynamic set compares four engines through C or C++ APIs. This uses rebar inputs and expected counts with local adapters. It is separate from the upstream timing harness. See the <a href="../../bench/rebar/README.md">selection and reproduction guide</a>.</p>
+</article>
+<article id="assembly"><h2>What changed in the search loop?</h2>
+<div class="notes">
+<div><b>Mandatory bytes</b>Find the delimiter with memchr, then walk back over disjoint character runs. A URL candidate must pass two slash checks before full verification.</div>
+<div><b>Variable captures</b>For unambiguous sequences, record offsets at field boundaries. Static patterns can turn literal and range tests into direct comparisons.</div>
+<div><b>Slow path</b>Overlapping alternatives can still require the ordered NFA. It tracks visited states and copies capture registers for each surviving thread.</div>
+</div>
+<p>Speedup is the previous median divided by the current median. Values below 1 indicate a slowdown. These separate runs include normal measurement variation. <a href="assembly.md">Read the assembly analysis</a> · <a href="../../bench/rebar/probes.cc">Compiler probes</a></p>
+<div class="arm"><h3>Apple M3 Max · Synthetic extraction</h3><div class="scroll" tabindex="0"><table><thead><tr><th>Case</th><th>Static before</th><th>After</th><th>Speedup</th><th>Dynamic before</th><th>After</th><th>Speedup</th></tr></thead><tbody><tr><th scope="row">access</th><td>897.0 ns</td><td>69.65 ns</td><td><b>12.88×</b></td><td>932.8 ns</td><td>142.1 ns</td><td><b>6.56×</b></td></tr><tr><th scope="row">email</th><td>109.3 µs</td><td>3.02 µs</td><td><b>36.21×</b></td><td>109.4 µs</td><td>3.64 µs</td><td><b>30.07×</b></td></tr><tr><th scope="row">url</th><td>25.03 µs</td><td>843.2 ns</td><td><b>29.69×</b></td><td>25.38 µs</td><td>859.2 ns</td><td><b>29.53×</b></td></tr></tbody></table></div><a href="pre-scan.csv">Earlier microbenchmarks ↓</a><details><summary>All 50 dynamic changes, including regressions</summary><div class="scroll" tabindex="0"><table><thead><tr><th>External case</th><th>Before</th><th>After</th><th>Speedup</th></tr></thead><tbody><tr><th scope="row">name-sherlock</th><td>20.22 µs</td><td>20.42 µs</td><td><b>0.99×</b></td></tr><tr><th scope="row">name-holmes</th><td>26.14 µs</td><td>26.25 µs</td><td><b>1.00×</b></td></tr><tr><th scope="row">name-sherlock-holmes</th><td>20.12 µs</td><td>20.36 µs</td><td><b>0.99×</b></td></tr><tr><th scope="row">name-sherlock-casei</th><td>601.1 µs</td><td>618.1 µs</td><td><b>0.97×</b></td></tr><tr><th scope="row">name-whitespace</th><td>1.59 ms</td><td>23.33 µs</td><td><b>68.08×</b></td></tr><tr><th scope="row">name-alt1</th><td>39.56 µs</td><td>40.57 µs</td><td><b>0.98×</b></td></tr><tr><th scope="row">name-alt2</th><td>68.78 µs</td><td>71.49 µs</td><td><b>0.96×</b></td></tr><tr><th scope="row">name-alt3</th><td>359.6 µs</td><td>361.4 µs</td><td><b>1.00×</b></td></tr><tr><th scope="row">name-alt4</th><td>3.17 ms</td><td>3.92 ms</td><td><b>0.81×</b></td></tr><tr><th scope="row">name-alt5</th><td>85.07 µs</td><td>96.26 µs</td><td><b>0.88×</b></td></tr><tr><th scope="row">no-match-uncommon</th><td>13.16 µs</td><td>13.15 µs</td><td><b>1.00×</b></td></tr><tr><th scope="row">no-match-common</th><td>411.4 µs</td><td>414.2 µs</td><td><b>0.99×</b></td></tr><tr><th scope="row">no-match-really-common</th><td>415.3 µs</td><td>429.1 µs</td><td><b>0.97×</b></td></tr><tr><th scope="row">the-lower</th><td>657.2 µs</td><td>650.3 µs</td><td><b>1.01×</b></td></tr><tr><th scope="row">the-upper</th><td>28.68 µs</td><td>28.76 µs</td><td><b>1.00×</b></td></tr><tr><th scope="row">the-casei</th><td>890.5 µs</td><td>889.7 µs</td><td><b>1.00×</b></td></tr><tr><th scope="row">words</th><td>2.46 ms</td><td>2.44 ms</td><td><b>1.01×</b></td></tr><tr><th scope="row">before-holmes</th><td>9.87 ms</td><td>34.22 µs</td><td><b>288.33×</b></td></tr><tr><th scope="row">before-after-holmes</th><td>9.70 ms</td><td>33.27 µs</td><td><b>291.58×</b></td></tr><tr><th scope="row">repeated-class-negation</th><td>21.66 µs</td><td>21.97 µs</td><td><b>0.99×</b></td></tr><tr><th scope="row">ing-suffix</th><td>9.67 ms</td><td>9.80 ms</td><td><b>0.99×</b></td></tr><tr><th scope="row">ing-suffix-limited-space</th><td>47.85 ms</td><td>47.87 ms</td><td><b>1.00×</b></td></tr><tr><th scope="row">quotes</th><td>20.07 ms</td><td>20.44 ms</td><td><b>0.98×</b></td></tr><tr><th scope="row">literal</th><td>22.65 ns</td><td>23.02 ns</td><td><b>0.98×</b></td></tr><tr><th scope="row">not-literal</th><td>25.28 ns</td><td>25.52 ns</td><td><b>0.99×</b></td></tr><tr><th scope="row">match-class</th><td>80.22 ns</td><td>80.76 ns</td><td><b>0.99×</b></td></tr><tr><th scope="row">match-class-in-range</th><td>80.67 ns</td><td>79.15 ns</td><td><b>1.02×</b></td></tr><tr><th scope="row">anchored-literal-short-non-match</th><td>123.7 ns</td><td>73.49 ns</td><td><b>1.68×</b></td></tr><tr><th scope="row">anchored-literal-long-non-match</th><td>987.7 ns</td><td>56.47 ns</td><td><b>17.49×</b></td></tr><tr><th scope="row">anchored-literal-short-match</th><td>217.8 ns</td><td>157.5 ns</td><td><b>1.38×</b></td></tr><tr><th scope="row">anchored-literal-long-match</th><td>1.07 µs</td><td>162.4 ns</td><td><b>6.61×</b></td></tr><tr><th scope="row">one-pass-short</th><td>509.7 ns</td><td>510.4 ns</td><td><b>1.00×</b></td></tr><tr><th scope="row">one-pass-short-not</th><td>618.5 ns</td><td>639.0 ns</td><td><b>0.97×</b></td></tr><tr><th scope="row">long-needle1</th><td>769.3 µs</td><td>1.76 µs</td><td><b>436.83×</b></td></tr><tr><th scope="row">long-needle2</th><td>768.1 µs</td><td>1.78 µs</td><td><b>432.01×</b></td></tr><tr><th scope="row">easy0-32</th><td>22.44 ns</td><td>22.45 ns</td><td><b>1.00×</b></td></tr><tr><th scope="row">easy0-1k</th><td>40.24 ns</td><td>39.58 ns</td><td><b>1.02×</b></td></tr><tr><th scope="row">easy0-32k</th><td>600.7 ns</td><td>614.5 ns</td><td><b>0.98×</b></td></tr><tr><th scope="row">easy0-1mb</th><td>18.18 µs</td><td>19.87 µs</td><td><b>0.91×</b></td></tr><tr><th scope="row">twain</th><td>898.3 µs</td><td>906.7 µs</td><td><b>0.99×</b></td></tr><tr><th scope="row">twain-insensitive</th><td>18.98 ms</td><td>19.28 ms</td><td><b>0.98×</b></td></tr><tr><th scope="row">shing</th><td>11.45 ms</td><td>11.60 ms</td><td><b>0.99×</b></td></tr><tr><th scope="row">tom-sawyer-huckle-finn</th><td>4.77 ms</td><td>5.00 ms</td><td><b>0.95×</b></td></tr><tr><th scope="row">ing</th><td>259.0 ms</td><td>266.6 ms</td><td><b>0.97×</b></td></tr><tr><th scope="row">email</th><td>79.14 ms</td><td>227.7 µs</td><td><b>347.63×</b></td></tr><tr><th scope="row">uri</th><td>80.05 ms</td><td>8.02 ms</td><td><b>9.98×</b></td></tr><tr><th scope="row">ip</th><td>80.75 ms</td><td>92.01 ms</td><td><b>0.88×</b></td></tr><tr><th scope="row">simplified-short</th><td>3.09 µs</td><td>2.98 µs</td><td><b>1.04×</b></td></tr><tr><th scope="row">simplified-long</th><td>291.1 µs</td><td>277.0 µs</td><td><b>1.05×</b></td></tr><tr><th scope="row">quick</th><td>502.0 ms</td><td>544.3 ms</td><td><b>0.92×</b></td></tr></tbody></table></div></details></div><div class="intel"><h3>Intel Core i9-9880H · Synthetic extraction</h3><div class="scroll" tabindex="0"><table><thead><tr><th>Case</th><th>Static before</th><th>After</th><th>Speedup</th><th>Dynamic before</th><th>After</th><th>Speedup</th></tr></thead><tbody><tr><th scope="row">access</th><td>1.34 µs</td><td>92.59 ns</td><td><b>14.44×</b></td><td>1.48 µs</td><td>196.3 ns</td><td><b>7.56×</b></td></tr><tr><th scope="row">email</th><td>134.0 µs</td><td>3.28 µs</td><td><b>40.80×</b></td><td>141.1 µs</td><td>5.36 µs</td><td><b>26.33×</b></td></tr><tr><th scope="row">url</th><td>38.44 µs</td><td>557.5 ns</td><td><b>68.96×</b></td><td>42.21 µs</td><td>628.0 ns</td><td><b>67.22×</b></td></tr></tbody></table></div><a href="x86-pre-scan.csv">Earlier microbenchmarks ↓</a><details><summary>All 50 dynamic changes, including regressions</summary><div class="scroll" tabindex="0"><table><thead><tr><th>External case</th><th>Before</th><th>After</th><th>Speedup</th></tr></thead><tbody><tr><th scope="row">name-sherlock</th><td>23.09 µs</td><td>23.58 µs</td><td><b>0.98×</b></td></tr><tr><th scope="row">name-holmes</th><td>37.51 µs</td><td>39.15 µs</td><td><b>0.96×</b></td></tr><tr><th scope="row">name-sherlock-holmes</th><td>22.65 µs</td><td>24.10 µs</td><td><b>0.94×</b></td></tr><tr><th scope="row">name-sherlock-casei</th><td>1.99 ms</td><td>1.97 ms</td><td><b>1.01×</b></td></tr><tr><th scope="row">name-whitespace</th><td>3.07 ms</td><td>27.60 µs</td><td><b>111.35×</b></td></tr><tr><th scope="row">name-alt1</th><td>91.13 µs</td><td>90.50 µs</td><td><b>1.01×</b></td></tr><tr><th scope="row">name-alt2</th><td>159.3 µs</td><td>161.0 µs</td><td><b>0.99×</b></td></tr><tr><th scope="row">name-alt3</th><td>612.1 µs</td><td>630.4 µs</td><td><b>0.97×</b></td></tr><tr><th scope="row">name-alt4</th><td>6.40 ms</td><td>6.38 ms</td><td><b>1.00×</b></td></tr><tr><th scope="row">name-alt5</th><td>205.1 µs</td><td>207.3 µs</td><td><b>0.99×</b></td></tr><tr><th scope="row">no-match-uncommon</th><td>12.01 µs</td><td>11.83 µs</td><td><b>1.02×</b></td></tr><tr><th scope="row">no-match-common</th><td>370.5 µs</td><td>392.1 µs</td><td><b>0.94×</b></td></tr><tr><th scope="row">no-match-really-common</th><td>372.9 µs</td><td>400.0 µs</td><td><b>0.93×</b></td></tr><tr><th scope="row">the-lower</th><td>630.1 µs</td><td>669.0 µs</td><td><b>0.94×</b></td></tr><tr><th scope="row">the-upper</th><td>41.62 µs</td><td>43.55 µs</td><td><b>0.96×</b></td></tr><tr><th scope="row">the-casei</th><td>2.31 ms</td><td>2.36 ms</td><td><b>0.98×</b></td></tr><tr><th scope="row">words</th><td>3.67 ms</td><td>3.74 ms</td><td><b>0.98×</b></td></tr><tr><th scope="row">before-holmes</th><td>13.26 ms</td><td>59.51 µs</td><td><b>222.76×</b></td></tr><tr><th scope="row">before-after-holmes</th><td>13.16 ms</td><td>66.40 µs</td><td><b>198.22×</b></td></tr><tr><th scope="row">repeated-class-negation</th><td>24.48 µs</td><td>23.94 µs</td><td><b>1.02×</b></td></tr><tr><th scope="row">ing-suffix</th><td>12.94 ms</td><td>12.55 ms</td><td><b>1.03×</b></td></tr><tr><th scope="row">ing-suffix-limited-space</th><td>63.87 ms</td><td>59.16 ms</td><td><b>1.08×</b></td></tr><tr><th scope="row">quotes</th><td>26.21 ms</td><td>23.88 ms</td><td><b>1.10×</b></td></tr><tr><th scope="row">literal</th><td>40.90 ns</td><td>44.17 ns</td><td><b>0.93×</b></td></tr><tr><th scope="row">not-literal</th><td>46.48 ns</td><td>46.82 ns</td><td><b>0.99×</b></td></tr><tr><th scope="row">match-class</th><td>265.9 ns</td><td>271.5 ns</td><td><b>0.98×</b></td></tr><tr><th scope="row">match-class-in-range</th><td>263.2 ns</td><td>267.5 ns</td><td><b>0.98×</b></td></tr><tr><th scope="row">anchored-literal-short-non-match</th><td>206.8 ns</td><td>81.28 ns</td><td><b>2.54×</b></td></tr><tr><th scope="row">anchored-literal-long-non-match</th><td>2.00 µs</td><td>82.65 ns</td><td><b>24.23×</b></td></tr><tr><th scope="row">anchored-literal-short-match</th><td>318.5 ns</td><td>211.9 ns</td><td><b>1.50×</b></td></tr><tr><th scope="row">anchored-literal-long-match</th><td>2.09 µs</td><td>212.8 ns</td><td><b>9.84×</b></td></tr><tr><th scope="row">one-pass-short</th><td>653.7 ns</td><td>618.8 ns</td><td><b>1.06×</b></td></tr><tr><th scope="row">one-pass-short-not</th><td>770.9 ns</td><td>768.3 ns</td><td><b>1.00×</b></td></tr><tr><th scope="row">long-needle1</th><td>1.05 ms</td><td>941.2 ns</td><td><b>1113.95×</b></td></tr><tr><th scope="row">long-needle2</th><td>1.06 ms</td><td>909.3 ns</td><td><b>1161.03×</b></td></tr><tr><th scope="row">easy0-32</th><td>41.96 ns</td><td>47.00 ns</td><td><b>0.89×</b></td></tr><tr><th scope="row">easy0-1k</th><td>49.14 ns</td><td>52.57 ns</td><td><b>0.93×</b></td></tr><tr><th scope="row">easy0-32k</th><td>283.5 ns</td><td>286.5 ns</td><td><b>0.99×</b></td></tr><tr><th scope="row">easy0-1mb</th><td>17.83 µs</td><td>17.16 µs</td><td><b>1.04×</b></td></tr><tr><th scope="row">twain</th><td>1.27 ms</td><td>1.33 ms</td><td><b>0.96×</b></td></tr><tr><th scope="row">twain-insensitive</th><td>54.64 ms</td><td>54.15 ms</td><td><b>1.01×</b></td></tr><tr><th scope="row">shing</th><td>10.31 ms</td><td>10.74 ms</td><td><b>0.96×</b></td></tr><tr><th scope="row">tom-sawyer-huckle-finn</th><td>6.86 ms</td><td>6.86 ms</td><td><b>1.00×</b></td></tr><tr><th scope="row">ing</th><td>339.9 ms</td><td>340.0 ms</td><td><b>1.00×</b></td></tr><tr><th scope="row">email</th><td>109.1 ms</td><td>274.1 µs</td><td><b>397.95×</b></td></tr><tr><th scope="row">uri</th><td>110.2 ms</td><td>10.95 ms</td><td><b>10.07×</b></td></tr><tr><th scope="row">ip</th><td>145.9 ms</td><td>143.8 ms</td><td><b>1.01×</b></td></tr><tr><th scope="row">simplified-short</th><td>4.29 µs</td><td>3.92 µs</td><td><b>1.10×</b></td></tr><tr><th scope="row">simplified-long</th><td>396.0 µs</td><td>370.6 µs</td><td><b>1.07×</b></td></tr><tr><th scope="row">quick</th><td>853.0 ms</td><td>871.0 ms</td><td><b>0.98×</b></td></tr></tbody></table></div></details></div>
+</article>
+<article id="overview">
+<div class="sectiontitle"><h2>Microbenchmarks · time per input</h2>
+<div class="actions"><button aria-pressed="true" onclick="change(false)">Nanoseconds</button>
+<button aria-pressed="false" onclick="change(true)">Relative to fastest</button></div></div>
+<p>Lower is better. Green marks the lowest median in each column. Select a column heading for the pattern, throughput and spread.</p>
+<div class="scroll" tabindex="0" role="region" aria-label="Benchmark results">
+<table><thead><tr><th></th><th colspan="2">Full match</th><th>Captures</th><th colspan="5">Boolean search</th><th colspan="3">Extraction</th></tr>
+<tr><th scope="col">Engine</th><th><a href="#date">Date<small>10 B</small></a></th><th><a href="#identifier">Identifier<small>8-48 B</small></a></th><th><a href="#capture">Extract<small>10 B</small></a></th><th><a href="#short_log">Short<small>96 B</small></a></th><th><a href="#long_log">Long<small>8 KiB</small></a></th><th><a href="#noisy">Near misses<small>8 KiB</small></a></th><th><a href="#alerts">8 alerts<small>8 KiB</small></a></th><th><a href="#plain">Bare tags<small>8 KiB</small></a></th><th><a href="#access">Access log<small>Variable</small></a></th><th><a href="#email">Email<small>8 KiB</small></a></th><th><a href="#url">URL<small>8 KiB</small></a></th></tr></thead><tbody><tr class="arm static"><th scope="row">rexc static</th><td class="win"><span class="time">1.82</span><span class="ratio">1.00×</span></td><td class="win"><span class="time">2.27</span><span class="ratio">1.00×</span></td><td class="win"><span class="time">2.10</span><span class="ratio">1.00×</span></td><td class="win"><span class="time">12.75</span><span class="ratio">1.00×</span></td><td class="win"><span class="time">189.7</span><span class="ratio">1.00×</span></td><td class="win"><span class="time">549.8</span><span class="ratio">1.00×</span></td><td class="win"><span class="time">201.2</span><span class="ratio">1.00×</span></td><td class="win"><span class="time">300.1</span><span class="ratio">1.00×</span></td><td><span class="time">69.65</span><span class="ratio">1.17×</span></td><td class="win"><span class="time">3,018</span><span class="ratio">1.00×</span></td><td class="win"><span class="time">843.2</span><span class="ratio">1.00×</span></td></tr><tr class="arm dynamic"><th scope="row">rexc dynamic</th><td><span class="time">2.91</span><span class="ratio">1.60×</span></td><td><span class="time">3.18</span><span class="ratio">1.40×</span></td><td><span class="time">11.79</span><span class="ratio">5.62×</span></td><td><span class="time">15.38</span><span class="ratio">1.21×</span></td><td><span class="time">192.7</span><span class="ratio">1.02×</span></td><td><span class="time">559.5</span><span class="ratio">1.02×</span></td><td><span class="time">203.5</span><span class="ratio">1.01×</span></td><td><span class="time">304.9</span><span class="ratio">1.02×</span></td><td><span class="time">142.1</span><span class="ratio">2.39×</span></td><td><span class="time">3,640</span><span class="ratio">1.21×</span></td><td><span class="time">859.2</span><span class="ratio">1.02×</span></td></tr><tr class="arm other"><th scope="row">CTRE</th><td><span class="time">2.14</span><span class="ratio">1.18×</span></td><td><span class="time">55.50</span><span class="ratio">24.49×</span></td><td><span class="time">3.31</span><span class="ratio">1.58×</span></td><td><span class="time">37.13</span><span class="ratio">2.91×</span></td><td><span class="time">2,259</span><span class="ratio">11.91×</span></td><td><span class="time">2,795</span><span class="ratio">5.08×</span></td><td><span class="time">11,044</span><span class="ratio">54.89×</span></td><td><span class="time">11,054</span><span class="ratio">36.83×</span></td><td class="win"><span class="time">59.49</span><span class="ratio">1.00×</span></td><td><span class="time">102,424</span><span class="ratio">33.93×</span></td><td><span class="time">3,646</span><span class="ratio">4.32×</span></td></tr><tr class="arm other"><th scope="row">PCRE2-JIT</th><td><span class="time">10.20</span><span class="ratio">5.60×</span></td><td><span class="time">22.33</span><span class="ratio">9.85×</span></td><td><span class="time">15.67</span><span class="ratio">7.47×</span></td><td><span class="time">19.14</span><span class="ratio">1.50×</span></td><td><span class="time">253.1</span><span class="ratio">1.33×</span></td><td><span class="time">638.5</span><span class="ratio">1.16×</span></td><td><span class="time">3,186</span><span class="ratio">15.83×</span></td><td><span class="time">3,201</span><span class="ratio">10.67×</span></td><td><span class="time">75.55</span><span class="ratio">1.27×</span></td><td><span class="time">6,132</span><span class="ratio">2.03×</span></td><td><span class="time">970.5</span><span class="ratio">1.15×</span></td></tr><tr class="arm other"><th scope="row">RE2</th><td><span class="time">32.59</span><span class="ratio">17.89×</span></td><td><span class="time">58.31</span><span class="ratio">25.73×</span></td><td><span class="time">45.41</span><span class="ratio">21.65×</span></td><td><span class="time">36.80</span><span class="ratio">2.89×</span></td><td><span class="time">211.5</span><span class="ratio">1.11×</span></td><td><span class="time">986.3</span><span class="ratio">1.79×</span></td><td><span class="time">13,152</span><span class="ratio">65.37×</span></td><td><span class="time">13,270</span><span class="ratio">44.22×</span></td><td><span class="time">367.3</span><span class="ratio">6.17×</span></td><td><span class="time">10,825</span><span class="ratio">3.59×</span></td><td><span class="time">1,844</span><span class="ratio">2.19×</span></td></tr><tr class="arm other"><th scope="row">Vectorscan</th><td><span class="time">24.06</span><span class="ratio">13.21×</span></td><td><span class="time">39.44</span><span class="ratio">17.40×</span></td><td title="No equivalent extraction API">N/A</td><td><span class="time">42.49</span><span class="ratio">3.33×</span></td><td><span class="time">467.9</span><span class="ratio">2.47×</span></td><td><span class="time">2,018</span><span class="ratio">3.67×</span></td><td><span class="time">243.1</span><span class="ratio">1.21×</span></td><td><span class="time">320.2</span><span class="ratio">1.07×</span></td><td title="No equivalent extraction API">N/A</td><td title="No equivalent extraction API">N/A</td><td title="No equivalent extraction API">N/A</td></tr><tr class="arm other"><th scope="row">Rust regex</th><td><span class="time">21.70</span><span class="ratio">11.92×</span></td><td><span class="time">20.68</span><span class="ratio">9.12×</span></td><td><span class="time">47.14</span><span class="ratio">22.48×</span></td><td><span class="time">27.31</span><span class="ratio">2.14×</span></td><td><span class="time">259.3</span><span class="ratio">1.37×</span></td><td><span class="time">912.0</span><span class="ratio">1.66×</span></td><td><span class="time">779.0</span><span class="ratio">3.87×</span></td><td><span class="time">782.5</span><span class="ratio">2.61×</span></td><td><span class="time">269.7</span><span class="ratio">4.53×</span></td><td><span class="time">5,274</span><span class="ratio">1.75×</span></td><td><span class="time">1,319</span><span class="ratio">1.56×</span></td></tr><tr class="arm other"><th scope="row">std::regex</th><td><span class="time">199.9</span><span class="ratio">109.8×</span></td><td><span class="time">1,308</span><span class="ratio">576.9×</span></td><td><span class="time">238.3</span><span class="ratio">113.7×</span></td><td><span class="time">5,027</span><span class="ratio">394.3×</span></td><td><span class="time">445,857</span><span class="ratio">2,350×</span></td><td><span class="time">444,490</span><span class="ratio">808.5×</span></td><td><span class="time">1,459,843</span><span class="ratio">7,256×</span></td><td><span class="time">1,456,968</span><span class="ratio">4,855×</span></td><td><span class="time">4,862</span><span class="ratio">81.72×</span></td><td><span class="time">2,983,835</span><span class="ratio">988.6×</span></td><td><span class="time">366,987</span><span class="ratio">435.2×</span></td></tr><tr class="intel static"><th scope="row">rexc static</th><td class="win"><span class="time">3.42</span><span class="ratio">1.00×</span></td><td><span class="time">7.82</span><span class="ratio">1.42×</span></td><td class="win"><span class="time">5.95</span><span class="ratio">1.00×</span></td><td class="win"><span class="time">9.60</span><span class="ratio">1.00×</span></td><td class="win"><span class="time">136.6</span><span class="ratio">1.00×</span></td><td class="win"><span class="time">432.5</span><span class="ratio">1.00×</span></td><td class="win"><span class="time">153.1</span><span class="ratio">1.00×</span></td><td><span class="time">483.0</span><span class="ratio">1.35×</span></td><td class="win"><span class="time">92.59</span><span class="ratio">1.00×</span></td><td class="win"><span class="time">3,284</span><span class="ratio">1.00×</span></td><td class="win"><span class="time">557.5</span><span class="ratio">1.00×</span></td></tr><tr class="intel dynamic"><th scope="row">rexc dynamic</th><td><span class="time">4.40</span><span class="ratio">1.29×</span></td><td class="win"><span class="time">5.50</span><span class="ratio">1.00×</span></td><td><span class="time">23.24</span><span class="ratio">3.91×</span></td><td><span class="time">26.14</span><span class="ratio">2.72×</span></td><td><span class="time">150.2</span><span class="ratio">1.10×</span></td><td><span class="time">688.2</span><span class="ratio">1.59×</span></td><td><span class="time">164.3</span><span class="ratio">1.07×</span></td><td><span class="time">541.6</span><span class="ratio">1.52×</span></td><td><span class="time">196.3</span><span class="ratio">2.12×</span></td><td><span class="time">5,360</span><span class="ratio">1.63×</span></td><td><span class="time">628.0</span><span class="ratio">1.13×</span></td></tr><tr class="intel other"><th scope="row">CTRE</th><td><span class="time">4.36</span><span class="ratio">1.28×</span></td><td><span class="time">25.62</span><span class="ratio">4.66×</span></td><td><span class="time">6.19</span><span class="ratio">1.04×</span></td><td><span class="time">49.84</span><span class="ratio">5.19×</span></td><td><span class="time">3,602</span><span class="ratio">26.36×</span></td><td><span class="time">4,458</span><span class="ratio">10.31×</span></td><td><span class="time">8,978</span><span class="ratio">58.65×</span></td><td><span class="time">8,990</span><span class="ratio">25.18×</span></td><td><span class="time">101.0</span><span class="ratio">1.09×</span></td><td><span class="time">29,265</span><span class="ratio">8.91×</span></td><td><span class="time">6,034</span><span class="ratio">10.82×</span></td></tr><tr class="intel other"><th scope="row">PCRE2-JIT</th><td><span class="time">37.51</span><span class="ratio">10.98×</span></td><td><span class="time">54.55</span><span class="ratio">9.92×</span></td><td><span class="time">33.61</span><span class="ratio">5.65×</span></td><td><span class="time">30.55</span><span class="ratio">3.18×</span></td><td><span class="time">328.2</span><span class="ratio">2.40×</span></td><td><span class="time">764.5</span><span class="ratio">1.77×</span></td><td><span class="time">5,866</span><span class="ratio">38.32×</span></td><td><span class="time">8,974</span><span class="ratio">25.14×</span></td><td><span class="time">100.2</span><span class="ratio">1.08×</span></td><td><span class="time">9,709</span><span class="ratio">2.96×</span></td><td><span class="time">980.6</span><span class="ratio">1.76×</span></td></tr><tr class="intel other"><th scope="row">RE2</th><td><span class="time">45.30</span><span class="ratio">13.26×</span></td><td><span class="time">86.60</span><span class="ratio">15.75×</span></td><td><span class="time">55.68</span><span class="ratio">9.36×</span></td><td><span class="time">67.13</span><span class="ratio">6.99×</span></td><td><span class="time">192.6</span><span class="ratio">1.41×</span></td><td><span class="time">1,263</span><span class="ratio">2.92×</span></td><td><span class="time">10,812</span><span class="ratio">70.63×</span></td><td><span class="time">10,811</span><span class="ratio">30.28×</span></td><td><span class="time">374.0</span><span class="ratio">4.04×</span></td><td><span class="time">7,352</span><span class="ratio">2.24×</span></td><td><span class="time">2,255</span><span class="ratio">4.05×</span></td></tr><tr class="intel other"><th scope="row">Vectorscan</th><td><span class="time">42.65</span><span class="ratio">12.49×</span></td><td><span class="time">63.53</span><span class="ratio">11.55×</span></td><td title="No equivalent extraction API">N/A</td><td><span class="time">74.22</span><span class="ratio">7.73×</span></td><td><span class="time">372.0</span><span class="ratio">2.72×</span></td><td><span class="time">5,098</span><span class="ratio">11.79×</span></td><td><span class="time">262.2</span><span class="ratio">1.71×</span></td><td class="win"><span class="time">357.0</span><span class="ratio">1.00×</span></td><td title="No equivalent extraction API">N/A</td><td title="No equivalent extraction API">N/A</td><td title="No equivalent extraction API">N/A</td></tr><tr class="intel other"><th scope="row">Rust regex</th><td><span class="time">33.97</span><span class="ratio">9.95×</span></td><td><span class="time">51.46</span><span class="ratio">9.36×</span></td><td><span class="time">77.66</span><span class="ratio">13.05×</span></td><td><span class="time">44.22</span><span class="ratio">4.60×</span></td><td><span class="time">318.3</span><span class="ratio">2.33×</span></td><td><span class="time">1,337</span><span class="ratio">3.09×</span></td><td><span class="time">972.1</span><span class="ratio">6.35×</span></td><td><span class="time">973.5</span><span class="ratio">2.73×</span></td><td><span class="time">364.9</span><span class="ratio">3.94×</span></td><td><span class="time">7,295</span><span class="ratio">2.22×</span></td><td><span class="time">1,968</span><span class="ratio">3.53×</span></td></tr><tr class="intel other"><th scope="row">std::regex</th><td><span class="time">96.71</span><span class="ratio">28.32×</span></td><td><span class="time">594.2</span><span class="ratio">108.1×</span></td><td><span class="time">137.4</span><span class="ratio">23.09×</span></td><td><span class="time">1,126</span><span class="ratio">117.2×</span></td><td><span class="time">91,723</span><span class="ratio">671.3×</span></td><td><span class="time">95,640</span><span class="ratio">221.1×</span></td><td><span class="time">408,160</span><span class="ratio">2,666×</span></td><td><span class="time">402,418</span><span class="ratio">1,127×</span></td><td><span class="time">2,477</span><span class="ratio">26.75×</span></td><td><span class="time">830,202</span><span class="ratio">252.8×</span></td><td><span class="time">82,575</span><span class="ratio">148.1×</span></td></tr></tbody></table>
+</div><p id="legend">Times are in nanoseconds. N/A means the harness has no equivalent capture or first-span operation for this engine.</p>
+<small>These eleven synthetic workloads are regression checks. Each has 50% hits. Patterns are compiled before timing. Small differences can fall within run-to-run variation.</small>
+</article>
+<article id="cost"><h2>When does JIT pay off?</h2>
+<p>Use <code>rexc::compile(pattern, rexc::Backend::portable)</code> for one-off dynamic checks. It avoids native code generation. The default backend generates code when supported. A compile-time pattern avoids runtime compilation entirely.</p>
+<div class="arm"><h3>Apple M3 Max · Median compilation time</h3><div class="scroll" tabindex="0"><table><thead><tr><th>Engine</th><th>Date</th><th>Identifier</th><th>Error code</th><th>Nested repeat</th></tr></thead><tbody><tr><th scope="row">rexc JIT</th><td>2.62 µs</td><td>2.42 µs</td><td>1.96 µs</td><td>2.75 µs</td></tr><tr><th scope="row">rexc portable</th><td>125.0 ns</td><td>583.0 ns</td><td>125.0 ns</td><td>833.0 ns</td></tr><tr><th scope="row">PCRE2-JIT</th><td>1.62 µs</td><td>1.42 µs</td><td>1.25 µs</td><td>1.71 µs</td></tr><tr><th scope="row">RE2</th><td>3.96 µs</td><td>2.62 µs</td><td>2.67 µs</td><td>3.08 µs</td></tr><tr><th scope="row">Rust regex</th><td>7.54 µs</td><td>6.17 µs</td><td>6.00 µs</td><td>8.12 µs</td></tr><tr><th scope="row">Vectorscan</th><td>112.1 µs</td><td>260.9 µs</td><td>117.0 µs</td><td>488.4 µs</td></tr><tr><th scope="row">std::regex</th><td>292.0 ns</td><td>292.0 ns</td><td>208.0 ns</td><td>250.0 ns</td></tr></tbody></table></div><h3>How many successful tests pay for code generation?</h3><div class="scroll" tabindex="0"><table><thead><tr><th>Pattern</th><th>First JIT compile</th><th>First portable</th><th>JIT test</th><th>Portable test</th><th>Break-even</th></tr></thead><tbody><tr><th scope="row">Date</th><td>19.62 µs</td><td>334.0 ns</td><td>2.20 ns</td><td>4.99 ns</td><td>897</td></tr><tr><th scope="row">Identifier</th><td>13.88 µs</td><td>959.0 ns</td><td>1.35 ns</td><td>1.35 ns</td><td>Same scan</td></tr><tr><th scope="row">Error code</th><td>10.79 µs</td><td>250.0 ns</td><td>1.62 ns</td><td>4.99 ns</td><td>544</td></tr><tr><th scope="row">Nested repeat</th><td>12.25 µs</td><td>1.33 µs</td><td>3.97 ns</td><td>3.24 ns</td><td>No gain</td></tr></tbody></table></div><a href="cost.csv">Compilation data ↓</a></div><div class="intel"><h3>Intel Core i9-9880H · Median compilation time</h3><div class="scroll" tabindex="0"><table><thead><tr><th>Engine</th><th>Date</th><th>Identifier</th><th>Error code</th><th>Nested repeat</th></tr></thead><tbody><tr><th scope="row">rexc JIT</th><td>1.85 µs</td><td>2.64 µs</td><td>1.81 µs</td><td>3.05 µs</td></tr><tr><th scope="row">rexc portable</th><td>210.0 ns</td><td>823.0 ns</td><td>257.0 ns</td><td>1.15 µs</td></tr><tr><th scope="row">PCRE2-JIT</th><td>4.04 µs</td><td>3.56 µs</td><td>3.16 µs</td><td>4.87 µs</td></tr><tr><th scope="row">RE2</th><td>3.94 µs</td><td>2.91 µs</td><td>3.21 µs</td><td>3.39 µs</td></tr><tr><th scope="row">Rust regex</th><td>11.05 µs</td><td>8.70 µs</td><td>8.69 µs</td><td>11.95 µs</td></tr><tr><th scope="row">Vectorscan</th><td>175.7 µs</td><td>179.9 µs</td><td>182.4 µs</td><td>388.9 µs</td></tr><tr><th scope="row">std::regex</th><td>7.46 µs</td><td>4.30 µs</td><td>2.97 µs</td><td>2.38 µs</td></tr></tbody></table></div><h3>How many successful tests pay for code generation?</h3><div class="scroll" tabindex="0"><table><thead><tr><th>Pattern</th><th>First JIT compile</th><th>First portable</th><th>JIT test</th><th>Portable test</th><th>Break-even</th></tr></thead><tbody><tr><th scope="row">Date</th><td>11.27 µs</td><td>359.0 ns</td><td>4.14 ns</td><td>9.30 ns</td><td>317</td></tr><tr><th scope="row">Identifier</th><td>9.82 µs</td><td>1.19 µs</td><td>3.16 ns</td><td>3.16 ns</td><td>Same scan</td></tr><tr><th scope="row">Error code</th><td>6.79 µs</td><td>420.0 ns</td><td>3.68 ns</td><td>8.95 ns</td><td>295</td></tr><tr><th scope="row">Nested repeat</th><td>10.46 µs</td><td>1.96 µs</td><td>7.02 ns</td><td>5.99 ns</td><td>No gain</td></tr></tbody></table></div><a href="x86-cost.csv">Compilation data ↓</a></div>
+<p>Each engine compiled four patterns 101 times after five warm-up iterations. The first call for each pattern is shown separately for rexc. It is a single sample within a running process. Timings include JIT generation where requested, and exclude object destruction, matching and separate scratch setup. Some engines defer work until the first match.</p>
+<p>Break-even divides the difference in median compile times by the savings on one successful full match, rounded up. Each test time is the median of nine batches of 100,000 calls using one valid input. Actual hit rates and data distributions matter. For the date input, the estimates are 897 tests on ARM and 317 on Intel. The identifier input goes through the same SIMD code in both modes. A slower JIT test has no break-even on that input.</p></article>
+<article id="memory"><h2>How much memory did the process use?</h2>
+<p>Median high-water RSS from three new processes, each compiling one expression and checking the upstream result once. This includes the executable, loaded libraries, input and scratch space. Small differences can reflect page accounting. These values do not isolate the compiled regex. Compare only within a host.</p>
+<div class="arm"><h3>Apple M3 Max · Peak resident memory in MiB</h3><div class="scroll" tabindex="0"><table><thead><tr><th>Case</th><th>Input bytes</th><th>rexc dynamic</th><th>PCRE2-JIT</th><th>RE2</th><th>Rust regex</th></tr></thead><tbody><tr><th scope="row">literal</th><td>51</td><td>8.48</td><td>8.48</td><td>8.48</td><td>8.48</td></tr><tr><th scope="row">name-sherlock</th><td>594,933</td><td>8.48</td><td>8.77</td><td>8.77</td><td>8.91</td></tr><tr><th scope="row">words</th><td>594,933</td><td>8.48</td><td>8.81</td><td>8.75</td><td>9.02</td></tr><tr><th scope="row">email</th><td>6,839,410</td><td>14.36</td><td>14.78</td><td>14.78</td><td>15.02</td></tr><tr><th scope="row">uri</th><td>6,839,410</td><td>14.38</td><td>14.81</td><td>14.84</td><td>15.12</td></tr></tbody></table></div><a href="memory.csv">Memory samples ↓</a></div><div class="intel"><h3>Intel Core i9-9880H · Peak resident memory in MiB</h3><div class="scroll" tabindex="0"><table><thead><tr><th>Case</th><th>Input bytes</th><th>rexc dynamic</th><th>PCRE2-JIT</th><th>RE2</th><th>Rust regex</th></tr></thead><tbody><tr><th scope="row">literal</th><td>51</td><td>8.06</td><td>8.52</td><td>8.33</td><td>8.77</td></tr><tr><th scope="row">name-sherlock</th><td>594,933</td><td>8.63</td><td>9.17</td><td>8.87</td><td>9.40</td></tr><tr><th scope="row">words</th><td>594,933</td><td>8.64</td><td>9.05</td><td>8.85</td><td>9.49</td></tr><tr><th scope="row">email</th><td>6,839,410</td><td>14.59</td><td>15.13</td><td>14.83</td><td>15.45</td></tr><tr><th scope="row">uri</th><td>6,839,410</td><td>14.60</td><td>15.01</td><td>14.84</td><td>15.48</td></tr></tbody></table></div><a href="x86-memory.csv">Memory samples ↓</a></div></article>
+<article id="stress"><h2>Backtracking stress test</h2>
+<p>Full match of <code>(a|aa)+</code> against <em>n</em> copies of <code>a</code> followed by <code>!</code>. Every input must fail. Columns give the number of a characters.</p>
+<div class="arm"><h3>Apple M3 Max</h3><div class="scroll" tabindex="0"><table><thead><tr><th>Engine</th><th>16</th><th>24</th><th>32</th><th>64</th><th>256</th><th>1,024</th><th>4,096</th><th>16,384</th><th>65,536</th></tr></thead><tbody><tr><th scope="row">rexc static</th><td>18.25 ns</td><td>28.11 ns</td><td>46.98 ns</td><td>102.4 ns</td><td>591.8 ns</td><td>807.9 ns</td><td>1.85 µs</td><td>5.85 µs</td><td>22.01 µs</td></tr><tr><th scope="row">rexc dynamic</th><td>8.37 ns</td><td>11.64 ns</td><td>14.88 ns</td><td>30.02 ns</td><td>110.9 ns</td><td>421.4 ns</td><td>1.68 µs</td><td>6.64 µs</td><td>26.54 µs</td></tr><tr><th scope="row">CTRE</th><td>6.90 ns</td><td>8.90 ns</td><td>11.06 ns</td><td>19.70 ns</td><td>80.80 ns</td><td>296.4 ns</td><td>1.13 µs</td><td>4.44 µs</td><td>17.71 µs</td></tr><tr><th scope="row">PCRE2-JIT</th><td>10.96 µs</td><td>526.0 µs</td><td>24.18 ms</td><td><strong class="stop">limit</strong></td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr><tr><th scope="row">RE2</th><td>35.89 ns</td><td>48.51 ns</td><td>62.06 ns</td><td>119.6 ns</td><td>444.8 ns</td><td>1.69 µs</td><td>6.68 µs</td><td>27.68 µs</td><td>107.2 µs</td></tr><tr><th scope="row">Vectorscan</th><td>22.35 ns</td><td>32.26 ns</td><td>40.10 ns</td><td>90.84 ns</td><td>34.62 ns</td><td>34.76 ns</td><td>34.59 ns</td><td>34.41 ns</td><td>34.59 ns</td></tr><tr><th scope="row">Rust regex</th><td>17.24 ns</td><td>19.14 ns</td><td>20.71 ns</td><td>29.13 ns</td><td>87.95 ns</td><td>322.2 ns</td><td>1.20 µs</td><td>4.66 µs</td><td>19.44 µs</td></tr><tr><th scope="row">std::regex</th><td>492.4 µs</td><td><strong class="stop">limit</strong></td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr></tbody></table></div><a href="stress.csv">Stress data ↓</a></div><div class="intel"><h3>Intel Core i9-9880H</h3><div class="scroll" tabindex="0"><table><thead><tr><th>Engine</th><th>16</th><th>24</th><th>32</th><th>64</th><th>256</th><th>1,024</th><th>4,096</th><th>16,384</th><th>65,536</th></tr></thead><tbody><tr><th scope="row">rexc static</th><td>20.32 ns</td><td>29.58 ns</td><td>42.13 ns</td><td>91.59 ns</td><td>429.0 ns</td><td>1.77 µs</td><td>7.12 µs</td><td>28.55 µs</td><td>114.3 µs</td></tr><tr><th scope="row">rexc dynamic</th><td>15.58 ns</td><td>20.27 ns</td><td>24.85 ns</td><td>54.04 ns</td><td>191.6 ns</td><td>682.5 ns</td><td>2.69 µs</td><td>10.74 µs</td><td>42.88 µs</td></tr><tr><th scope="row">CTRE</th><td>11.99 ns</td><td>15.48 ns</td><td>32.43 ns</td><td>6.54 ns</td><td>23.10 ns</td><td>27.46 ns</td><td>104.1 ns</td><td>382.8 ns</td><td>1.66 µs</td></tr><tr><th scope="row">PCRE2-JIT</th><td>12.98 µs</td><td>640.4 µs</td><td>28.81 ms</td><td><strong class="stop">limit</strong></td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr><tr><th scope="row">RE2</th><td>75.41 ns</td><td>87.38 ns</td><td>99.60 ns</td><td>149.9 ns</td><td>447.3 ns</td><td>1.62 µs</td><td>6.33 µs</td><td>25.10 µs</td><td>100.1 µs</td></tr><tr><th scope="row">Vectorscan</th><td>42.16 ns</td><td>55.98 ns</td><td>70.03 ns</td><td>126.3 ns</td><td>70.78 ns</td><td>70.29 ns</td><td>65.82 ns</td><td>71.73 ns</td><td>71.79 ns</td></tr><tr><th scope="row">Rust regex</th><td>40.47 ns</td><td>49.32 ns</td><td>59.56 ns</td><td>103.6 ns</td><td>352.6 ns</td><td>1.36 µs</td><td>5.37 µs</td><td>21.45 µs</td><td>85.76 µs</td></tr><tr><th scope="row">std::regex</th><td>178.5 µs</td><td>8.70 ms</td><td><strong class="stop">timeout</strong></td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr></tbody></table></div><a href="x86-stress.csv">Stress data ↓</a></div>
+<p>Each cell ran in a separate process with a one-second wall-clock budget including setup and calibration. Successful timings show the median of five batches after calibration. <b>limit</b> means the engine reported a resource limit. <b>timeout</b> means the process exceeded the budget. A dash marks subsequent lengths skipped for that engine.</p>
+<p>Both rexc variants and CTRE completed the largest case. PCRE2-JIT hit its limit at 64 on both hosts. This single pattern does not establish worst-case complexity for any engine.</p></article>
+<details class="arm"><summary>Historical ARM64 compilation and matching baselines</summary>
+<article id="compile">
+<div class="sectiontitle"><h2>Dynamic compilation on AArch64</h2><a href="../../bench/compile.cc">Benchmark source</a></div>
+<p>The first five patterns use direct emission. The other three build a DFA and emit its transitions. Both paths patch branches in the destination buffer before making it executable.</p>
+<div class="scroll" tabindex="0" role="region" aria-label="Compilation results">
+<table><thead><tr><th></th><th colspan="3">Median compile time</th><th colspan="2">operator new calls</th><th colspan="2">Code bytes</th></tr>
+<tr><th>Pattern</th><th>Before</th><th>After</th><th>Speedup</th><th>Before</th><th>After</th><th>Before</th><th>After</th></tr></thead>
+<tbody><tr><th scope="row">Digits +</th>
+      <td>2.88 µs</td><td>1.92 µs</td>
+      <td class="win">1.50×</td>
+      <td>38</td><td>1</td>
+      <td>84</td><td>44</td></tr><tr><th scope="row">Literal</th>
+      <td>5.08 µs</td><td>1.88 µs</td>
+      <td class="win">2.71×</td>
+      <td>56</td><td>1</td>
+      <td>172</td><td>72</td></tr><tr><th scope="row">Date</th>
+      <td>3.38 µs</td><td>1.79 µs</td>
+      <td class="win">1.88×</td>
+      <td>50</td><td>1</td>
+      <td>180</td><td>176</td></tr><tr><th scope="row">Named date</th>
+      <td>3.67 µs</td><td>1.79 µs</td>
+      <td class="win">2.05×</td>
+      <td>53</td><td>1</td>
+      <td>180</td><td>176</td></tr><tr><th scope="row">Error code</th>
+      <td>4.08 µs</td><td>1.75 µs</td>
+      <td class="win">2.33×</td>
+      <td>54</td><td>1</td>
+      <td>164</td><td>124</td></tr><tr><th scope="row">Identifier</th>
+      <td>3.62 µs</td><td>2.67 µs</td>
+      <td class="win">1.36×</td>
+      <td>45</td><td>7</td>
+      <td>164</td><td>164</td></tr><tr><th scope="row">8 alerts</th>
+      <td>19.46 µs</td><td>8.62 µs</td>
+      <td class="win">2.26×</td>
+      <td>82</td><td>7</td>
+      <td>1,380</td><td>1,380</td></tr><tr><th scope="row">Nested repeat</th>
+      <td>5.29 µs</td><td>2.71 µs</td>
+      <td class="win">1.95×</td>
+      <td>55</td><td>8</td>
+      <td>292</td><td>292</td></tr></tbody></table>
+</div>
+<p>Each row measures 1,001 calls to rexc::compile after 32 warm-ups. Every call parses the pattern and generates fresh code. The optimized implementation can reuse one idle mapping. Result checks and destruction happen outside the timed interval. These are warm compile times, not first-use latency.</p>
+<p>The allocation counter tracks C++ operator new calls. It excludes OS mappings. The code size counts emitted instructions, while the new mapping reserves 16 KiB. Small direct patterns still allocate a shared owner.</p>
+<a href="compile-before.csv" download>Before JIT changes ↓</a> · <a href="compile-after.csv" download>After JIT changes ↓</a>
+</article>
+<article id="changes">
+<h2>Matching before and after optimization</h2>
+<p>Median time per input for rexc on the same machine. Speedup is the previous median divided by the new median. The matching baseline predates both the scan and JIT changes. The seven shared workloads use the same compiler flags and input recipes.</p>
+<div class="scroll" tabindex="0" role="region" aria-label="Optimization results">
+<table><thead><tr><th></th><th colspan="3">Static</th><th colspan="3">Dynamic</th></tr>
+<tr><th>Workload</th><th>Before</th><th>After</th><th>Speedup</th><th>Before</th><th>After</th><th>Speedup</th></tr></thead>
+<tbody><tr><th scope="row"><a href="#date">Date · 10 B</a></th><td>2.72 ns</td><td>1.82 ns</td><td><b>1.49×</b></td><td>4.53 ns</td><td>2.91 ns</td><td><b>1.55×</b></td></tr><tr><th scope="row"><a href="#identifier">Identifier · 8-48 B</a></th><td>35.50 ns</td><td>2.27 ns</td><td><b>15.66×</b></td><td>21.29 ns</td><td>3.18 ns</td><td><b>6.70×</b></td></tr><tr><th scope="row"><a href="#capture">Extract · 10 B</a></th><td>3.42 ns</td><td>2.10 ns</td><td><b>1.63×</b></td><td>38.15 ns</td><td>11.79 ns</td><td><b>3.24×</b></td></tr><tr><th scope="row"><a href="#short_log">Short · 96 B</a></th><td>42.50 ns</td><td>12.75 ns</td><td><b>3.33×</b></td><td>80.92 ns</td><td>15.38 ns</td><td><b>5.26×</b></td></tr><tr><th scope="row"><a href="#long_log">Long · 8 KiB</a></th><td>3.30 µs</td><td>189.7 ns</td><td><b>17.41×</b></td><td>6.17 µs</td><td>192.7 ns</td><td><b>32.02×</b></td></tr><tr><th scope="row"><a href="#noisy">Near misses · 8 KiB</a></th><td>4.10 µs</td><td>549.8 ns</td><td><b>7.45×</b></td><td>6.98 µs</td><td>559.5 ns</td><td><b>12.47×</b></td></tr><tr><th scope="row"><a href="#alerts">8 alerts · 8 KiB</a></th><td>178.1 µs</td><td>201.2 ns</td><td><b>885.1×</b></td><td>192.5 µs</td><td>203.5 ns</td><td><b>945.7×</b></td></tr></tbody></table></div>
+<p>The alert case has a rare shared suffix. The gain depends on how often that byte occurs. A different mix of patterns or dense punctuation can reduce it substantially.</p>
+<a href="before.csv" download>Previous measurements ↓</a>
+</article>
+</details><div class="sectiontitle"><h2>Workload details</h2><small>Bars show millions of inputs per second, scaled independently for each workload.</small></div>
+<section id="date"><div class="sectiontitle"><h2><em>01</em>Validate a date</h2>
+        <a href="#overview">Overview ↑</a></div><code>[0-9]{4}-[0-9]{2}-[0-9]{2}</code>
+        <p>10 B · Check the shape YYYY-MM-DD, without calendar arithmetic. Invalid inputs have an x in the first or last position.</p><div class="arm"><div class="bar labels"><b>Apple M3 Max</b>
+          <div>Throughput · higher is better</div>
+          <span>M inputs/s</span><span>Median</span><span class="spread">Q1 – Q3 (ns)</span></div><div class="bar static">
+              <b>rexc static</b><div class="track"><i style="width:100.00000%"></i></div>
+              <span>549.118</span><strong>1.82 ns</strong>
+              <span class="spread">1.82 – 1.83</span></div><div class="bar other">
+              <b>CTRE</b><div class="track"><i style="width:85.09341%"></i></div>
+              <span>467.264</span><strong>2.14 ns</strong>
+              <span class="spread">2.14 – 2.14</span></div><div class="bar dynamic">
+              <b>rexc dynamic</b><div class="track"><i style="width:62.49101%"></i></div>
+              <span>343.150</span><strong>2.91 ns</strong>
+              <span class="spread">2.91 – 2.93</span></div><div class="bar other">
+              <b>PCRE2-JIT</b><div class="track"><i style="width:17.85897%"></i></div>
+              <span>98.067</span><strong>10.20 ns</strong>
+              <span class="spread">10.17 – 10.22</span></div><div class="bar other">
+              <b>Rust regex</b><div class="track"><i style="width:8.39148%"></i></div>
+              <span>46.079</span><strong>21.70 ns</strong>
+              <span class="spread">21.63 – 21.88</span></div><div class="bar other">
+              <b>Vectorscan</b><div class="track"><i style="width:7.56897%"></i></div>
+              <span>41.563</span><strong>24.06 ns</strong>
+              <span class="spread">24.00 – 24.08</span></div><div class="bar other">
+              <b>RE2</b><div class="track"><i style="width:5.58834%"></i></div>
+              <span>30.687</span><strong>32.59 ns</strong>
+              <span class="spread">32.51 – 32.64</span></div><div class="bar other">
+              <b>std::regex</b><div class="track"><i style="width:0.91094%"></i></div>
+              <span>5.002</span><strong>199.9 ns</strong>
+              <span class="spread">199.3 – 200.5</span></div></div><div class="intel"><div class="bar labels"><b>Intel Core i9-9880H</b>
+          <div>Throughput · higher is better</div>
+          <span>M inputs/s</span><span>Median</span><span class="spread">Q1 – Q3 (ns)</span></div><div class="bar static">
+              <b>rexc static</b><div class="track"><i style="width:100.00000%"></i></div>
+              <span>292.820</span><strong>3.42 ns</strong>
+              <span class="spread">3.41 – 3.60</span></div><div class="bar other">
+              <b>CTRE</b><div class="track"><i style="width:78.32622%"></i></div>
+              <span>229.355</span><strong>4.36 ns</strong>
+              <span class="spread">4.36 – 4.38</span></div><div class="bar dynamic">
+              <b>rexc dynamic</b><div class="track"><i style="width:77.57285%"></i></div>
+              <span>227.149</span><strong>4.40 ns</strong>
+              <span class="spread">4.39 – 4.49</span></div><div class="bar other">
+              <b>Rust regex</b><div class="track"><i style="width:10.05342%"></i></div>
+              <span>29.438</span><strong>33.97 ns</strong>
+              <span class="spread">33.93 – 34.07</span></div><div class="bar other">
+              <b>PCRE2-JIT</b><div class="track"><i style="width:9.10515%"></i></div>
+              <span>26.662</span><strong>37.51 ns</strong>
+              <span class="spread">37.40 – 37.95</span></div><div class="bar other">
+              <b>Vectorscan</b><div class="track"><i style="width:8.00701%"></i></div>
+              <span>23.446</span><strong>42.65 ns</strong>
+              <span class="spread">42.63 – 42.85</span></div><div class="bar other">
+              <b>RE2</b><div class="track"><i style="width:7.53952%"></i></div>
+              <span>22.077</span><strong>45.30 ns</strong>
+              <span class="spread">45.26 – 45.33</span></div><div class="bar other">
+              <b>std::regex</b><div class="track"><i style="width:3.53140%"></i></div>
+              <span>10.341</span><strong>96.71 ns</strong>
+              <span class="spread">96.56 – 98.13</span></div></div></section><section id="identifier"><div class="sectiontitle"><h2><em>02</em>Validate an identifier</h2>
+        <a href="#overview">Overview ↑</a></div><code>[A-Za-z_][A-Za-z0-9_]*</code>
+        <p>8-48 B · Check a variable-length identifier. Inputs contain lowercase letters and digits. Invalid inputs start or end with an exclamation mark.</p><div class="arm"><div class="bar labels"><b>Apple M3 Max</b>
+          <div>Throughput · higher is better</div>
+          <span>M inputs/s</span><span>Median</span><span class="spread">Q1 – Q3 (ns)</span></div><div class="bar static">
+              <b>rexc static</b><div class="track"><i style="width:100.00000%"></i></div>
+              <span>441.179</span><strong>2.27 ns</strong>
+              <span class="spread">2.25 – 2.34</span></div><div class="bar dynamic">
+              <b>rexc dynamic</b><div class="track"><i style="width:71.34897%"></i></div>
+              <span>314.776</span><strong>3.18 ns</strong>
+              <span class="spread">3.14 – 3.19</span></div><div class="bar other">
+              <b>Rust regex</b><div class="track"><i style="width:10.95961%"></i></div>
+              <span>48.351</span><strong>20.68 ns</strong>
+              <span class="spread">20.46 – 20.91</span></div><div class="bar other">
+              <b>PCRE2-JIT</b><div class="track"><i style="width:10.15272%"></i></div>
+              <span>44.792</span><strong>22.33 ns</strong>
+              <span class="spread">21.88 – 22.52</span></div><div class="bar other">
+              <b>Vectorscan</b><div class="track"><i style="width:5.74762%"></i></div>
+              <span>25.357</span><strong>39.44 ns</strong>
+              <span class="spread">38.66 – 39.64</span></div><div class="bar other">
+              <b>CTRE</b><div class="track"><i style="width:4.08376%"></i></div>
+              <span>18.017</span><strong>55.50 ns</strong>
+              <span class="spread">54.89 – 57.81</span></div><div class="bar other">
+              <b>RE2</b><div class="track"><i style="width:3.88708%"></i></div>
+              <span>17.149</span><strong>58.31 ns</strong>
+              <span class="spread">58.21 – 58.93</span></div><div class="bar other">
+              <b>std::regex</b><div class="track"><i style="width:0.17334%"></i></div>
+              <span>0.765</span><strong>1.31 µs</strong>
+              <span class="spread">1,300 – 1,331</span></div></div><div class="intel"><div class="bar labels"><b>Intel Core i9-9880H</b>
+          <div>Throughput · higher is better</div>
+          <span>M inputs/s</span><span>Median</span><span class="spread">Q1 – Q3 (ns)</span></div><div class="bar dynamic">
+              <b>rexc dynamic</b><div class="track"><i style="width:100.00000%"></i></div>
+              <span>181.834</span><strong>5.50 ns</strong>
+              <span class="spread">5.48 – 5.51</span></div><div class="bar static">
+              <b>rexc static</b><div class="track"><i style="width:70.35827%"></i></div>
+              <span>127.935</span><strong>7.82 ns</strong>
+              <span class="spread">7.79 – 7.93</span></div><div class="bar other">
+              <b>CTRE</b><div class="track"><i style="width:21.46868%"></i></div>
+              <span>39.037</span><strong>25.62 ns</strong>
+              <span class="spread">25.61 – 25.65</span></div><div class="bar other">
+              <b>Rust regex</b><div class="track"><i style="width:10.68703%"></i></div>
+              <span>19.433</span><strong>51.46 ns</strong>
+              <span class="spread">51.45 – 51.50</span></div><div class="bar other">
+              <b>PCRE2-JIT</b><div class="track"><i style="width:10.08128%"></i></div>
+              <span>18.331</span><strong>54.55 ns</strong>
+              <span class="spread">54.55 – 54.56</span></div><div class="bar other">
+              <b>Vectorscan</b><div class="track"><i style="width:8.65593%"></i></div>
+              <span>15.739</span><strong>63.53 ns</strong>
+              <span class="spread">63.52 – 63.56</span></div><div class="bar other">
+              <b>RE2</b><div class="track"><i style="width:6.35047%"></i></div>
+              <span>11.547</span><strong>86.60 ns</strong>
+              <span class="spread">86.49 – 86.84</span></div><div class="bar other">
+              <b>std::regex</b><div class="track"><i style="width:0.92548%"></i></div>
+              <span>1.683</span><strong>594.2 ns</strong>
+              <span class="spread">593.7 – 595.2</span></div></div></section><section id="capture"><div class="sectiontitle"><h2><em>03</em>Extract year, month and day</h2>
+        <a href="#overview">Overview ↑</a></div><code>([0-9]{4})-([0-9]{2})-([0-9]{2})</code>
+        <p>10 B · Match the same date inputs and pack all eight captured digits into one integer. Vectorscan is excluded because its scan API does not return capture groups.</p><div class="arm"><div class="bar labels"><b>Apple M3 Max</b>
+          <div>Throughput · higher is better</div>
+          <span>M inputs/s</span><span>Median</span><span class="spread">Q1 – Q3 (ns)</span></div><div class="bar static">
+              <b>rexc static</b><div class="track"><i style="width:100.00000%"></i></div>
+              <span>476.848</span><strong>2.10 ns</strong>
+              <span class="spread">2.08 – 2.12</span></div><div class="bar other">
+              <b>CTRE</b><div class="track"><i style="width:63.26219%"></i></div>
+              <span>301.664</span><strong>3.31 ns</strong>
+              <span class="spread">3.31 – 3.34</span></div><div class="bar dynamic">
+              <b>rexc dynamic</b><div class="track"><i style="width:17.79207%"></i></div>
+              <span>84.841</span><strong>11.79 ns</strong>
+              <span class="spread">11.74 – 11.81</span></div><div class="bar other">
+              <b>PCRE2-JIT</b><div class="track"><i style="width:13.38556%"></i></div>
+              <span>63.829</span><strong>15.67 ns</strong>
+              <span class="spread">15.65 – 15.82</span></div><div class="bar other">
+              <b>RE2</b><div class="track"><i style="width:4.61832%"></i></div>
+              <span>22.022</span><strong>45.41 ns</strong>
+              <span class="spread">44.39 – 46.49</span></div><div class="bar other">
+              <b>Rust regex</b><div class="track"><i style="width:4.44881%"></i></div>
+              <span>21.214</span><strong>47.14 ns</strong>
+              <span class="spread">46.81 – 47.93</span></div><div class="bar other">
+              <b>std::regex</b><div class="track"><i style="width:0.87986%"></i></div>
+              <span>4.196</span><strong>238.3 ns</strong>
+              <span class="spread">236.8 – 241.2</span></div></div><div class="intel"><div class="bar labels"><b>Intel Core i9-9880H</b>
+          <div>Throughput · higher is better</div>
+          <span>M inputs/s</span><span>Median</span><span class="spread">Q1 – Q3 (ns)</span></div><div class="bar static">
+              <b>rexc static</b><div class="track"><i style="width:100.00000%"></i></div>
+              <span>168.085</span><strong>5.95 ns</strong>
+              <span class="spread">5.94 – 5.95</span></div><div class="bar other">
+              <b>CTRE</b><div class="track"><i style="width:96.04888%"></i></div>
+              <span>161.443</span><strong>6.19 ns</strong>
+              <span class="spread">6.18 – 6.20</span></div><div class="bar dynamic">
+              <b>rexc dynamic</b><div class="track"><i style="width:25.59650%"></i></div>
+              <span>43.024</span><strong>23.24 ns</strong>
+              <span class="spread">23.20 – 23.25</span></div><div class="bar other">
+              <b>PCRE2-JIT</b><div class="track"><i style="width:17.69867%"></i></div>
+              <span>29.749</span><strong>33.61 ns</strong>
+              <span class="spread">33.59 – 33.64</span></div><div class="bar other">
+              <b>RE2</b><div class="track"><i style="width:10.68538%"></i></div>
+              <span>17.960</span><strong>55.68 ns</strong>
+              <span class="spread">55.64 – 55.89</span></div><div class="bar other">
+              <b>Rust regex</b><div class="track"><i style="width:7.66035%"></i></div>
+              <span>12.876</span><strong>77.66 ns</strong>
+              <span class="spread">77.59 – 77.73</span></div><div class="bar other">
+              <b>std::regex</b><div class="track"><i style="width:4.33144%"></i></div>
+              <span>7.280</span><strong>137.4 ns</strong>
+              <span class="spread">137.0 – 137.7</span></div></div></section><section id="short_log"><div class="sectiontitle"><h2><em>04</em>Find an error code</h2>
+        <a href="#overview">Overview ↑</a></div><code>ERROR-[0-9]{4}</code>
+        <p>96 B · Search a lowercase ASCII buffer. Half of the buffers end with ERROR-1234. The rest have no uppercase bytes.</p><div class="arm"><div class="bar labels"><b>Apple M3 Max</b>
+          <div>Throughput · higher is better</div>
+          <span>M inputs/s</span><span>Median</span><span class="spread">Q1 – Q3 (ns)</span></div><div class="bar static">
+              <b>rexc static</b><div class="track"><i style="width:100.00000%"></i></div>
+              <span>78.439</span><strong>12.75 ns</strong>
+              <span class="spread">12.71 – 12.77</span></div><div class="bar dynamic">
+              <b>rexc dynamic</b><div class="track"><i style="width:82.87676%"></i></div>
+              <span>65.007</span><strong>15.38 ns</strong>
+              <span class="spread">15.29 – 15.44</span></div><div class="bar other">
+              <b>PCRE2-JIT</b><div class="track"><i style="width:66.59796%"></i></div>
+              <span>52.238</span><strong>19.14 ns</strong>
+              <span class="spread">19.03 – 19.21</span></div><div class="bar other">
+              <b>Rust regex</b><div class="track"><i style="width:46.67723%"></i></div>
+              <span>36.613</span><strong>27.31 ns</strong>
+              <span class="spread">27.31 – 27.53</span></div><div class="bar other">
+              <b>RE2</b><div class="track"><i style="width:34.64247%"></i></div>
+              <span>27.173</span><strong>36.80 ns</strong>
+              <span class="spread">36.72 – 36.97</span></div><div class="bar other">
+              <b>CTRE</b><div class="track"><i style="width:34.33609%"></i></div>
+              <span>26.933</span><strong>37.13 ns</strong>
+              <span class="spread">36.65 – 37.44</span></div><div class="bar other">
+              <b>Vectorscan</b><div class="track"><i style="width:30.00685%"></i></div>
+              <span>23.537</span><strong>42.49 ns</strong>
+              <span class="spread">42.23 – 42.63</span></div><div class="bar other">
+              <b>std::regex</b><div class="track"><i style="width:0.25363%"></i></div>
+              <span>0.199</span><strong>5.03 µs</strong>
+              <span class="spread">5,000 – 5,054</span></div></div><div class="intel"><div class="bar labels"><b>Intel Core i9-9880H</b>
+          <div>Throughput · higher is better</div>
+          <span>M inputs/s</span><span>Median</span><span class="spread">Q1 – Q3 (ns)</span></div><div class="bar static">
+              <b>rexc static</b><div class="track"><i style="width:100.00000%"></i></div>
+              <span>104.125</span><strong>9.60 ns</strong>
+              <span class="spread">9.59 – 9.62</span></div><div class="bar dynamic">
+              <b>rexc dynamic</b><div class="track"><i style="width:36.74535%"></i></div>
+              <span>38.261</span><strong>26.14 ns</strong>
+              <span class="spread">26.11 – 26.18</span></div><div class="bar other">
+              <b>PCRE2-JIT</b><div class="track"><i style="width:31.43841%"></i></div>
+              <span>32.735</span><strong>30.55 ns</strong>
+              <span class="spread">30.50 – 30.69</span></div><div class="bar other">
+              <b>Rust regex</b><div class="track"><i style="width:21.71917%"></i></div>
+              <span>22.615</span><strong>44.22 ns</strong>
+              <span class="spread">44.21 – 44.40</span></div><div class="bar other">
+              <b>CTRE</b><div class="track"><i style="width:19.26743%"></i></div>
+              <span>20.062</span><strong>49.84 ns</strong>
+              <span class="spread">49.83 – 50.05</span></div><div class="bar other">
+              <b>RE2</b><div class="track"><i style="width:14.30666%"></i></div>
+              <span>14.897</span><strong>67.13 ns</strong>
+              <span class="spread">67.03 – 67.34</span></div><div class="bar other">
+              <b>Vectorscan</b><div class="track"><i style="width:12.93906%"></i></div>
+              <span>13.473</span><strong>74.22 ns</strong>
+              <span class="spread">74.12 – 74.49</span></div><div class="bar other">
+              <b>std::regex</b><div class="track"><i style="width:0.85318%"></i></div>
+              <span>0.888</span><strong>1.13 µs</strong>
+              <span class="spread">1,120 – 1,132</span></div></div></section><section id="long_log"><div class="sectiontitle"><h2><em>05</em>Find a sparse error code</h2>
+        <a href="#overview">Overview ↑</a></div><code>ERROR-[0-9]{4}</code>
+        <p>8 KiB · Repeat the short search on 8 KiB buffers. This favors engines that can skip directly to a candidate prefix.</p><div class="arm"><div class="bar labels"><b>Apple M3 Max</b>
+          <div>Throughput · higher is better</div>
+          <span>M inputs/s</span><span>Median</span><span class="spread">Q1 – Q3 (ns)</span></div><div class="bar static">
+              <b>rexc static</b><div class="track"><i style="width:100.00000%"></i></div>
+              <span>5.271</span><strong>189.7 ns</strong>
+              <span class="spread">189.2 – 190.0</span></div><div class="bar dynamic">
+              <b>rexc dynamic</b><div class="track"><i style="width:98.45073%"></i></div>
+              <span>5.189</span><strong>192.7 ns</strong>
+              <span class="spread">192.2 – 193.6</span></div><div class="bar other">
+              <b>RE2</b><div class="track"><i style="width:89.71646%"></i></div>
+              <span>4.729</span><strong>211.5 ns</strong>
+              <span class="spread">211.2 – 211.6</span></div><div class="bar other">
+              <b>PCRE2-JIT</b><div class="track"><i style="width:74.95147%"></i></div>
+              <span>3.951</span><strong>253.1 ns</strong>
+              <span class="spread">252.0 – 253.9</span></div><div class="bar other">
+              <b>Rust regex</b><div class="track"><i style="width:73.17010%"></i></div>
+              <span>3.857</span><strong>259.3 ns</strong>
+              <span class="spread">257.1 – 260.3</span></div><div class="bar other">
+              <b>Vectorscan</b><div class="track"><i style="width:40.55221%"></i></div>
+              <span>2.137</span><strong>467.9 ns</strong>
+              <span class="spread">465.7 – 468.7</span></div><div class="bar other">
+              <b>CTRE</b><div class="track"><i style="width:8.39772%"></i></div>
+              <span>0.443</span><strong>2.26 µs</strong>
+              <span class="spread">2,246 – 2,265</span></div><div class="bar other">
+              <b>std::regex</b><div class="track"><i style="width:0.04255%"></i></div>
+              <span>0.002</span><strong>445.9 µs</strong>
+              <span class="spread">443,001 – 446,723</span></div></div><div class="intel"><div class="bar labels"><b>Intel Core i9-9880H</b>
+          <div>Throughput · higher is better</div>
+          <span>M inputs/s</span><span>Median</span><span class="spread">Q1 – Q3 (ns)</span></div><div class="bar static">
+              <b>rexc static</b><div class="track"><i style="width:100.00000%"></i></div>
+              <span>7.319</span><strong>136.6 ns</strong>
+              <span class="spread">136.4 – 139.8</span></div><div class="bar dynamic">
+              <b>rexc dynamic</b><div class="track"><i style="width:90.97329%"></i></div>
+              <span>6.658</span><strong>150.2 ns</strong>
+              <span class="spread">150.2 – 150.2</span></div><div class="bar other">
+              <b>RE2</b><div class="track"><i style="width:70.95104%"></i></div>
+              <span>5.193</span><strong>192.6 ns</strong>
+              <span class="spread">192.5 – 192.8</span></div><div class="bar other">
+              <b>Rust regex</b><div class="track"><i style="width:42.93141%"></i></div>
+              <span>3.142</span><strong>318.3 ns</strong>
+              <span class="spread">318.2 – 319.3</span></div><div class="bar other">
+              <b>PCRE2-JIT</b><div class="track"><i style="width:41.63785%"></i></div>
+              <span>3.047</span><strong>328.2 ns</strong>
+              <span class="spread">326.4 – 331.0</span></div><div class="bar other">
+              <b>Vectorscan</b><div class="track"><i style="width:36.72853%"></i></div>
+              <span>2.688</span><strong>372.0 ns</strong>
+              <span class="spread">371.1 – 373.3</span></div><div class="bar other">
+              <b>CTRE</b><div class="track"><i style="width:3.79323%"></i></div>
+              <span>0.278</span><strong>3.60 µs</strong>
+              <span class="spread">3,590 – 3,617</span></div><div class="bar other">
+              <b>std::regex</b><div class="track"><i style="width:0.14897%"></i></div>
+              <span>0.011</span><strong>91.72 µs</strong>
+              <span class="spread">91,348 – 91,814</span></div></div></section><section id="noisy"><div class="sectiontitle"><h2><em>06</em>Reject 64 false prefixes</h2>
+        <a href="#overview">Overview ↑</a></div><code>ERROR-[0-9]{4}</code>
+        <p>8 KiB · Insert ERROR-12x4 every 128 bytes. Half the buffers also end with a valid code. Compare with Long to see the cost of checking candidates.</p><div class="arm"><div class="bar labels"><b>Apple M3 Max</b>
+          <div>Throughput · higher is better</div>
+          <span>M inputs/s</span><span>Median</span><span class="spread">Q1 – Q3 (ns)</span></div><div class="bar static">
+              <b>rexc static</b><div class="track"><i style="width:100.00000%"></i></div>
+              <span>1.819</span><strong>549.8 ns</strong>
+              <span class="spread">547.1 – 553.2</span></div><div class="bar dynamic">
+              <b>rexc dynamic</b><div class="track"><i style="width:98.26681%"></i></div>
+              <span>1.787</span><strong>559.5 ns</strong>
+              <span class="spread">554.6 – 564.2</span></div><div class="bar other">
+              <b>PCRE2-JIT</b><div class="track"><i style="width:86.11327%"></i></div>
+              <span>1.566</span><strong>638.5 ns</strong>
+              <span class="spread">632.6 – 652.7</span></div><div class="bar other">
+              <b>Rust regex</b><div class="track"><i style="width:60.28507%"></i></div>
+              <span>1.097</span><strong>912.0 ns</strong>
+              <span class="spread">910.9 – 917.0</span></div><div class="bar other">
+              <b>RE2</b><div class="track"><i style="width:55.74015%"></i></div>
+              <span>1.014</span><strong>986.3 ns</strong>
+              <span class="spread">985.2 – 987.2</span></div><div class="bar other">
+              <b>Vectorscan</b><div class="track"><i style="width:27.24364%"></i></div>
+              <span>0.496</span><strong>2.02 µs</strong>
+              <span class="spread">2,013 – 2,022</span></div><div class="bar other">
+              <b>CTRE</b><div class="track"><i style="width:19.66945%"></i></div>
+              <span>0.358</span><strong>2.80 µs</strong>
+              <span class="spread">2,780 – 2,796</span></div><div class="bar other">
+              <b>std::regex</b><div class="track"><i style="width:0.12369%"></i></div>
+              <span>0.002</span><strong>444.5 µs</strong>
+              <span class="spread">442,570 – 448,303</span></div></div><div class="intel"><div class="bar labels"><b>Intel Core i9-9880H</b>
+          <div>Throughput · higher is better</div>
+          <span>M inputs/s</span><span>Median</span><span class="spread">Q1 – Q3 (ns)</span></div><div class="bar static">
+              <b>rexc static</b><div class="track"><i style="width:100.00000%"></i></div>
+              <span>2.312</span><strong>432.5 ns</strong>
+              <span class="spread">432.1 – 450.6</span></div><div class="bar dynamic">
+              <b>rexc dynamic</b><div class="track"><i style="width:62.84719%"></i></div>
+              <span>1.453</span><strong>688.2 ns</strong>
+              <span class="spread">663.7 – 696.5</span></div><div class="bar other">
+              <b>PCRE2-JIT</b><div class="track"><i style="width:56.57194%"></i></div>
+              <span>1.308</span><strong>764.5 ns</strong>
+              <span class="spread">760.4 – 804.0</span></div><div class="bar other">
+              <b>RE2</b><div class="track"><i style="width:34.23449%"></i></div>
+              <span>0.792</span><strong>1.26 µs</strong>
+              <span class="spread">1,227 – 1,282</span></div><div class="bar other">
+              <b>Rust regex</b><div class="track"><i style="width:32.35043%"></i></div>
+              <span>0.748</span><strong>1.34 µs</strong>
+              <span class="spread">1,336 – 1,407</span></div><div class="bar other">
+              <b>CTRE</b><div class="track"><i style="width:9.70133%"></i></div>
+              <span>0.224</span><strong>4.46 µs</strong>
+              <span class="spread">4,418 – 4,819</span></div><div class="bar other">
+              <b>Vectorscan</b><div class="track"><i style="width:8.48421%"></i></div>
+              <span>0.196</span><strong>5.10 µs</strong>
+              <span class="spread">4,883 – 5,212</span></div><div class="bar other">
+              <b>std::regex</b><div class="track"><i style="width:0.45220%"></i></div>
+              <span>0.010</span><strong>95.64 µs</strong>
+              <span class="spread">93,666 – 97,981</span></div></div></section><section id="alerts"><div class="sectiontitle"><h2><em>07</em>Find any of eight alert tags</h2>
+        <a href="#overview">Overview ↑</a></div><code>WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:</code>
+        <p>8 KiB · Test whether at least one literal occurs. Vectorscan uses one multi-pattern database. Other engines use one alternation. Each tag appears equally often among hits.</p><div class="arm"><div class="bar labels"><b>Apple M3 Max</b>
+          <div>Throughput · higher is better</div>
+          <span>M inputs/s</span><span>Median</span><span class="spread">Q1 – Q3 (ns)</span></div><div class="bar static">
+              <b>rexc static</b><div class="track"><i style="width:100.00000%"></i></div>
+              <span>4.970</span><strong>201.2 ns</strong>
+              <span class="spread">200.6 – 201.7</span></div><div class="bar dynamic">
+              <b>rexc dynamic</b><div class="track"><i style="width:98.85171%"></i></div>
+              <span>4.913</span><strong>203.5 ns</strong>
+              <span class="spread">203.0 – 204.8</span></div><div class="bar other">
+              <b>Vectorscan</b><div class="track"><i style="width:82.77094%"></i></div>
+              <span>4.114</span><strong>243.1 ns</strong>
+              <span class="spread">242.1 – 243.4</span></div><div class="bar other">
+              <b>Rust regex</b><div class="track"><i style="width:25.82901%"></i></div>
+              <span>1.284</span><strong>779.0 ns</strong>
+              <span class="spread">778.1 – 782.4</span></div><div class="bar other">
+              <b>PCRE2-JIT</b><div class="track"><i style="width:6.31536%"></i></div>
+              <span>0.314</span><strong>3.19 µs</strong>
+              <span class="spread">3,173 – 3,193</span></div><div class="bar other">
+              <b>CTRE</b><div class="track"><i style="width:1.82173%"></i></div>
+              <span>0.091</span><strong>11.04 µs</strong>
+              <span class="spread">11,035 – 11,078</span></div><div class="bar other">
+              <b>RE2</b><div class="track"><i style="width:1.52981%"></i></div>
+              <span>0.076</span><strong>13.15 µs</strong>
+              <span class="spread">13,137 – 13,217</span></div><div class="bar other">
+              <b>std::regex</b><div class="track"><i style="width:0.01378%"></i></div>
+              <span>0.001</span><strong>1.46 ms</strong>
+              <span class="spread">1,459,052 – 1,463,092</span></div></div><div class="intel"><div class="bar labels"><b>Intel Core i9-9880H</b>
+          <div>Throughput · higher is better</div>
+          <span>M inputs/s</span><span>Median</span><span class="spread">Q1 – Q3 (ns)</span></div><div class="bar static">
+              <b>rexc static</b><div class="track"><i style="width:100.00000%"></i></div>
+              <span>6.533</span><strong>153.1 ns</strong>
+              <span class="spread">153.1 – 153.2</span></div><div class="bar dynamic">
+              <b>rexc dynamic</b><div class="track"><i style="width:93.16392%"></i></div>
+              <span>6.086</span><strong>164.3 ns</strong>
+              <span class="spread">164.3 – 164.4</span></div><div class="bar other">
+              <b>Vectorscan</b><div class="track"><i style="width:58.38337%"></i></div>
+              <span>3.814</span><strong>262.2 ns</strong>
+              <span class="spread">262.1 – 263.2</span></div><div class="bar other">
+              <b>Rust regex</b><div class="track"><i style="width:15.74666%"></i></div>
+              <span>1.029</span><strong>972.1 ns</strong>
+              <span class="spread">971.9 – 975.1</span></div><div class="bar other">
+              <b>PCRE2-JIT</b><div class="track"><i style="width:2.60966%"></i></div>
+              <span>0.170</span><strong>5.87 µs</strong>
+              <span class="spread">5,865 – 5,885</span></div><div class="bar other">
+              <b>CTRE</b><div class="track"><i style="width:1.70495%"></i></div>
+              <span>0.111</span><strong>8.98 µs</strong>
+              <span class="spread">8,961 – 8,984</span></div><div class="bar other">
+              <b>RE2</b><div class="track"><i style="width:1.41578%"></i></div>
+              <span>0.092</span><strong>10.81 µs</strong>
+              <span class="spread">10,810 – 10,834</span></div><div class="bar other">
+              <b>std::regex</b><div class="track"><i style="width:0.03750%"></i></div>
+              <span>0.002</span><strong>408.2 µs</strong>
+              <span class="spread">406,090 – 413,190</span></div></div></section><section id="plain"><div class="sectiontitle"><h2><em>08</em>Find eight tags without a shared suffix</h2>
+        <a href="#overview">Overview ↑</a></div><code>WARN|ERROR|FATAL|PANIC|DENY|RETRY|TIMEOUT|DROP</code>
+        <p>8 KiB · Remove the colon from the same eight tags. The lowercase filler remains unchanged. This still favors fast rejection of uppercase initials.</p><div class="arm"><div class="bar labels"><b>Apple M3 Max</b>
+          <div>Throughput · higher is better</div>
+          <span>M inputs/s</span><span>Median</span><span class="spread">Q1 – Q3 (ns)</span></div><div class="bar static">
+              <b>rexc static</b><div class="track"><i style="width:100.00000%"></i></div>
+              <span>3.332</span><strong>300.1 ns</strong>
+              <span class="spread">299.3 – 300.6</span></div><div class="bar dynamic">
+              <b>rexc dynamic</b><div class="track"><i style="width:98.42965%"></i></div>
+              <span>3.280</span><strong>304.9 ns</strong>
+              <span class="spread">303.8 – 305.2</span></div><div class="bar other">
+              <b>Vectorscan</b><div class="track"><i style="width:93.73987%"></i></div>
+              <span>3.123</span><strong>320.2 ns</strong>
+              <span class="spread">319.0 – 320.5</span></div><div class="bar other">
+              <b>Rust regex</b><div class="track"><i style="width:38.35361%"></i></div>
+              <span>1.278</span><strong>782.5 ns</strong>
+              <span class="spread">781.5 – 782.7</span></div><div class="bar other">
+              <b>PCRE2-JIT</b><div class="track"><i style="width:9.37512%"></i></div>
+              <span>0.312</span><strong>3.20 µs</strong>
+              <span class="spread">3,177 – 3,205</span></div><div class="bar other">
+              <b>CTRE</b><div class="track"><i style="width:2.71492%"></i></div>
+              <span>0.090</span><strong>11.05 µs</strong>
+              <span class="spread">11,037 – 11,078</span></div><div class="bar other">
+              <b>RE2</b><div class="track"><i style="width:2.26167%"></i></div>
+              <span>0.075</span><strong>13.27 µs</strong>
+              <span class="spread">13,257 – 13,288</span></div><div class="bar other">
+              <b>std::regex</b><div class="track"><i style="width:0.02060%"></i></div>
+              <span>0.001</span><strong>1.46 ms</strong>
+              <span class="spread">1,453,167 – 1,458,952</span></div></div><div class="intel"><div class="bar labels"><b>Intel Core i9-9880H</b>
+          <div>Throughput · higher is better</div>
+          <span>M inputs/s</span><span>Median</span><span class="spread">Q1 – Q3 (ns)</span></div><div class="bar other">
+              <b>Vectorscan</b><div class="track"><i style="width:100.00000%"></i></div>
+              <span>2.801</span><strong>357.0 ns</strong>
+              <span class="spread">356.8 – 357.2</span></div><div class="bar static">
+              <b>rexc static</b><div class="track"><i style="width:73.91705%"></i></div>
+              <span>2.070</span><strong>483.0 ns</strong>
+              <span class="spread">482.9 – 486.3</span></div><div class="bar dynamic">
+              <b>rexc dynamic</b><div class="track"><i style="width:65.92864%"></i></div>
+              <span>1.847</span><strong>541.6 ns</strong>
+              <span class="spread">541.4 – 541.9</span></div><div class="bar other">
+              <b>Rust regex</b><div class="track"><i style="width:36.67706%"></i></div>
+              <span>1.027</span><strong>973.5 ns</strong>
+              <span class="spread">973.1 – 978.2</span></div><div class="bar other">
+              <b>PCRE2-JIT</b><div class="track"><i style="width:3.97848%"></i></div>
+              <span>0.111</span><strong>8.97 µs</strong>
+              <span class="spread">8,972 – 8,979</span></div><div class="bar other">
+              <b>CTRE</b><div class="track"><i style="width:3.97164%"></i></div>
+              <span>0.111</span><strong>8.99 µs</strong>
+              <span class="spread">8,955 – 9,016</span></div><div class="bar other">
+              <b>RE2</b><div class="track"><i style="width:3.30255%"></i></div>
+              <span>0.092</span><strong>10.81 µs</strong>
+              <span class="spread">10,810 – 10,843</span></div><div class="bar other">
+              <b>std::regex</b><div class="track"><i style="width:0.08872%"></i></div>
+              <span>0.002</span><strong>402.4 µs</strong>
+              <span class="spread">402,368 – 403,360</span></div></div></section><section id="access"><div class="sectiontitle"><h2><em>09</em>Extract three fields from an HTTP log</h2>
+        <a href="#overview">Overview ↑</a></div><code>([0-9.]+) - - \[[^\]]+\] &quot;([A-Z]+) ([^ ]+) HTTP/1\.1&quot; [0-9]{3} [0-9]+</code>
+        <p>Variable · Validate a synthetic access record and hash its client IP, method and path. Half the records have an invalid final byte count.</p><div class="arm"><div class="bar labels"><b>Apple M3 Max</b>
+          <div>Throughput · higher is better</div>
+          <span>M inputs/s</span><span>Median</span><span class="spread">Q1 – Q3 (ns)</span></div><div class="bar other">
+              <b>CTRE</b><div class="track"><i style="width:100.00000%"></i></div>
+              <span>16.810</span><strong>59.49 ns</strong>
+              <span class="spread">59.25 – 60.63</span></div><div class="bar static">
+              <b>rexc static</b><div class="track"><i style="width:85.41025%"></i></div>
+              <span>14.357</span><strong>69.65 ns</strong>
+              <span class="spread">68.95 – 71.34</span></div><div class="bar other">
+              <b>PCRE2-JIT</b><div class="track"><i style="width:78.74172%"></i></div>
+              <span>13.236</span><strong>75.55 ns</strong>
+              <span class="spread">75.49 – 75.64</span></div><div class="bar dynamic">
+              <b>rexc dynamic</b><div class="track"><i style="width:41.86675%"></i></div>
+              <span>7.038</span><strong>142.1 ns</strong>
+              <span class="spread">141.6 – 142.2</span></div><div class="bar other">
+              <b>Rust regex</b><div class="track"><i style="width:22.05866%"></i></div>
+              <span>3.708</span><strong>269.7 ns</strong>
+              <span class="spread">268.9 – 270.2</span></div><div class="bar other">
+              <b>RE2</b><div class="track"><i style="width:16.19513%"></i></div>
+              <span>2.722</span><strong>367.3 ns</strong>
+              <span class="spread">366.0 – 368.6</span></div><div class="bar other">
+              <b>std::regex</b><div class="track"><i style="width:1.22367%"></i></div>
+              <span>0.206</span><strong>4.86 µs</strong>
+              <span class="spread">4,845 – 4,885</span></div></div><div class="intel"><div class="bar labels"><b>Intel Core i9-9880H</b>
+          <div>Throughput · higher is better</div>
+          <span>M inputs/s</span><span>Median</span><span class="spread">Q1 – Q3 (ns)</span></div><div class="bar static">
+              <b>rexc static</b><div class="track"><i style="width:100.00000%"></i></div>
+              <span>10.800</span><strong>92.59 ns</strong>
+              <span class="spread">92.19 – 92.72</span></div><div class="bar other">
+              <b>PCRE2-JIT</b><div class="track"><i style="width:92.39332%"></i></div>
+              <span>9.979</span><strong>100.2 ns</strong>
+              <span class="spread">100.1 – 100.4</span></div><div class="bar other">
+              <b>CTRE</b><div class="track"><i style="width:91.67446%"></i></div>
+              <span>9.901</span><strong>101.0 ns</strong>
+              <span class="spread">100.9 – 101.1</span></div><div class="bar dynamic">
+              <b>rexc dynamic</b><div class="track"><i style="width:47.16561%"></i></div>
+              <span>5.094</span><strong>196.3 ns</strong>
+              <span class="spread">196.2 – 196.4</span></div><div class="bar other">
+              <b>Rust regex</b><div class="track"><i style="width:25.37517%"></i></div>
+              <span>2.741</span><strong>364.9 ns</strong>
+              <span class="spread">364.4 – 365.1</span></div><div class="bar other">
+              <b>RE2</b><div class="track"><i style="width:24.75707%"></i></div>
+              <span>2.674</span><strong>374.0 ns</strong>
+              <span class="spread">373.8 – 374.2</span></div><div class="bar other">
+              <b>std::regex</b><div class="track"><i style="width:3.73864%"></i></div>
+              <span>0.404</span><strong>2.48 µs</strong>
+              <span class="spread">2,475 – 2,479</span></div></div></section><section id="email"><div class="sectiontitle"><h2><em>10</em>Extract the first email address</h2>
+        <a href="#overview">Overview ↑</a></div><code>[a-z0-9._%+\-]+@[a-z0-9\-]+\.[a-z]+</code>
+        <p>8 KiB · Return the exact byte offset and length. The filler contains incomplete addresses such as user23@localhost. A valid address, when present, is inserted within the buffer.</p><div class="arm"><div class="bar labels"><b>Apple M3 Max</b>
+          <div>Throughput · higher is better</div>
+          <span>M inputs/s</span><span>Median</span><span class="spread">Q1 – Q3 (ns)</span></div><div class="bar static">
+              <b>rexc static</b><div class="track"><i style="width:100.00000%"></i></div>
+              <span>0.331</span><strong>3.02 µs</strong>
+              <span class="spread">3,004 – 3,028</span></div><div class="bar dynamic">
+              <b>rexc dynamic</b><div class="track"><i style="width:82.91607%"></i></div>
+              <span>0.275</span><strong>3.64 µs</strong>
+              <span class="spread">3,628 – 3,649</span></div><div class="bar other">
+              <b>Rust regex</b><div class="track"><i style="width:57.23183%"></i></div>
+              <span>0.190</span><strong>5.27 µs</strong>
+              <span class="spread">5,256 – 5,277</span></div><div class="bar other">
+              <b>PCRE2-JIT</b><div class="track"><i style="width:49.21854%"></i></div>
+              <span>0.163</span><strong>6.13 µs</strong>
+              <span class="spread">6,045 – 6,161</span></div><div class="bar other">
+              <b>RE2</b><div class="track"><i style="width:27.88302%"></i></div>
+              <span>0.092</span><strong>10.82 µs</strong>
+              <span class="spread">10,785 – 10,889</span></div><div class="bar other">
+              <b>CTRE</b><div class="track"><i style="width:2.94686%"></i></div>
+              <span>0.010</span><strong>102.4 µs</strong>
+              <span class="spread">101,551 – 102,689</span></div><div class="bar other">
+              <b>std::regex</b><div class="track"><i style="width:0.10116%"></i></div>
+              <span>0.000</span><strong>2.98 ms</strong>
+              <span class="spread">2,975,690 – 2,996,330</span></div></div><div class="intel"><div class="bar labels"><b>Intel Core i9-9880H</b>
+          <div>Throughput · higher is better</div>
+          <span>M inputs/s</span><span>Median</span><span class="spread">Q1 – Q3 (ns)</span></div><div class="bar static">
+              <b>rexc static</b><div class="track"><i style="width:100.00000%"></i></div>
+              <span>0.304</span><strong>3.28 µs</strong>
+              <span class="spread">3,282 – 3,287</span></div><div class="bar dynamic">
+              <b>rexc dynamic</b><div class="track"><i style="width:61.27691%"></i></div>
+              <span>0.187</span><strong>5.36 µs</strong>
+              <span class="spread">5,358 – 5,370</span></div><div class="bar other">
+              <b>Rust regex</b><div class="track"><i style="width:45.01894%"></i></div>
+              <span>0.137</span><strong>7.30 µs</strong>
+              <span class="spread">7,295 – 7,299</span></div><div class="bar other">
+              <b>RE2</b><div class="track"><i style="width:44.67296%"></i></div>
+              <span>0.136</span><strong>7.35 µs</strong>
+              <span class="spread">7,343 – 7,363</span></div><div class="bar other">
+              <b>PCRE2-JIT</b><div class="track"><i style="width:33.82719%"></i></div>
+              <span>0.103</span><strong>9.71 µs</strong>
+              <span class="spread">9,688 – 9,719</span></div><div class="bar other">
+              <b>CTRE</b><div class="track"><i style="width:11.22257%"></i></div>
+              <span>0.034</span><strong>29.26 µs</strong>
+              <span class="spread">29,257 – 29,286</span></div><div class="bar other">
+              <b>std::regex</b><div class="track"><i style="width:0.39560%"></i></div>
+              <span>0.001</span><strong>830.2 µs</strong>
+              <span class="spread">829,838 – 830,601</span></div></div></section><section id="url"><div class="sectiontitle"><h2><em>11</em>Extract the first HTTP or HTTPS URL</h2>
+        <a href="#overview">Overview ↑</a></div><code>https?://[a-z0-9.\-]+/[a-z0-9/_\-]+</code>
+        <p>8 KiB · Return the offset and length among malformed links beginning with https:/. These are deliberately simplified ASCII patterns, not standards validators.</p><div class="arm"><div class="bar labels"><b>Apple M3 Max</b>
+          <div>Throughput · higher is better</div>
+          <span>M inputs/s</span><span>Median</span><span class="spread">Q1 – Q3 (ns)</span></div><div class="bar static">
+              <b>rexc static</b><div class="track"><i style="width:100.00000%"></i></div>
+              <span>1.186</span><strong>843.2 ns</strong>
+              <span class="spread">838.3 – 844.6</span></div><div class="bar dynamic">
+              <b>rexc dynamic</b><div class="track"><i style="width:98.14092%"></i></div>
+              <span>1.164</span><strong>859.2 ns</strong>
+              <span class="spread">854.3 – 873.2</span></div><div class="bar other">
+              <b>PCRE2-JIT</b><div class="track"><i style="width:86.88503%"></i></div>
+              <span>1.030</span><strong>970.5 ns</strong>
+              <span class="spread">967.4 – 974.1</span></div><div class="bar other">
+              <b>Rust regex</b><div class="track"><i style="width:63.92411%"></i></div>
+              <span>0.758</span><strong>1.32 µs</strong>
+              <span class="spread">1,315 – 1,323</span></div><div class="bar other">
+              <b>RE2</b><div class="track"><i style="width:45.72691%"></i></div>
+              <span>0.542</span><strong>1.84 µs</strong>
+              <span class="spread">1,836 – 1,858</span></div><div class="bar other">
+              <b>CTRE</b><div class="track"><i style="width:23.12903%"></i></div>
+              <span>0.274</span><strong>3.65 µs</strong>
+              <span class="spread">3,552 – 3,695</span></div><div class="bar other">
+              <b>std::regex</b><div class="track"><i style="width:0.22977%"></i></div>
+              <span>0.003</span><strong>367.0 µs</strong>
+              <span class="spread">366,212 – 368,245</span></div></div><div class="intel"><div class="bar labels"><b>Intel Core i9-9880H</b>
+          <div>Throughput · higher is better</div>
+          <span>M inputs/s</span><span>Median</span><span class="spread">Q1 – Q3 (ns)</span></div><div class="bar static">
+              <b>rexc static</b><div class="track"><i style="width:100.00000%"></i></div>
+              <span>1.794</span><strong>557.5 ns</strong>
+              <span class="spread">557.2 – 559.2</span></div><div class="bar dynamic">
+              <b>rexc dynamic</b><div class="track"><i style="width:88.77318%"></i></div>
+              <span>1.592</span><strong>628.0 ns</strong>
+              <span class="spread">625.9 – 628.2</span></div><div class="bar other">
+              <b>PCRE2-JIT</b><div class="track"><i style="width:56.84642%"></i></div>
+              <span>1.020</span><strong>980.6 ns</strong>
+              <span class="spread">980.1 – 981.4</span></div><div class="bar other">
+              <b>Rust regex</b><div class="track"><i style="width:28.32507%"></i></div>
+              <span>0.508</span><strong>1.97 µs</strong>
+              <span class="spread">1,966 – 1,971</span></div><div class="bar other">
+              <b>RE2</b><div class="track"><i style="width:24.71823%"></i></div>
+              <span>0.443</span><strong>2.26 µs</strong>
+              <span class="spread">2,254 – 2,264</span></div><div class="bar other">
+              <b>CTRE</b><div class="track"><i style="width:9.23935%"></i></div>
+              <span>0.166</span><strong>6.03 µs</strong>
+              <span class="spread">6,030 – 6,034</span></div><div class="bar other">
+              <b>std::regex</b><div class="track"><i style="width:0.67510%"></i></div>
+              <span>0.012</span><strong>82.58 µs</strong>
+              <span class="spread">82,277 – 83,046</span></div></div></section>
+<section id="method"><h2>How to read this run</h2>
+<h3>Microbenchmark protocol</h3>
+<p>One thread processed shuffled batches of synthetic ASCII inputs. Short workloads use 2,048 records each. The 8 KiB workloads use 64 buffers each. Every engine saw the same bytes in the same order. Each output was checked against an independently generated expected result before timing. Error-code and tag searches return a Boolean. The access log and date cases consume three captures. URL and email extraction return the first match offset and length. All eleven microbenchmark inputs are synthetic. The standard library shuffle can give different orderings on the two hosts.</p>
+<p>Input generation, compilation, JIT generation and reusable scratch setup are outside the timed loop. Per-call API overhead and allocations are included. For each engine, warm-up doubled the batch count until one interval reached 12 ms. Nine measured rounds used shuffled engine order. Each sample is elapsed time divided by inputs processed. Q1, median and Q3 are the third, fifth and seventh sorted samples. Throughput is the reciprocal of the median.</p>
+<h3>Engine configuration</h3>
+<p>CTRE 3.11.0 and rexc static use compile-time patterns. rexc dynamic generated native code on both platforms. rexc uses NEON on ARM64 and SSSE3 on x86-64 for eligible ASCII scans. Dynamic error-code search checks candidate windows with generated code. PCRE2 10.46 used pcre2_jit_match with reusable match data. RE2 2025-11-05 used Latin-1 mode. Rust regex 1.12.3 ran via rure 0.2.5 in byte mode. Vectorscan 5.4.12 used block scans with early termination. std::regex used ECMAScript with optimize.</p>
+<h3>Scope</h3>
+<p>Apple M3 Max used macOS 27.2.1 and Apple Clang 21.0.0 with libc++. Intel Core i9-9880H used NixOS and GCC 15.2.0 with libstdc++. Both used C++20, -O3, -DNDEBUG and native CPU tuning. Compare engines within a host. Hardware, OS and toolchain differ. The benchmark does not cover Unicode or all possible patterns.</p>
+<p><a href="../../bench/comparison/README.md">Reproduction guide</a> · <a href="../../bench/comparison/main.cc">C++ source</a> · <a href="results.csv" download>756 ARM64 samples</a> · <a href="x86-results.csv" download>756 x86-64 samples</a></p>
+</section>
+<footer>rexc / Benchmark report &nbsp; · &nbsp; <a href="#external">Back to results ↑</a></footer>
+</main>
+<script>
+function platform(intel) {
+  document.body.classList.toggle('x86', intel);
+  document.querySelectorAll('.platform button').forEach((b,i) => b.setAttribute('aria-pressed', String(i === Number(intel))));
+}
+function change(relative) {
+  document.querySelector('#overview table').classList.toggle('relative', relative);
+  document.querySelectorAll('#overview button').forEach((button,i) => button.setAttribute('aria-pressed', String(i === Number(relative))));
+  document.getElementById('legend').textContent = (relative ? '1.00× is the fastest median. 2.00× means twice the elapsed time.' : 'Times are in nanoseconds.') + ' N/A means the harness has no equivalent capture or first-span operation for this engine.';
+}
+</script>
+</html>

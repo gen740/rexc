@@ -1,0 +1,171 @@
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
+#include <array>
+#include <cassert>
+#include <cstdlib>
+#include <rexc/rexc.hh>
+#include <string>
+#include <thread>
+#if defined(__APPLE__) || defined(__linux__)
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
+
+namespace {
+
+using namespace std::literals;
+
+void compare(std::string_view pattern, std::string_view value) {
+  auto general = rexc::detail::Compiler{pattern}.build();
+  auto result = rexc::compile(pattern);
+  assert(result);
+  assert(result->jit_enabled() == (result->code_size() != 0));
+  assert(result->code_size() <= 16384);
+  assert(result->test(value) == rexc::detail::test(general, value));
+  for (auto mode : {rexc::detail::Mode::full, rexc::detail::Mode::search,
+                    rexc::detail::Mode::prefix}) {
+    std::array<rexc::detail::Capture, 33> expected{};
+    std::vector<size_t> scratch(4 * general.code.size() * general.names.size());
+    rexc::detail::execute(general, value, mode, 0, scratch.data(),
+                          expected.data());
+    auto got = mode == rexc::detail::Mode::full     ? result->match(value)
+               : mode == rexc::detail::Mode::prefix ? result->prefix(value)
+                                                    : result->search(value);
+    for (size_t i = 0; i < general.names.size(); ++i) {
+      assert(expected[i] == got[i]);
+      if (expected[i]) assert(expected[i]->data() == got[i]->data());
+    }
+  }
+}
+
+void bounds() {
+#if defined(__APPLE__) || defined(__linux__)
+  auto page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+  auto* data = static_cast<char*>(mmap(nullptr, 2 * page, PROT_READ | PROT_WRITE,
+                                       MAP_PRIVATE | MAP_ANON, -1, 0));
+  assert(data != MAP_FAILED);
+  assert(mprotect(data + page, page, PROT_NONE) == 0);
+  for (size_t n = 1; n <= 65; ++n) {
+    auto* start = data + page - n;
+    for (size_t i = 0; i < n; ++i)
+      start[i] = static_cast<char>(i % 3 ? 128 + i : 0);
+    std::string_view s(start, n);
+    auto r = rexc::compile(s);
+    assert(r && r->test(s));
+    assert(!r->test(s.substr(1)));
+    for (size_t i = 0; i < n; ++i) {
+      start[i] ^= 1;
+      assert(!r->test(s));
+      start[i] ^= 1;
+    }
+  }
+  assert(munmap(data, page * 2) == 0);
+#endif
+}
+
+}  // namespace
+
+int main() {
+  bounds();
+  // Exercise ambiguous exits, repeated classes, absent tags and searches
+  // that must resume immediately after a rejected delimiter.
+  for (auto pat :
+       {"(a){0}b+",  "(a+)(b+)", "a+b+c",         "a+b+ab",       "a+b+a+z",
+        "a+b?abc",   "a+b?c",    "ab?cde",        "aab?abc",      "a?b+",
+        "a+a",       "a+ab",     "a+(b|c)",       "a+b+[abc]+",   "a+b+(c)?",
+        "(a+) (b+)", "^a+b",     "[ab]+@b+[.]c+", "ab?://[a-z]+", "a+bc.*z",
+        "a.*z",      "a[ab]+c",  "a+(bc)*d"}) {
+    for (auto text : {"",
+                      "a",
+                      "ab",
+                      "b",
+                      "aa",
+                      "aabb",
+                      "aabbbbbc",
+                      "aa bc",
+                      "aabbab",
+                      "bacaabbabc",
+                      "abcdeacde",
+                      "aacdeaabc",
+                      "ab:/a a://b",
+                      "aaa@bb a@bbb.cc",
+                      "a@b.cc",
+                      "aab@b.cc",
+                      "a://a ab://b",
+                      "aaabczzz",
+                      "abcz",
+                      "aaabababc"})
+      compare(pat, text);
+  }
+  compare("a[ab]+c", std::string(1024, 'a'));
+  static_assert(rexc::regex<"([ab]+) (c+)">.match("ab ccc").group<2>() == "ccc");
+  static_assert(!rexc::regex<"(a){0}b+">.match("bb")[1]);
+  auto links = rexc::regex<"ab?://[a-z]+">.find_all("ab:/x a://aab://b ab://c");
+  auto it = links.begin();
+  assert((*it).view() == "a://aab");
+  ++it;
+  assert((*it).view() == "ab://c");
+  ++it;
+  assert(it == std::default_sentinel);
+  auto portable = rexc::compile("[0-9]{2}", rexc::Backend::portable);
+  assert(portable && !portable->jit_enabled() && portable->test("23") &&
+         !portable->test("a2"));
+  // This DFA has many byte boundaries per state and exceeds the code
+  // buffer. The portable table must remain usable.
+  auto oversized = rexc::compile("[acegikmoqsuwy]{120}");
+  assert(oversized && !oversized->jit_enabled() && oversized->code_size() == 0);
+  assert(oversized->test(std::string(120, 'c')));
+  assert(!oversized->test(std::string(120, 'b')));
+  auto direct = rexc::compile("status-ready");
+  if (std::getenv("REXC_REQUIRE_JIT")) {
+    auto dfa = rexc::compile("(ab|a)+[0-9]*");
+    assert(direct && direct->jit_enabled() && direct->test("status-ready"));
+    assert(dfa && dfa->jit_enabled() && dfa->test("aba123"));
+  }
+  if (direct->jit_enabled()) {
+    assert(direct->code_size() < 100);
+  }
+#ifdef REXC_DISABLE_JIT
+  assert(!direct->jit_enabled() && direct->code_size() == 0);
+#endif
+  for (auto pat : {"[a-b]+", "[a-c]*", "b+", "a{0}b+", "(a{0})b+", "[a-b]+$",
+                   "[0-9]*", "a+b"}) {
+    for (auto input :
+         {"", "a", "b", "bb", "bba", "abc", "xaa", "123", "aaaz", "ab"})
+      compare(pat, input);
+  }
+  for (auto pat :
+       {"", "^", "$", "^$", "^abc", "abc$", "^abc$", "(a())(bc)", "(a{0})(b)",
+        "[a-c]bc", "(?:ab)c", "a{0}", "[a-z]{3}", "a\\.b", "(abc){2}",
+        "(abc|ab)", "a*", "(a)(b)(c)(d)(e)(f)(g)(h)(i)"}) {
+    for (auto input :
+         {"", "abc", "abcabc", "a.bc", "b", "xabc", "abcx", "abcdefghi"})
+      compare(pat, input);
+  }
+  compare("a\0b"sv, "xa\0b"sv);
+  auto named =
+      rexc::compile(std::string("(?<alpha>ab)(?<beta>cd)"))->search("xabcdy");
+  assert(named["alpha"] == "ab" && named["beta"] == "cd");
+  auto fallback =
+      rexc::compile(
+          std::string(
+              "(?<a>a+)(b)(?<longer_capture_name_than_inline_storage>c+)"))
+          ->match("aabcc");
+  assert(fallback["a"] == "aa" &&
+         fallback["longer_capture_name_than_inline_storage"] == "cc");
+  // Interleave page publication and reuse while a previously returned
+  // regex is executing on other threads.
+  auto keep = rexc::compile("keep-alive");
+  std::array<std::thread, 4> threads;
+  for (auto& t : threads)
+    t = std::thread([&] {
+      for (int i = 0; i < 200; ++i) {
+        auto s = std::to_string(i) + "-status";
+        auto r = rexc::compile(s);
+        assert(r && r->test(s) && !r->test("keep-alive"));
+        assert(keep->test("keep-alive") && !keep->test(s));
+      }
+    });
+  for (auto& t : threads) t.join();
+}
