@@ -73,6 +73,16 @@ int main() {
     for(auto& c:s) c="a.@-+_7!@.\0\xff"[mail_rng()%12];
     compare<R"([\w\.+-]+@[\w\.-]+\.[\w\.-]+)">(s,mail_rng()%81);
   }
+  for(size_t n=0;n<192;++n){
+    std::string s(260,'a');
+    for(size_t i=0;i+3<s.size();i+=3) s[i+2]='i';
+    s.replace(n,3,"aei");
+    compare<"aei">(s,1);
+    compare<"a.i">(s,1);
+    compare<"[ab]aei">(s,0);
+    compare<"aei">(s.substr(0,n+3),0);
+    compare<"zqj">(s+"zqj",1);
+  }
   // Compare offsets and every capture with the unfiltered ordered runner.
   static_assert(rexc::regex<"^.bc(d|e)">.search("xbcdZ").group<1>() == "d");
   static_assert(!rexc::regex<"^zbc(d|e)">.search_from("zbcd", 1));

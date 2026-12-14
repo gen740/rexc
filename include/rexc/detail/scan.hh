@@ -171,18 +171,62 @@ struct Starts {
   }
 };
 
+// Three contiguous constraints. The caller bounds the final load by
+// the last possible start. Only positive blocks need a lane reduction.
+[[gnu::noinline]] inline size_t triple(View s, size_t i, size_t last, int a,
+                                       int b, int c) {
+#if defined(REXC_SSSE3_SCAN) && defined(__AVX2__)
+  auto mask = [&](const char* p) {
+    auto eq = [](const char* q, int x) {
+      return _mm256_cmpeq_epi8(
+          _mm256_loadu_si256(reinterpret_cast<const __m256i*>(q)),
+          _mm256_set1_epi8(char(x)));
+    };
+    return _mm256_and_si256(_mm256_and_si256(eq(p, a), eq(p + 1, b)),
+                            eq(p + 2, c));
+  };
+  for (; i <= last && last - i >= 63; i += 64) {
+    auto lo = mask(s.data() + i), hi = mask(s.data() + i + 32);
+    if (_mm256_movemask_epi8(_mm256_or_si256(lo, hi))) {
+      auto bits = unsigned(_mm256_movemask_epi8(lo)) |
+                  (std::uint64_t(unsigned(_mm256_movemask_epi8(hi))) << 32);
+      return i + std::countr_zero(bits);
+    }
+  }
+#elif defined(REXC_NEON_SCAN)
+  auto mask = [&](const std::uint8_t* p) {
+    auto eq = [](const std::uint8_t* q, int x) {
+      return vceqq_u8(vld1q_u8(q), vdupq_n_u8(x));
+    };
+    return vandq_u8(vandq_u8(eq(p, a), eq(p + 1, b)), eq(p + 2, c));
+  };
+  for (; i <= last && last - i >= 63; i += 64) {
+    auto p = reinterpret_cast<const std::uint8_t*>(s.data() + i);
+    auto lo = vorrq_u8(mask(p), mask(p + 16));
+    auto hi = vorrq_u8(mask(p + 32), mask(p + 48));
+    if (vmaxvq_u8(vorrq_u8(lo, hi))) break;
+  }
+#endif
+  // A short tail or positive NEON block can reuse the pair scanner.
+  // The caller always verifies the complete literal.
+  (void)b;
+  return scan_pair<false>(s, i, last, a, c, 2);
+}
+
 struct Filter {
   int byte = -1;
   size_t offset = 0;
   int second = -1;
   size_t gap = 0;
   bool fold = false;
+  int middle = -1;
 
   constexpr void add(int value, size_t pos) {
     if (byte < 0) {
       byte = value;
       offset = pos;
     } else if (value != byte || second < 0) {
+      if (pos == offset + 1) middle = value;
       second = value;
       gap = pos - offset;
     }
@@ -206,15 +250,30 @@ struct Filter {
 #ifdef REXC_SSSE3_SCAN
       // On x86 the system memchr is particularly efficient on sparse
       // prefixes. Switch to two streams only for a nearby false hit.
-      auto first =
-          s.substr(0, last + offset + 1).find(char(byte), start + offset);
+      auto range = s.substr(0, last + offset + 1);
+      auto first = range.find(char(byte), start + offset);
       if (first == View::npos) return first;
-      if (first - (start + offset) >= 64 || s[first + gap] == char(second))
-        return first - offset;
+      if (first - (start + offset) >= 64) {
+        // Continue single-byte scanning while the initial stays sparse.
+        bool close = false;
+        while (s[first + gap] != char(second)) {
+          auto next = range.find(char(byte), first + 1);
+          if (next == View::npos) return next;
+          bool nearby = next - first < 16;
+          first = next;
+          if (nearby && close) break;
+          close = nearby;
+        }
+      }
+      if (s[first + gap] == char(second)) return first - offset;
       start = first - offset + 1;
 #endif
       auto hit =
           scan_pair<false>(s, start + offset, last + offset, byte, second, gap);
+      // Pay for a third stream only after a rejected pair.
+      if (gap == 2 && middle >= 0 && hit != View::npos &&
+          hit - (start + offset) < 512 && s[hit + 1] != char(middle))
+        hit = triple(s, hit + 1, last + offset, byte, middle, second);
       return hit == View::npos ? hit : hit - offset;
     }
     const auto end = last + offset + 1;
