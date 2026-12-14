@@ -261,7 +261,9 @@ struct Compiled {
     byte_class,
     run,
     choices,
-    frequent_triple
+    frequent_triple,
+    fixed_tail,
+    fields
   };
   Simple simple = Simple::none;
   char literal[64]{};
@@ -373,6 +375,21 @@ struct Compiled {
       auto pos = run.locate(program, s, start);
       if (pos != View::npos) return s.substr(pos, 1);
       return {};
+    }
+    if (simple == Simple::fixed_tail) {
+      // A trailing singleton fixes the start one byte earlier.
+      for (size_t i = start + 1; i < s.size(); ++i) {
+        i = s.find(char(filter.byte), i);
+        if (i == View::npos) break;
+        if (classes[static_cast<unsigned char>(s[i - 1])])
+          return s.substr(i - 1, 2);
+      }
+      return {};
+    }
+    if (simple == Simple::fields) {
+      auto hit = delimited.search(program, s, start);
+      if (hit.empty()) return {};
+      return hit;
     }
     auto n = direct.length;
 #if defined(__AVX2__) && !defined(REXC_DISABLE_SIMD)
@@ -607,11 +624,19 @@ struct Compiled {
             if (!window.filter.offset) initial = window.filter.byte;
           }
           delimited = Delimited(program);
+          if (delimited.length && delimited.rest >= 0) simple = Simple::fields;
         }
       }
     }
     if (program.straight) {
       filter = fixed_filter(program);
+      auto first = program.code[program.entry];
+      if (program.names.size() == 1 && program.length == 2 &&
+          first.op == Op::byte && program.code[first.b].op == Op::byte &&
+          !program.code[first.b].b && filter.byte >= 0 && filter.offset == 1) {
+        for (int i = 0; i < 256; ++i) classes[i] = program.sets[first.a].has(i);
+        simple = Simple::fixed_tail;
+      }
       if (program.names.size() <= offsets.size() / 2) {
         offsets.fill(View::npos);
         size_t pos = 0;

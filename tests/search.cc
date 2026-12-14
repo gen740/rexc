@@ -99,6 +99,10 @@ int main() {
     compare_range<"[a-z]{2,}">(runs);
     compare_range<R"([a-z\xff]+)">(runs);
     compare_range<R"([\xe0\xe2\xff])">(std::string(n, 'a') + "\xff\xe2"s);
+    compare_range<".y">(input + "\nyxyy");
+    compare_range<"[^a]x">(input + "axbx");
+    compare_range<R"(\w+://[^/\s?#]+[^\s?#]+(?:\?[^\s#]*)?(?:#[^\s]*)?)">(
+        input+" http:/x://y https://a.b/c?d#e "+input+"://bc");
     compare_range<"y">(input);
     compare_range<"x">(input);
     compare_range<"xy">(input);

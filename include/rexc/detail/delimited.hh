@@ -124,7 +124,13 @@ struct Delimited {
       return {};
     }
     for (size_t i = start; i < s.size(); ++i) {
-      i = s.find(marker[0], i);
+      if (length >= 2 && !std::is_constant_evaluated()) {
+        if (s.size() - i < length) break;
+        i = scan_pair<false>(
+            s, i, s.size() - length, static_cast<unsigned char>(marker[0]),
+            static_cast<unsigned char>(marker[length - 1]), length - 1);
+      } else
+        i = s.find(marker[0], i);
       if (i == View::npos) break;
       size_t first = i;
       if (body < 0) {
