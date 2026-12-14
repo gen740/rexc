@@ -57,6 +57,22 @@ int main() {
     compare<"AX|BC|DD|PQ">(pad + "PQ" + tail, 1);
     compare<"Street|Sherlock">(pad + "SSherlock" + tail, 1);
   }
+  constexpr auto mail = rexc::regex<R"([\w\.+-]+@[\w\.-]+\.[\w\.-]+)">;
+  static_assert(mail.search("a@.a b@...@aa.a").view() == "b@...");
+  for (auto s : {"", "@", "a@.", "a@..", "a@...", "x@y.z.", "a@.yz", "x@yz.",
+                 "a@no@a.b", "a@b..c@z.z", "a+b@..- x@y.z", "a@.b@x.y!"}) {
+    for (size_t k=0;k<=View(s).size()+1;++k) {
+      compare<R"([\w\.+-]+@[\w\.-]+\.[\w\.-]+)">(s,k);
+      compare<R"([a@]+@[a.]+\.[a.]+)">(s,k);
+      compare<R"([a]+@[a.@]+\.[a.@]+)">(s,k);
+    }
+  }
+  std::mt19937 mail_rng(714);
+  for(int n=0;n<512;++n){
+    std::string s(80,' ');
+    for(auto& c:s) c="a.@-+_7!@.\0\xff"[mail_rng()%12];
+    compare<R"([\w\.+-]+@[\w\.-]+\.[\w\.-]+)">(s,mail_rng()%81);
+  }
   // Compare offsets and every capture with the unfiltered ordered runner.
   static_assert(rexc::regex<"^.bc(d|e)">.search("xbcdZ").group<1>() == "d");
   static_assert(!rexc::regex<"^zbc(d|e)">.search_from("zbcd", 1));

@@ -3,7 +3,7 @@
 
 namespace rexc::detail {
 
-// Recognize two capture-free shapes in which a required byte determines
+// Recognize capture-free shapes in which a required byte determines
 // the earliest eligible start, with no need to retry a variable-length body.
 struct Delimited {
   int head = -1, body = -1, rest = -1;
@@ -16,7 +16,7 @@ struct Delimited {
   unsigned count = 0;
   char marker[8]{};
   unsigned length = 0;
-  int excluded = -1;
+  int excluded = -1, separator = -1;
 
   static constexpr int star(const auto& p, int pc) {
     auto n = p.code[pc];
@@ -70,6 +70,19 @@ struct Delimited {
     if (next < 0) return;
     body = p.code[pc].a;
     pc = next;
+    // A+ x B+ y B+ with x outside both runs and y in B. Every
+    // successful split on y consumes the same maximal B run.
+    auto split = p.code[pc];
+    if (used == 1 && split.op == Op::byte &&
+        !p.sets[body].has((unsigned char)marker[0]) &&
+        Candidate::plus(p, split.b) == 0 && p.code[split.b].a == body) {
+      Interval r(p.sets[split.a]);
+      if (r.lo == r.hi && p.sets[body].has(r.lo)) {
+        separator = r.lo;
+        length = used;
+        return;
+      }
+    }
     next = Candidate::plus(p, pc);
     if (next < 0) return;
     rest = p.code[pc].a;
@@ -92,6 +105,24 @@ struct Delimited {
     auto in = [&](int set, size_t i) {
       return p.sets[set].has((unsigned char)s[i]);
     };
+    if (separator >= 0) {
+      if (start >= s.size() || s.size() - start < 5) return {};
+      for (size_t i = start + 1; i < s.size() - 3; ++i) {
+        i = sparse_byte(s, i, marker[0]);
+        if (i == View::npos || i >= s.size() - 3) break;
+        if (!in(head, i - 1)) continue;
+        size_t end = i + 1;
+        while (end < s.size() && in(body, end)) ++end;
+        // The separator must leave at least one byte on either side.
+        if (end - i < 4 ||
+            s.substr(i + 2, end - i - 3).find(char(separator)) == View::npos)
+          continue;
+        size_t first = i - 1;
+        while (first > start && in(head, first - 1)) --first;
+        return s.substr(first, end - first);
+      }
+      return {};
+    }
     for (size_t i = start; i < s.size(); ++i) {
       i = s.find(marker[0], i);
       if (i == View::npos) break;
