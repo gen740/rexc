@@ -120,7 +120,20 @@ struct Fixed {
     constexpr auto filter = fixed_filter(p);
     for (; start <= last; ++start) {
       if (mode == Mode::search && !begin && !end) {
-        start = filter.next(s, start, last);
+#if defined(__aarch64__) && defined(__ARM_NEON) && !defined(REXC_DISABLE_SIMD)
+        // Fixed constraints bypass dynamic filter dispatch.
+        if constexpr (filter.gap >= 3 && !filter.fold) {
+          if (!std::is_constant_evaluated()) {
+            auto hit =
+                scan_pair<false>(s, start + filter.offset, last + filter.offset,
+                                 filter.byte, filter.second, filter.gap);
+            if (hit == View::npos) return hit;
+            start = hit - filter.offset;
+          } else
+            start = filter.next(s, start, last);
+        } else
+#endif
+          start = filter.next(s, start, last);
         if (start == View::npos) return start;
       }
       if (accepts(s, start, std::make_index_sequence<p.length>{})) return start;

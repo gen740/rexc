@@ -57,6 +57,7 @@ struct StaticRegex {
   static constexpr std::size_t capture_count();
 
  private:
+  friend struct detail::Range<StaticRegex>;
   static constexpr auto& program = detail::program<P>;
   static_assert(program.rows.size() > 0);
   static constexpr detail::Alternatives alternatives{program};
@@ -66,6 +67,28 @@ struct StaticRegex {
   static constexpr detail::Window window{program};
   static constexpr detail::Delimited delimited{program};
   static constexpr bool specialize = program.straight && program.length <= 32;
+
+  constexpr void advance(std::string_view s, size_t start, StaticMatch<P>& m,
+                         detail::Triples& triples) const {
+    if constexpr (specialize && program.length == 3 &&
+                  program.names.size() == 1) {
+      constexpr auto f = detail::fixed_filter(program);
+      if constexpr (f.gap == 2 && f.middle >= 0 && !detail::fixed<P>.begin &&
+                    !detail::fixed<P>.end) {
+        if (!std::is_constant_evaluated()) {
+          constexpr char word[] = {char(f.byte), char(f.middle), char(f.second)};
+          auto pos = triples.next(s, start, word);
+          if (pos == detail::View::npos)
+            m.values[0].reset();
+          else
+            m.values[0] = s.substr(pos, 3);
+          return;
+        }
+      }
+    }
+    m = search_from(s, start);
+  }
+
   constexpr StaticMatch<P> run(std::string_view, detail::Mode,
                                std::size_t) const;
 };

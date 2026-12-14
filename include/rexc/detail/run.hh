@@ -244,10 +244,7 @@ struct Range {
  private:
   constexpr void advance(typename Iterator::value_type& m, size_t start,
                          Triples& triples) const {
-    if constexpr (requires { regex->advance(text, start, m, triples); })
-      regex->advance(text, start, m, triples);
-    else
-      m = regex->search_from(text, start);
+    regex->advance(text, start, m, triples);
   }
 
  public:

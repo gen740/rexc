@@ -208,7 +208,27 @@ int main() {
         pad + "Sherlock Holmes!Sherlock\t \nHolmes" + tail, 1);
     compare<"ab[0-9]+cd">(pad + "ab0cfab123cd" + tail, 1);
     compare<"ab[b]+cd">(pad + "abbbbcd" + tail, 0);
-    compare<"ab[c]+cd">(pad+"abccccd"+tail,0);
+    compare<"ab[c]+cd">(pad + "abccccd" + tail, 0);
+  }
+  for (size_t n = 0; n <= 100; ++n) {
+    auto pad = std::string(n, '!');
+    auto tail = std::string(100 - n, '!');
+    auto noisy = pad + "ERROR-12x4ERROR-1234" + tail;
+    compare<"ERROR-[0-9]{4}">(noisy, 1);
+    compare<"ERROR-[0-9]{4}">(pad + "ERROR-1234", 0);
+    compare<"E[0-9]{2}">(pad + "E77" + tail, 0);
+    compare<"E[0-9]{9}">(pad + "E123456789" + tail, 0);
+    compare<R"([xy]AB[\x80-\xff]{3}!)">(pad + "xAB\xff\x80\x91!" + tail, 0);
+    compare<"a[0-9][1-9]{3}x">(pad + "a0123x" + tail, 1);
+    compare<"[a-z]shing">(pad + "assxngfishing" + tail, 1);
+    compare<"a...b">(pad + "aZZZb" + tail, 1);
+    auto s = pad + "thethethethe" + tail + "the";
+    size_t hits = 0;
+    for (auto m : rexc::regex<"the">.find_all(s)) {
+      assert(m.view() == "the");
+      ++hits;
+    }
+    assert(hits == 5);
   }
   auto saved = rexc::compile("abc")->search("abc");
   assert(saved && saved[0] == "abc" && !saved[1] && !saved["name"]);

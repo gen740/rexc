@@ -90,16 +90,26 @@ inline size_t scan_pair(View s, size_t i, size_t last, int a, int b,
 #if defined(REXC_NEON_SCAN)
   if constexpr (!Either) {
     // Reduce four independent blocks together on long candidate-free spans.
-    // Recheck a positive block in order below to recover the exact lane.
+    // Retain all four masks to recover the first surviving lane.
     auto mask = [&](const std::uint8_t* ptr) {
       return vandq_u8(vceqq_u8(load(ptr), vdupq_n_u8(a)),
                       vceqq_u8(load(ptr + gap), vdupq_n_u8(b)));
     };
     for (; i <= last && last - i >= 63; i += 64) {
       auto ptr = reinterpret_cast<const std::uint8_t*>(s.data() + i);
-      auto lo = vorrq_u8(mask(ptr), mask(ptr + 16));
-      auto hi = vorrq_u8(mask(ptr + 32), mask(ptr + 48));
-      if (vmaxvq_u8(vorrq_u8(lo, hi))) break;
+      auto a0 = mask(ptr), a1 = mask(ptr + 16), a2 = mask(ptr + 32),
+           a3 = mask(ptr + 48);
+      auto lo = vorrq_u8(a0, a1), hi = vorrq_u8(a2, a3);
+      if (vmaxvq_u8(vorrq_u8(lo, hi))) {
+        auto lanes = [](uint8x16_t v) {
+          return vget_lane_u64(
+              vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(v), 4)), 0);
+        };
+        if (auto bits = lanes(a0)) return i + std::countr_zero(bits) / 4;
+        if (auto bits = lanes(a1)) return i + 16 + std::countr_zero(bits) / 4;
+        if (auto bits = lanes(a2)) return i + 32 + std::countr_zero(bits) / 4;
+        return i + 48 + std::countr_zero(lanes(a3)) / 4;
+      }
     }
   }
 #elif defined(REXC_SSSE3_SCAN) && defined(__AVX2__)
@@ -294,6 +304,52 @@ struct Filter {
   size_t gap = 0;
   bool fold = false;
   int middle = -1;
+#if defined(REXC_SSSE3_SCAN) && defined(__AVX2__)
+  // Track a short run of the same required range. The final candidate
+  // is still checked against the entire expression.
+  unsigned char run = 0, run_offset = 0, low = 0, span = 0;
+
+  constexpr void add_range(int lo, int hi, size_t pos, size_t count) {
+    if (byte < 0 || hi <= lo || pos > 255 || !count) return;
+    if (run && pos == run_offset + size_t(run) && lo == low && hi - lo == span)
+      run = std::min<size_t>(8, run + count);
+    else if (run < 2) {
+      run_offset = pos;
+      run = std::min<size_t>(8, count);
+      low = lo;
+      span = hi - lo;
+    }
+  }
+
+  size_t ranged(View s, size_t start, size_t last) const {
+    auto load = [](const char* p) {
+      return _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p));
+    };
+    auto needle = _mm256_set1_epi8(char(byte));
+    auto lower = _mm256_set1_epi8(char(low)),
+         width = _mm256_set1_epi8(char(span));
+    // Overlap the class masks so a run crossing a vector boundary
+    // is checked by the next block. At most 31 candidate starts per load.
+    unsigned step = 33 - run;
+    unsigned valid = (1u << step) - 1;
+    for (; last - start >= 32; start += step) {
+      auto p = s.data() + start;
+      auto candidates = unsigned(_mm256_movemask_epi8(
+                            _mm256_cmpeq_epi8(load(p + offset), needle))) &
+                        valid;
+      if (!candidates) continue;
+      auto delta = _mm256_sub_epi8(load(p + run_offset), lower);
+      auto ok = _mm256_cmpeq_epi8(_mm256_subs_epu8(delta, width),
+                                  _mm256_setzero_si256());
+      unsigned bits = _mm256_movemask_epi8(ok);
+      for (unsigned j = 0; j < run; ++j) candidates &= bits >> j;
+      if (candidates) return start + std::countr_zero(candidates);
+    }
+    return start;
+  }
+#else
+  constexpr void add_range(int, int, size_t, size_t) {}
+#endif
 
   constexpr void add(int value, size_t pos) {
     if (byte < 0) {
@@ -327,6 +383,12 @@ struct Filter {
 
   constexpr size_t next(View s, size_t start, size_t last) const {
     if (byte < 0 || start > last) return start;
+#if defined(REXC_SSSE3_SCAN) && defined(__AVX2__)
+    if (!std::is_constant_evaluated() && run >= 2 && last - start >= 32) {
+      start = ranged(s, start, last);
+      if (last - start >= 32) return start;
+    }
+#endif
     if (fold) {
       if (std::is_constant_evaluated()) return start;
       auto hit = scan_pair<false, true>(s, start + offset, last + offset, byte,
@@ -403,7 +465,10 @@ constexpr Filter fixed_filter(const auto& p) {
     auto n = p.code[pc];
     if (n.op != Op::byte) continue;
     Interval range(p.sets[n.a]);
-    if (range.lo == range.hi) filter.add(range.lo, pos);
+    if (range.lo == range.hi)
+      filter.add(range.lo, pos);
+    else
+      filter.add_range(range.lo, range.hi, pos, 1);
     ++pos;
   }
   // No singleton survived (for example an ASCII case-folded literal).
