@@ -256,6 +256,55 @@ struct LiteralCursor {
   std::uint64_t bits = 0;
 
 #if defined(REXC_SSSE3_SCAN) && defined(__AVX2__)
+  // After a nonempty greedy run, the byte at its end is a separator.
+  // Keep membership bits for the unconsumed lanes in the current block.
+  View run(View s, size_t pos, const auto& set) {
+    if (pos >= s.size()) return {};
+    ++pos;
+    // resume is one past the loaded block. A run may span any number of
+    // complete blocks before we encounter its first nonmember.
+    size_t start = View::npos;
+    for (;;) {
+      if (pos >= resume) {
+        if (s.size() - pos < 32) break;
+        auto v =
+            _mm256_loadu_si256(reinterpret_cast<const __m256i*>(s.data() + pos));
+        auto nibble = _mm256_set1_epi8(15);
+        auto table = _mm256_broadcastsi128_si256(
+            _mm_loadu_si128(reinterpret_cast<const __m128i*>(set.masks)));
+        auto hi = _mm256_and_si256(_mm256_srli_epi16(v, 4), nibble);
+        auto lo = _mm256_and_si256(v, nibble);
+        auto flags = _mm256_broadcastsi128_si256(
+            _mm_setr_epi8(1, 2, 4, 8, 16, 32, 64, -128, 0, 0, 0, 0, 0, 0, 0, 0));
+        auto members = _mm256_and_si256(_mm256_shuffle_epi8(table, lo),
+                                        _mm256_shuffle_epi8(flags, hi));
+        bits = unsigned(~_mm256_movemask_epi8(
+            _mm256_cmpeq_epi8(members, _mm256_setzero_si256())));
+        resume = pos + 32;
+      }
+      auto lanes = unsigned(bits) >> (pos - (resume - 32));
+      if (start == View::npos) {
+        if (!lanes) {
+          pos = resume;
+          continue;
+        }
+        auto skip = std::countr_zero(lanes);
+        pos += skip;
+        start = pos;
+        lanes >>= skip;
+      }
+      pos += std::countr_one(lanes);
+      if (pos < resume) return s.substr(start, pos - start);
+    }
+    if (start == View::npos) {
+      while (pos < s.size() && !set.has(static_cast<unsigned char>(s[pos])))
+        ++pos;
+      start = pos;
+    }
+    while (pos < s.size() && set.has(static_cast<unsigned char>(s[pos]))) ++pos;
+    return s.substr(start, pos - start);
+  }
+
   // Test two mandatory bytes, retaining later candidates for find_all.
   size_t pair(View s, size_t start, View word, size_t gap) {
     if (s.size() - start < word.size()) return View::npos;

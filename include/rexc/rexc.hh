@@ -71,6 +71,20 @@ struct StaticRegex {
   [[gnu::always_inline]] constexpr void advance(
       std::string_view s, size_t start, StaticMatch<P>& m,
       detail::LiteralCursor& cursor) const {
+#if defined(__AVX2__) && !defined(REXC_DISABLE_SIMD)
+    if constexpr (program.run_set >= 0 && program.minimum == 1) {
+      if constexpr (detail::run_table<P>.ascii) {
+        if (!std::is_constant_evaluated()) {
+          auto hit = cursor.run(s, start, detail::run_table<P>);
+          if (hit.empty())
+            m.values[0].reset();
+          else
+            m.values[0] = hit;
+          return;
+        }
+      }
+    }
+#endif
     if constexpr (suffix.length == 3 && suffix.head < 0) {
       if (!std::is_constant_evaluated()) {
         constexpr auto& table = detail::suffix_table<P>;
@@ -424,6 +438,16 @@ constexpr StaticMatch<P> StaticRegex<P>::run(std::string_view s,
     if constexpr (class_run.head < 0 && class_run.tail >= 0 &&
                   detail::fixed_filter(program).byte < 0) {
       if (mode == detail::Mode::search) {
+#if defined(__aarch64__) && defined(__ARM_NEON) && defined(__AARCH64EL__) && \
+    !defined(REXC_DISABLE_SIMD)
+        constexpr detail::NarrowClass narrow(program.sets[class_run.tail]);
+        if constexpr (narrow.lo < 256 && class_run.starts.a < 0) {
+          if (!std::is_constant_evaluated()) {
+            plan.capture(s, narrow.locate(s, start), m.values.data());
+            return m;
+          }
+        }
+#endif
         plan.capture(s, class_run.locate(program, s, start), m.values.data());
         return m;
       }

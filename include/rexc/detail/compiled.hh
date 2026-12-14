@@ -159,14 +159,69 @@ inline constexpr Fixed<P> fixed{};
 template <auto P>
 struct RunTable {
   bool member[256]{};
+  unsigned char masks[16]{};
+  bool ascii = true;
 
   consteval RunTable() {
     constexpr auto& p = program<P>;
-    for (int c = 0; c < 256; ++c) member[c] = p.sets[p.run_set].has(c);
+    for (int c = 0; c < 256; ++c) {
+      member[c] = p.sets[p.run_set].has(c);
+      if (!member[c]) continue;
+      if (c >= 128)
+        ascii = false;
+      else
+        masks[c & 15] |= 1u << (c >> 4);
+    }
   }
 
   constexpr bool has(unsigned char c) const { return member[c]; }
 };
+
+#if defined(__aarch64__) && defined(__ARM_NEON) && defined(__AARCH64EL__) && \
+    !defined(REXC_DISABLE_SIMD)
+// One two-register table is enough for classes contained in a
+// 32-byte band. Out-of-band NEON table indices produce zero.
+struct NarrowClass {
+  int lo = 256;
+  std::uint8_t values[32]{};
+
+  consteval explicit NarrowClass(const Bits& set) {
+    for (int c = 0; c < 256; ++c)
+      if (set.has(c)) {
+        if (lo == 256) lo = c;
+        if (c - lo >= 32) {
+          lo = 256;
+          return;
+        }
+        values[c - lo] = 255;
+      }
+  }
+
+  size_t locate(View s, size_t i) const {
+    if (i >= s.size()) return View::npos;
+    auto table = vld1q_u8_x2(values);
+    auto test = [&](size_t pos) {
+      auto v = vld1q_u8(reinterpret_cast<const std::uint8_t*>(s.data() + pos));
+      return vqtbl2q_u8(table, vsubq_u8(v, vdupq_n_u8(lo)));
+    };
+    for (; s.size() - i >= 64; i += 64) {
+      auto a = vorrq_u8(test(i), test(i + 16));
+      auto b = vorrq_u8(test(i + 32), test(i + 48));
+      if (vmaxvq_u8(vorrq_u8(a, b))) break;
+    }
+    for (; s.size() - i >= 16; i += 16) {
+      auto bits = vget_lane_u64(
+          vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(test(i)), 4)), 0);
+      if (bits) return i + std::countr_zero(bits) / 4;
+    }
+    for (; i < s.size(); ++i) {
+      auto index = unsigned(static_cast<unsigned char>(s[i]) - lo);
+      if (index < 32 && values[index]) return i;
+    }
+    return View::npos;
+  }
+};
+#endif
 
 template <auto P>
 inline constexpr RunTable<P> run_table{};

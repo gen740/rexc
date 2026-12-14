@@ -93,6 +93,12 @@ int main() {
     compare_range<"zqj">(sparse + std::string(300, 'z') + "zqj");
     compare_range<"zqj">(sparse + "z--z--z--z--z--z");
     compare_range<"[abcdw]">(std::string(128 + n, 'x') + "wabc");
+    auto runs = input + " !xyz--ab\xff\x80_000"s + std::string(n, 'z') + "z..";
+    compare_range<R"(\w+)">(runs);
+    compare_range<"[a-z]+">(runs);
+    compare_range<"[a-z]{2,}">(runs);
+    compare_range<R"([a-z\xff]+)">(runs);
+    compare_range<R"([\xe0\xe2\xff])">(std::string(n, 'a') + "\xff\xe2"s);
     compare_range<"y">(input);
     compare_range<"x">(input);
     compare_range<"xy">(input);
