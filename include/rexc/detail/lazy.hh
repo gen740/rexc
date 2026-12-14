@@ -78,6 +78,45 @@ struct LazySearch {
     return true;
   }
 
+  // Prove that every branch starts with at most four bytes in the
+  // initial range followed by the same delimiter outside that range.
+  // Bound plan construction even for nested alternatives and cycles.
+  struct Delimiter {
+    int byte = -1;
+    unsigned width = 0;
+    int budget = 64;
+
+    bool inspect(const auto& p, int pc, Interval range, unsigned depth) {
+      if (--budget < 0) return false;
+      auto n = p.code[pc];
+      if (n.op == Op::alt)
+        return inspect(p, n.a, range, depth) && inspect(p, n.b, range, depth);
+      if (n.op != Op::byte) return false;
+      Interval r(p.sets[n.a]);
+      if (r.hi < 0) return false;
+      if (r.lo >= range.lo && r.hi <= range.hi)
+        return depth < 4 && inspect(p, n.b, range, depth + 1);
+      if (!depth || r.lo != r.hi || (byte >= 0 && r.lo != byte)) return false;
+      byte = r.lo;
+      width = std::max(width, depth);
+      return true;
+    }
+
+    size_t next(View s, size_t start, Interval r) const {
+      for (size_t i = start + 1; i < s.size(); ++i) {
+        i = s.find(char(byte), i);
+        if (i == View::npos) break;
+        size_t first = i;
+        while (first > start && i - first < width &&
+               unsigned(static_cast<unsigned char>(s[first - 1]) - r.lo) <=
+                   unsigned(r.hi - r.lo))
+          --first;
+        if (first < i) return first;
+      }
+      return View::npos;
+    }
+  };
+
   // False requests a fresh Thompson search from the original offset.
   // Never publish a partial result on a cache or unsupported-op miss.
   [[gnu::noinline]] static bool search(const auto& p, View s, size_t start,
@@ -99,6 +138,9 @@ struct LazySearch {
     Starts starts(initials);
     Interval range(initials);
     bool skip = starts.a >= 0 || (range.hi >= 0 && range.hi - range.lo < 32);
+    Delimiter delimiter;
+    if (!skip || starts.a >= 0 || !delimiter.inspect(p, p.entry, range, 0))
+      delimiter.byte = -1;
     int id = cache.intern(initial, p.width);
     size_t offsets[2][slots + 1];
     std::fill_n(offsets[0], initial.count, start);
@@ -114,7 +156,9 @@ struct LazySearch {
       // Every active instruction is a member of the initial closure.
       // Only a skipped byte proves that all earlier starts are dead.
       if (!id && skip) {
-        auto next = starts.a >= 0 ? starts.next(s, pos) : next_in(s, pos, range);
+        auto next = delimiter.byte >= 0 ? delimiter.next(s, pos, range)
+                    : starts.a >= 0     ? starts.next(s, pos)
+                                        : next_in(s, pos, range);
         if (next == View::npos) break;
         if (next != pos) {
           pos = next;

@@ -2,6 +2,9 @@
 #include <algorithm>
 #include <bit>
 #include <type_traits>
+#if defined(__SSE2__) && !defined(REXC_DISABLE_SIMD)
+#include <emmintrin.h>
+#endif
 
 #if defined(__aarch64__) && defined(__ARM_NEON) && defined(__AARCH64EL__) && \
     !defined(REXC_DISABLE_SIMD)
@@ -245,12 +248,55 @@ constexpr int letter_rank(int c) {
   return c >= 'a' && c <= 'z' ? int(order.find(char(c))) : -1;
 }
 
-// After the first hit of a three-byte literal, keep the other exact
-// matches from the block in the iterator. Offsets belong to the original
-// subject. Discard overlapping hits when advancing past a match.
-struct Triples {
+// Keep unconsumed literal candidates from a block in the iterator. Offsets
+// belong to the original subject. Discard overlapping hits when advancing past a
+// match.
+struct LiteralCursor {
   size_t resume = 0;
   std::uint64_t bits = 0;
+
+#if defined(REXC_SSSE3_SCAN) && defined(__AVX2__)
+  // Test two mandatory bytes, retaining later candidates for find_all.
+  size_t pair(View s, size_t start, View word, size_t gap) {
+    if (s.size() - start < word.size()) return View::npos;
+    auto last = s.size() - word.size();
+    const auto minimum = start;
+    for (;;) {
+      while (bits) {
+        auto i = resume - 64 + std::countr_zero(bits);
+        bits &= bits - 1;
+        if (i < minimum) continue;
+        // The two selected bytes already match. Check the only
+        // remaining byte inline for a three-byte token.
+        if (word.size() == 3) {
+          if (s[i + 3 - gap] == word[3 - gap]) return i;
+        } else if (s.substr(i, word.size()) == word)
+          return i;
+      }
+      start = std::max(start, resume);
+      if (start > last || last - start < 63) return s.find(word, start);
+      auto mask = [&](const char* p) {
+        auto eq = [&](size_t i) {
+          return _mm256_cmpeq_epi8(
+              _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p + i)),
+              _mm256_set1_epi8(word[i]));
+        };
+        return _mm256_and_si256(eq(0), eq(gap));
+      };
+      do {
+        auto p = s.data() + start;
+        auto a = mask(p), b = mask(p + 32);
+        start += 64;
+        if (_mm256_movemask_epi8(_mm256_or_si256(a, b))) {
+          bits = unsigned(_mm256_movemask_epi8(a)) |
+                 (std::uint64_t(unsigned(_mm256_movemask_epi8(b))) << 32);
+          resume = start;
+          break;
+        }
+      } while (start <= last && last - start >= 63);
+    }
+  }
+#endif
 
   size_t next(View s, size_t start, const char* word) {
 #if defined(REXC_NEON_SCAN) || (defined(REXC_SSSE3_SCAN) && defined(__AVX2__))
@@ -609,8 +655,7 @@ struct ClassRun {
     if (!std::is_constant_evaluated() && starts.a >= 0)
       return starts.next(s, start);
 #if defined(REXC_SSSE3_SCAN) && defined(__AVX2__)
-    if (!std::is_constant_evaluated() && start < s.size() &&
-        s.size() >= 32) {
+    if (!std::is_constant_evaluated() && start < s.size() && s.size() >= 32) {
       auto table = _mm256_broadcastsi128_si256(
           _mm_loadu_si128(reinterpret_cast<const __m128i*>(masks)));
       auto bits = _mm256_broadcastsi128_si256(

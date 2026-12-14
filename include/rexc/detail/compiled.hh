@@ -186,14 +186,140 @@ struct Compiled {
     return anchored_width && (start || text.size() < anchored_width ||
                               (initial >= 0 && text.front() != char(initial)));
   }
-  // Non-empty capture-free literals and standalone byte classes can
-  // advance an iterator by replacing only its whole-match span.
-  enum class Simple { none, literal, triple, byte_class, run, choices };
+  // Non-empty capture-free plans can advance an iterator by replacing
+  // only its whole-match span.
+  enum class Simple {
+    none,
+    literal,
+    pair,
+    triple,
+    ending,
+    context,
+    byte_class,
+    run,
+    choices
+  };
   Simple simple = Simple::none;
   char literal[64]{};
+  unsigned char classes[256]{};
+
+  // For C+xyz with x, y and z in C, the first eligible suffix fixes
+  // the left boundary. Look only inside that run for a later ending.
+  Capture ending(View s, size_t start, LiteralCursor& cursor) const {
+    auto in = [&](size_t pos) {
+      return classes[static_cast<unsigned char>(s[pos])];
+    };
+    if (start >= s.size()) return {};
+    for (size_t pos = start + 1; pos < s.size(); ++pos) {
+      pos = cursor.next(s, pos, suffix.literal);
+      if (pos == View::npos) break;
+      if (!in(pos - 1)) continue;
+      size_t first = pos - 1;
+      while (first > start && in(first - 1)) --first;
+      size_t end = pos + 3, last = end;
+      while (end < s.size() && in(end)) {
+        if (s[end] == suffix.literal[2] && s[end - 1] == suffix.literal[1] &&
+            s[end - 2] == suffix.literal[0])
+          last = end + 1;
+        ++end;
+      }
+      return s.substr(first, last - first);
+    }
+    return {};
+  }
+
+#if defined(__AVX2__) && !defined(REXC_DISABLE_SIMD)
+  // X+ Y+ literal optionally followed by Y+ X+. Each boundary is
+  // determined by disjoint classes. A rejected suffix cannot hide a
+  // later match, so resume at the next literal, including overlaps.
+  size_t word_size = 0;
+  bool trailing = false;
+
+  void build_context() {
+    auto c = sequence.candidate;
+    if (!sequence.valid || program.names.size() != 1 || c.second < 0 ||
+        c.byte < 0)
+      return;
+    int second = Candidate::plus(program, program.entry);
+    int pc = Candidate::plus(program, second);
+    size_t n = 0;
+    while (pc && Candidate::plus(program, pc) < 0) {
+      auto inst = program.code[pc];
+      if (inst.op != Op::byte || n == sizeof(literal)) return;
+      Interval r(program.sets[inst.a]);
+      if (r.lo != r.hi) return;
+      literal[n++] = char(r.lo);
+      pc = inst.b;
+    }
+    if (n < 2) return;
+    if (pc) {
+      if (program.code[pc].a != c.second) return;
+      pc = Candidate::plus(program, pc);
+      if (!pc || program.code[pc].a != c.first ||
+          Candidate::plus(program, pc) != 0)
+        return;
+      trailing = true;
+    }
+    for (int i = 0; i < 256; ++i)
+      classes[i] =
+          program.sets[c.first].has(i) | (program.sets[c.second].has(i) << 1);
+    word_size = n;
+    simple = Simple::context;
+  }
+
+  Capture paired(View s, size_t start, LiteralCursor& cursor) const {
+    if (start >= s.size()) return {};
+    View word(literal, word_size);
+    if (simple == Simple::pair) {
+      auto pos = cursor.pair(s, start, word, filter.gap);
+      if (pos == View::npos) return {};
+      return s.substr(pos, word_size);
+    }
+    auto type = [&](size_t i) {
+      return classes[static_cast<unsigned char>(s[i])];
+    };
+    size_t scan = start;
+    while (s.size() - scan >= word_size + 2) {
+      auto pos = cursor.pair(s, scan + 2, word, word_size - 1);
+      if (pos == View::npos) break;
+      scan = pos - 1;
+      size_t first = pos, end = pos + word_size;
+      if (type(first - 1) != 2) continue;
+      do {
+        --first;
+      } while (first > start && type(first - 1) == 2);
+      if (first == start || type(first - 1) != 1) continue;
+      do {
+        --first;
+      } while (first > start && type(first - 1) == 1);
+      if (trailing) {
+        if (end == s.size() || type(end) != 2) continue;
+        do {
+          ++end;
+        } while (end < s.size() && type(end) == 2);
+        if (end == s.size() || type(end) != 1) continue;
+        do {
+          ++end;
+        } while (end < s.size() && type(end) == 1);
+      }
+      return s.substr(first, end - first);
+    }
+    return {};
+  }
+#endif
 
   Capture scan_simple(View s, size_t start) const {
     if (start >= s.size()) return {};
+#if defined(__AVX2__) && !defined(REXC_DISABLE_SIMD)
+    if (simple == Simple::context || simple == Simple::pair) {
+      LiteralCursor cursor;
+      return paired(s, start, cursor);
+    }
+#endif
+    if (simple == Simple::ending) {
+      LiteralCursor cursor;
+      return ending(s, start, cursor);
+    }
     if (simple == Simple::choices) {
       auto hit = alternatives.search(s, start);
       if (hit.empty()) return {};
@@ -210,7 +336,62 @@ struct Compiled {
       return {};
     }
     auto n = direct.length;
+#if defined(__AVX2__) && !defined(REXC_DISABLE_SIMD)
+    if (s.size() - start <= 64 && s.size() - start >= 32 && n <= 32) {
+      auto p = s.data() + start;
+      auto len = s.size() - start;
+      auto scan = [&](size_t i) {
+        return unsigned(_mm256_movemask_epi8(_mm256_cmpeq_epi8(
+            _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p + i)),
+            _mm256_set1_epi8(literal[0]))));
+      };
+      if (n == 1) {
+        if (auto lo = scan(0)) return s.substr(start + std::countr_zero(lo), 1);
+        if (auto hi = scan(len - 32))
+          return s.substr(s.size() - 32 + std::countr_zero(hi), 1);
+        return {};
+      }
+      // The final vector ends exactly at the boundary. OR removes
+      // duplicate candidate positions in the overlapping lanes.
+      auto bits =
+          std::uint64_t(scan(0)) | (std::uint64_t(scan(len - 32)) << (len - 32));
+      while (bits) {
+        size_t i = std::countr_zero(bits);
+
+        if (i > len - n) break;
+        if (n >= 16) {
+          auto same = [&](size_t j) {
+            return _mm_movemask_epi8(_mm_cmpeq_epi8(
+                _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + i + j)),
+                _mm_loadu_si128(reinterpret_cast<const __m128i*>(literal + j))));
+          };
+          if ((same(0) & same(n - 16)) == 65535) return s.substr(start + i, n);
+        } else if (s.substr(start + i, n) == View(literal, n))
+          return s.substr(start + i, n);
+        bits &= bits - 1;
+      }
+      return {};
+    }
+#endif
     if (n == 1) {
+#if defined(__SSE2__) && !defined(REXC_DISABLE_SIMD)
+      auto len = s.size() - start;
+      if (len < 16) {
+        for (size_t i = start; i < s.size(); ++i)
+          if (s[i] == literal[0]) return s.substr(i, 1);
+        return {};
+      }
+      if (len < 32) {
+        auto scan = [&](size_t i) {
+          return unsigned(_mm_movemask_epi8(_mm_cmpeq_epi8(
+              _mm_loadu_si128(reinterpret_cast<const __m128i*>(s.data() + i)),
+              _mm_set1_epi8(literal[0]))));
+        };
+        auto hits = scan(start) | (scan(s.size() - 16) << (len - 16));
+        if (hits) return s.substr(start + std::countr_zero(hits), 1);
+        return {};
+      }
+#endif
       auto pos = s.find(literal[0], start);
       if (pos != View::npos) return s.substr(pos, 1);
       return {};
@@ -218,6 +399,46 @@ struct Compiled {
     if (n > s.size() - start) return {};
     auto last = s.size() - n;
     View needle(literal, n);
+#if defined(__aarch64__) && defined(__ARM_NEON) && defined(__AARCH64EL__) && \
+    !defined(REXC_DISABLE_SIMD)
+    if (n >= 16 && last - start >= 128) {
+      // Probe the final byte once. A dense false hit switches back to
+      // the paired filter instead of repeatedly searching the same span.
+      auto hit = sparse_byte(s, start + n - 1, literal[n - 1]);
+      if (hit == View::npos) return {};
+      start = hit - (n - 1);
+      if (s.substr(start, n) == needle) return s.substr(start, n);
+      ++start;
+    }
+    // For common three-letter words use both alignments of the first
+    // halfword. The outer pair alone admits too many false positives.
+    if (n == 3 && letter_rank(literal[0]) >= 20 &&
+        letter_rank(literal[1]) >= 20 && letter_rank(literal[2]) >= 20 &&
+        last - start >= 64) {
+      // Check adjacent pairs at even and odd starts. Only load the
+      // third stream when one of the two-byte predicates survives.
+      auto pair =
+          vdupq_n_u16(unsigned(literal[0]) | (unsigned(literal[1]) << 8));
+      auto test = [&](const std::uint8_t* ptr) {
+        return vceqq_u16(vreinterpretq_u16_u8(vld1q_u8(ptr)), pair);
+      };
+      for (; last - start >= 63; start += 64) {
+        auto p = reinterpret_cast<const std::uint8_t*>(s.data() + start);
+        auto mask = [&](size_t i) {
+          return vorrq_u16(test(p + i), test(p + i + 1));
+        };
+        auto lo = vorrq_u16(mask(0), mask(16)),
+             hi = vorrq_u16(mask(32), mask(48));
+        if (vmaxvq_u16(vorrq_u16(lo, hi))) {
+          for (size_t i = start; i < start + 64; ++i)
+            if (s[i] == literal[0] && s[i + 1] == literal[1] &&
+                s[i + 2] == literal[2])
+              return s.substr(i, 3);
+        }
+        if (last - start == 63) return {};
+      }
+    }
+#endif
     for (; start <= last; ++start) {
       start = filter.next(s, start, last);
       if (start == View::npos) break;
@@ -268,7 +489,14 @@ struct Compiled {
         }
         if (simple == Simple::literal) {
           filter.prefer_rare(View(literal, direct.length));
-          // Capitals and punctuation often have sparse initial matches.
+#if defined(__AVX2__) && !defined(REXC_DISABLE_SIMD)
+          if (direct.length >= 3 && literal[0] >= 'A' && literal[0] <= 'Z' &&
+              literal[1] >= 'a' && literal[1] <= 'z' && filter.gap &&
+              !filter.offset) {
+            word_size = direct.length;
+            simple = Simple::pair;
+          }
+#endif
           if (direct.length == 3 && literal[0] >= 'a' && literal[0] <= 'z')
             simple = Simple::triple;
         }
@@ -289,8 +517,16 @@ struct Compiled {
     if (program.run_set >= 0 && program.minimum) simple = Simple::run;
     if (!program.straight) {
       sequence = Sequence(program);
+#if defined(__AVX2__) && !defined(REXC_DISABLE_SIMD)
+      build_context();
+#endif
       if (!sequence.valid) {
         suffix = Suffix(program);
+        if (suffix.length == 3 && suffix.head < 0) {
+          for (int i = 0; i < 256; ++i)
+            classes[i] = program.sets[suffix.body].has(i);
+          simple = Simple::ending;
+        }
         if (!suffix.length) {
           window = Window(program);
           if (window.anchored && window.length) {

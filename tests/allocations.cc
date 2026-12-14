@@ -38,7 +38,16 @@ int main() {
   auto letters = rexc::compile("[abcdw]");
   auto mail = rexc::compile(R"([\w\.+-]+@[\w\.-]+\.[\w\.-]+)");
   assert(word && letters && mail);
+  auto suffix = rexc::compile("[a-z]+ing");
+  auto context = rexc::compile(R"(\w+\s+Holms)");
+  auto upper = rexc::compile("Holms");
+  auto address = rexc::compile(R"((?:[01]?[0-9][0-9]?\.){3}[0-9]+)");
+  assert(suffix && context && upper && address);
   auto before = allocations;
+  assert(suffix->search(long_input).view() == "singing");
+  assert(context->search(long_input).view() == "singing Holms");
+  assert(upper->search(long_input).view() == "Holms");
+  assert(address->search("11.22.33.44").view() == "11.22.33.44");
   assert(mail->search("no@host abc@host.tld").view() == "abc@host.tld");
   size_t spans = 0;
   for (auto m : word->find_all("abcabc")) spans += m.view().size();

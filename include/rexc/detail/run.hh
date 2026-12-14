@@ -220,7 +220,7 @@ struct Range {
     using iterator_concept = std::input_iterator_tag;
     const Range* range;
     std::optional<value_type> current;
-    Triples triples{};
+    LiteralCursor cursor{};
 
     constexpr const value_type& operator*() const { return *current; }
 
@@ -232,9 +232,9 @@ struct Range {
       View s = range->text, v = current->view();
       size_t end = s.empty() ? 0 : size_t(v.data() - s.data()) + v.size();
       if (v.empty() && end == s.size())
-        current = {};
+        current.reset();
       else
-        range->advance(*current, end + v.empty(), triples);
+        range->advance(*current, end + v.empty(), cursor);
       return *this;
     }
 
@@ -243,8 +243,8 @@ struct Range {
 
  private:
   constexpr void advance(typename Iterator::value_type& m, size_t start,
-                         Triples& triples) const {
-    regex->advance(text, start, m, triples);
+                         LiteralCursor& cursor) const {
+    regex->advance(text, start, m, cursor);
   }
 
  public:

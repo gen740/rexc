@@ -35,7 +35,69 @@ void compare(const std::string& text, size_t start) {
   check(re->search_from(text, start));
 }
 
+// Verify every returned position, including the absence of a final hit.
+template <rexc::Literal Pattern>
+void compare_range(const std::string& text) {
+  auto re = rexc::compile(Pattern.view());
+  assert(re);
+  auto p = Compiler{Pattern.view()}.build();
+  std::vector<size_t> scratch(4 * p.code.size() * p.names.size());
+  size_t start = 0;
+  auto expected = [&] {
+    Capture out[33]{};
+    execute(p, text, Mode::search, start, scratch.data(), out);
+    return out[0];
+  };
+  for (auto m : re->find_all(text)) {
+    auto v = expected();
+    assert(v && !v->empty() && m[0] == v && m.view().data() == v->data());
+    start = size_t(v->data() - text.data()) + v->size();
+  }
+  assert(!expected());
+}
+
 int main() {
+  for (size_t lane = 0; lane <= 128; ++lane) {
+    auto pad = std::string(lane, '.');
+    auto text = pad + "TheTheThzHolmesHo!mes Holmes\tHolmes  abc xx Holmes xx " +
+                pad + "TheHolmes";
+    compare_range<"[a-zA-Z]+ing">(pad + "ing ingingthing!wing winging" + pad +
+                                  "aing");
+    compare_range<"[ab]+aba">(pad + "abababa!bababa" + pad + "aaba");
+    compare_range<"a+aaa">(pad + "aaaaa!aaaaaaaaa" + pad + "aaaa");
+    auto dense =
+        std::string(lane, 'a') + "aexaeiaei" + std::string(160, 'a') + "aei";
+    compare_range<"aei">(dense);
+    compare_range<"aaa">(dense);
+    compare_range<"Twi">(pad + "TwiTwiTwxTwjTwi" + pad);
+    compare_range<"The">(text);
+    compare_range<"Holmes">(text);
+    compare_range<R"(\w+\s+Holmes)">(text);
+    compare_range<R"(\w+\s+Holmes\s+\w+)">(text);
+    compare_range<"a+b+ababa">(pad + "aababababaabbababa" + pad);
+    compare_range<"a+b+aba[b]+[a]+">(pad + "aabbabaabbababbbaa" + pad);
+    compare_range<"a+b+aba[b]+[c]+">(pad + "aabbababbcc" + pad);
+  }
+  for (size_t n = 0; n <= 80; ++n) {
+    auto input = std::string(n, 'x');
+    if (n) input.back() = 'y';
+    compare_range<"y">(input);
+    compare_range<"x">(input);
+    compare_range<"xy">(input);
+    auto long_word = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"s;
+    auto tail = input + long_word;
+    compare_range<"ABCDEFGHIJKLMNOPQRSTUVWXYZ">(tail);
+    compare_range<"ABCDEFGHIJKLMNOP">(tail);
+    compare_range<"ABCDEFGHIJKLMNOPQRSTUVWXYZ123456">(tail + "123456");
+    compare_range<"ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567">(tail + "1234567");
+    compare_range<"ABCDEFGHIJKLMNOPQRSTUVWXYZ">(std::string(192, 'Z') + tail);
+    auto digits = std::string(n, '4') + ".123 x5.6789..7.8 00.12 9/2";
+    compare_range<R"((?:[0-4][0-9]|[5-9])\.[0-9]+)">(digits);
+    compare_range<R"((?:[01]?[0-9][0-9]?\.){2}[0-9]+)">(digits);
+    compare_range<R"((?:[0-4][0-9]\.|[5-9]/)[0-9]+)">(digits);
+    compare_range<R"((?:[0-4][0-9]|[5-9])\.?[0-9]+)">(digits);
+    compare_range<R"((?:[0-4][0-9]+|[5-9])\.[0-9]+)">(digits);
+  }
   static_assert(rexc::regex<"abcd|ab|bc">.search("xabcd").view() == "abcd");
   for (size_t lane = 0; lane <= 65; ++lane) {
     std::string pad(lane + 1, '.');

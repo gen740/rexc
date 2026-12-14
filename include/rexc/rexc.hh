@@ -69,7 +69,7 @@ struct StaticRegex {
   static constexpr bool specialize = program.straight && program.length <= 32;
 
   constexpr void advance(std::string_view s, size_t start, StaticMatch<P>& m,
-                         detail::Triples& triples) const {
+                         detail::LiteralCursor& cursor) const {
     if constexpr (specialize && program.length == 3 &&
                   program.names.size() == 1) {
       constexpr auto f = detail::fixed_filter(program);
@@ -77,7 +77,7 @@ struct StaticRegex {
                     !detail::fixed<P>.end) {
         if (!std::is_constant_evaluated()) {
           constexpr char word[] = {char(f.byte), char(f.middle), char(f.second)};
-          auto pos = triples.next(s, start, word);
+          auto pos = cursor.next(s, start, word);
           if (pos == detail::View::npos)
             m.values[0].reset();
           else
@@ -117,12 +117,15 @@ class Match {
   std::vector<detail::Capture> large;
   const detail::Capture* borrowed = nullptr;
 
+  explicit Match(detail::Capture hit) { small[0] = hit; }
+
   const detail::Capture& whole() const {
     if (borrowed) return borrowed[0];
     return large.empty() ? small[0] : large[0];
   }
 
  public:
+  Match() = default;
   explicit operator bool() const;
   std::string_view view() const;
   std::optional<std::string_view> operator[](std::size_t i) const;
@@ -148,7 +151,7 @@ class Regex {
  private:
   friend struct detail::Range<Regex>;
   void advance(std::string_view text, std::size_t start, Match& current,
-               detail::Triples& triples) const;
+               detail::LiteralCursor& cursor) const;
   friend Result compile(std::string_view, Backend);
   std::shared_ptr<const detail::Compiled> data;
   explicit Regex(std::string_view pattern, Backend backend);
@@ -323,13 +326,11 @@ inline Match Regex::search_from(std::string_view text, std::size_t start) const 
   if (data->rejects(text, start)) return {};
   if (data->simple == detail::Compiled::Simple::none)
     return run(text, detail::Mode::search, start);
-  Match m;
-  m.small[0] = data->scan_simple(text, start);
-  return m;
+  return Match(data->scan_simple(text, start));
 }
 
 inline void Regex::advance(std::string_view text, std::size_t start,
-                           Match& current, detail::Triples& triples) const {
+                           Match& current, detail::LiteralCursor& cursor) const {
   if (data->simple == detail::Compiled::Simple::none) {
     // A non-empty fixed window cannot match again at end of input.
     // Only clear inline results here. Larger capture banks use run().
@@ -347,8 +348,15 @@ inline void Regex::advance(std::string_view text, std::size_t start,
     current = run(text, detail::Mode::search, start);
   } else if (start >= text.size())
     current.small[0].reset();
+#if defined(__AVX2__) && !defined(REXC_DISABLE_SIMD)
+  else if (data->simple == detail::Compiled::Simple::context ||
+           data->simple == detail::Compiled::Simple::pair)
+    current.small[0] = data->paired(text, start, cursor);
+#endif
+  else if (data->simple == detail::Compiled::Simple::ending)
+    current.small[0] = data->ending(text, start, cursor);
   else if (data->simple == detail::Compiled::Simple::triple) {
-    auto hit = triples.next(text, start, data->literal);
+    auto hit = cursor.next(text, start, data->literal);
     if (hit == detail::View::npos)
       current.small[0].reset();
     else
