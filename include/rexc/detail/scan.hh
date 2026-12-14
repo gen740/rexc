@@ -385,6 +385,12 @@ struct Filter {
     if (byte < 0 || start > last) return start;
 #if defined(REXC_SSSE3_SCAN) && defined(__AVX2__)
     if (!std::is_constant_evaluated() && run >= 2 && last - start >= 32) {
+      // Sparse inputs should pay only for the library byte search.
+      // Start the range filter at the first possible window.
+      auto pos = s.substr(0, last + offset + 1).find(char(byte), start + offset);
+      if (pos == View::npos) return pos;
+      start = pos - offset;
+      if (last - start < 32) return start;
       start = ranged(s, start, last);
       if (last - start >= 32) return start;
     }
