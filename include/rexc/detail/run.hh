@@ -14,22 +14,30 @@ using Capture = std::optional<View>;
 
 // A Boolean DFA has no offsets to maintain. Once a transition returns to
 // its source, all following copies of that byte leave the state unchanged.
-// Gate on a long uniform prefix to keep ordinary inputs on the native path.
+// Verify the whole prefix before letting the runner reuse it.
+inline constexpr size_t run_prefix_size = 16;
+
 inline bool repeated_prefix(const auto& p, View s) {
-  return s.size() >= 96 && s[0] == s[1] && s[0] == s[15] && !p.straight &&
-         !p.rows.empty() && !std::memcmp(s.data(), s.data() + 1, 15);
+  return s.size() >= run_prefix_size && s[0] == s[1] &&
+         s[0] == s[run_prefix_size - 1] && !p.straight && !p.rows.empty() &&
+         !std::memcmp(s.data(), s.data() + 1, run_prefix_size - 1);
 }
 
+// Requires repeated_prefix(p, text). On a self-loop inside the verified
+// prefix, use its last byte as the reference for the first unchecked byte.
 inline int run_state(const auto& p, View text) {
   int state = 0;
   for (size_t i = 0; i < text.size();) {
     auto c = static_cast<unsigned char>(text[i]);
     auto next = p.edges[state * p.width + p.classes[c]];
-    if (state == next && text.size() - i >= 16 && text[i] == text[i + 1] &&
-        text[i] == text[i + 15])
+    if (state == next && (i < run_prefix_size ||
+                          (text.size() - i >= 16 && text[i] == text[i + 1] &&
+                           text[i] == text[i + 15]))) {
+      i = std::max(i, run_prefix_size - 1);
       i += repeated_bytes(text.substr(i), 1);
-    else
+    } else {
       ++i;
+    }
     state = next;
   }
   return state;

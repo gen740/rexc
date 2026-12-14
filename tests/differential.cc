@@ -19,6 +19,34 @@ unsigned pressure(std::mt19937& rng) {
   std::vector<size_t> scratch(4 * p.names.size() * p.code.size());
   constexpr auto fixed = rexc::regex<P>;
   unsigned checks = 0;
+  auto check_input = [&](const std::string& s, size_t start) {
+    for (auto mode : {Mode::search, Mode::prefix, Mode::full}) {
+      size_t pos = mode == Mode::search ? start : 0;
+      Capture expected[33]{};
+      execute(p, s, mode, pos, scratch.data(), expected);
+      auto check = [&](const auto& engine) {
+        auto got = mode == Mode::search   ? engine.search_from(s, pos)
+                   : mode == Mode::prefix ? engine.prefix(s)
+                                          : engine.match(s);
+        if (mode == Mode::full && engine.test(s) != bool(expected[0])) {
+          std::cerr << "Boolean mismatch " << P.view() << " at " << s.size()
+                    << '\n';
+          std::abort();
+        }
+        for (size_t i = 0; i < p.names.size(); ++i)
+          if (got[i] != expected[i] ||
+              (expected[i] && got[i]->data() != expected[i]->data())) {
+            std::cerr << "Pressure mismatch " << P.view() << " at " << s.size()
+                      << " group " << i << '\n';
+            std::abort();
+          }
+        ++checks;
+      };
+      check(*re);
+      check(*portable);
+      check(fixed);
+    }
+  };
   for (int j = 0; j < 64; ++j) {
     std::string s(510 + rng() % 520, j % 3 ? 'a' : 'b');
     if (j % 4 == 0)
@@ -43,30 +71,22 @@ unsigned pressure(std::mt19937& rng) {
     } else {
       s += "bz!ay="[j % 6];
     }
-    for (auto mode : {Mode::search, Mode::prefix, Mode::full}) {
-      size_t pos = mode == Mode::search ? rng() % 31 : 0;
-      Capture expected[33]{};
-      execute(p, s, mode, pos, scratch.data(), expected);
-      auto check = [&](const auto& engine) {
-        auto got = mode == Mode::search   ? engine.search_from(s, pos)
-                   : mode == Mode::prefix ? engine.prefix(s)
-                                          : engine.match(s);
-        if (mode == Mode::full && engine.test(s) != bool(expected[0])) {
-          std::cerr << "Boolean mismatch " << P.view() << " at " << j << '\n';
-          std::abort();
-        }
-        for (size_t i = 0; i < p.names.size(); ++i)
-          if (got[i] != expected[i] ||
-              (expected[i] && got[i]->data() != expected[i]->data())) {
-            std::cerr << "Pressure mismatch " << P.view() << " at " << j
-                      << " group " << i << '\n';
-            std::abort();
-          }
-        ++checks;
-      };
-      check(*re);
-      check(*portable);
-      check(fixed);
+    check_input(s, rng() % 31);
+  }
+  // Check both sides of the verified prefix and the 32-byte block tails.
+  // An interior mismatch must defeat the probe even if its samples agree.
+  for (size_t length : {15, 16, 17, 18, 23, 24, 25, 31, 32, 33, 34, 47, 48, 49,
+                        50, 95, 96, 97}) {
+    std::string s(length, 'a');
+    check_input(s, 0);
+    s.back() = 'b';
+    check_input(s, 0);
+    s[7] = '!';
+    check_input(s, 0);
+    if (length > 17) {
+      s[7] = 'a';
+      s[16] = '!';
+      check_input(s, 0);
     }
   }
   return checks;
