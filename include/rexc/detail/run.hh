@@ -220,6 +220,7 @@ struct Range {
     using iterator_concept = std::input_iterator_tag;
     const Range* range;
     std::optional<value_type> current;
+    Triples triples{};
 
     constexpr const value_type& operator*() const { return *current; }
 
@@ -233,7 +234,7 @@ struct Range {
       if (v.empty() && end == s.size())
         current = {};
       else
-        range->advance(*current, end + v.empty());
+        range->advance(*current, end + v.empty(), triples);
       return *this;
     }
 
@@ -241,9 +242,10 @@ struct Range {
   };
 
  private:
-  constexpr void advance(typename Iterator::value_type& m, size_t start) const {
-    if constexpr (requires { regex->advance(text, start, m); })
-      regex->advance(text, start, m);
+  constexpr void advance(typename Iterator::value_type& m, size_t start,
+                         Triples& triples) const {
+    if constexpr (requires { regex->advance(text, start, m, triples); })
+      regex->advance(text, start, m, triples);
     else
       m = regex->search_from(text, start);
   }

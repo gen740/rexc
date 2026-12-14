@@ -103,6 +103,21 @@ inline size_t scan_pair(View s, size_t i, size_t last, int a, int b,
     }
   }
 #elif defined(REXC_SSSE3_SCAN) && defined(__AVX2__)
+  if constexpr (!Either) {
+    auto mask = [&](const char* ptr) {
+      auto lo = _mm256_cmpeq_epi8(wide(ptr), _mm256_set1_epi8(x));
+      auto hi = _mm256_cmpeq_epi8(wide(ptr + gap), _mm256_set1_epi8(y));
+      return _mm256_and_si256(lo, hi);
+    };
+    for (; i <= last && last - i >= 63; i += 64) {
+      auto lo = mask(s.data() + i), hi = mask(s.data() + i + 32);
+      if (_mm256_movemask_epi8(_mm256_or_si256(lo, hi))) {
+        auto bits = unsigned(_mm256_movemask_epi8(lo)) |
+                    (std::uint64_t(unsigned(_mm256_movemask_epi8(hi))) << 32);
+        return i + std::countr_zero(bits);
+      }
+    }
+  }
   for (; i <= last && last - i >= 31; i += 32) {
     const char* ptr = s.data() + i;
     auto lo = _mm256_cmpeq_epi8(wide(ptr), _mm256_set1_epi8(x));
@@ -213,6 +228,65 @@ struct Starts {
   return scan_pair<false>(s, i, last, a, c, 2);
 }
 
+// Approximate English letter frequency, rarest first. Used only to
+// select necessary conditions. It never decides whether a string matches.
+constexpr int letter_rank(int c) {
+  constexpr View order = "zqxjkvbpgyfwmucldrhsnioate";
+  return c >= 'a' && c <= 'z' ? int(order.find(char(c))) : -1;
+}
+
+// After the first hit of a three-byte literal, keep the other exact
+// matches from the block in the iterator. Offsets belong to the original
+// subject. Discard overlapping hits when advancing past a match.
+struct Triples {
+  size_t resume = 0;
+  std::uint64_t bits = 0;
+
+  size_t next(View s, size_t start, const char* word) {
+#if defined(REXC_NEON_SCAN) || (defined(REXC_SSSE3_SCAN) && defined(__AVX2__))
+#ifdef REXC_NEON_SCAN
+    constexpr unsigned width = 16, stride = 4;
+#else
+    constexpr unsigned width = 32, stride = 1;
+#endif
+    for (;;) {
+      if (bits) {
+        auto lane = std::countr_zero(bits) / stride;
+        bits &= bits - 1;
+        auto hit = resume - width + lane;
+        if (hit >= start) return hit;
+        continue;
+      }
+      start = std::max(start, resume);
+      if (s.size() - start < width + 2) break;
+#ifdef REXC_NEON_SCAN
+      auto ptr = reinterpret_cast<const std::uint8_t*>(s.data() + start);
+      auto eq = [&](int j) {
+        return vceqq_u8(vld1q_u8(ptr + j), vdupq_n_u8(word[j]));
+      };
+      auto matches = vandq_u8(vandq_u8(eq(0), eq(1)), eq(2));
+      bits =
+          vget_lane_u64(
+              vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(matches), 4)),
+              0) &
+          0x1111111111111111ULL;
+#else
+      auto eq = [&](int j) {
+        return _mm256_cmpeq_epi8(
+            _mm256_loadu_si256(
+                reinterpret_cast<const __m256i*>(s.data() + start + j)),
+            _mm256_set1_epi8(word[j]));
+      };
+      auto matches = _mm256_and_si256(_mm256_and_si256(eq(0), eq(1)), eq(2));
+      bits = unsigned(_mm256_movemask_epi8(matches));
+#endif
+      resume = start + width;
+    }
+#endif
+    return s.find(View(word, 3), start);
+  }
+};
+
 struct Filter {
   int byte = -1;
   size_t offset = 0;
@@ -230,6 +304,25 @@ struct Filter {
       second = value;
       gap = pos - offset;
     }
+  }
+
+  constexpr void prefer_rare(View literal) {
+    if (literal.size() < 3 || offset || byte < 0 || second < 0 || fold) return;
+    // Leave repeated prefixes and the three-byte filter alone unless
+    // a rare internal letter provides a more selective constraint.
+    if (byte >= 'A' && byte <= 'Z') {
+      for (size_t i = 1; i < literal.size(); ++i) {
+        int c = static_cast<unsigned char>(literal[i]);
+        if (letter_rank(c) >= 0 && letter_rank(c) < letter_rank(second)) {
+          gap = i;
+          second = c;
+        }
+      }
+    }
+    if (literal.size() == 3 && gap == 2 && letter_rank(byte) > 10 &&
+        letter_rank(middle) >= 0 && letter_rank(middle) < 4 &&
+        letter_rank(second) >= 0 && letter_rank(second) < 4)
+      *this = {middle, 1, second, 1};
   }
 
   constexpr size_t next(View s, size_t start, size_t last) const {
@@ -263,6 +356,12 @@ struct Filter {
       }
 #endif
 #ifdef REXC_SSSE3_SCAN
+      if (gap == 1 && byte >= 'A' && byte <= 'Z' && second >= 'a' &&
+          second <= 'z') {
+        auto hit =
+            scan_pair<false>(s, start + offset, last + offset, byte, second, 1);
+        return hit == View::npos ? hit : hit - offset;
+      }
       // On x86 the system memchr is particularly efficient on sparse
       // prefixes. Switch to two streams only for a nearby false hit.
       auto range = s.substr(0, last + offset + 1);
@@ -322,7 +421,11 @@ constexpr Filter fixed_filter(const auto& p) {
           auto t = p.code[j];
           if (t.op != Op::byte) continue;
           Starts pair(p.sets[t.a]);
-          if (pair.a >= 'A' && pair.a <= 'Z' && pair.b == pair.a + 32)
+          // Keep the last constraint until a less frequent letter wins.
+          if (pair.a >= 'A' && pair.a <= 'Z' && pair.b == pair.a + 32 &&
+              (!filter.fold ||
+               letter_rank(pair.b) < letter_rank(filter.second) ||
+               letter_rank(filter.second) > 11))
             filter = {starts.b, 0, pair.b, i, true};
           ++i;
         }

@@ -160,6 +160,35 @@ int main() {
     for (auto m : rexc::regex<"^a">.find_all("aa")) hits += m.view().size();
     return hits == 1;
   }());
+  for (auto pattern : {"aaa","aba","aqj","aqa","The","Twi","a{3}",R"(\xff\0a)"}) {
+    auto re = rexc::compile(pattern);
+    auto p = Compiler{pattern}.build();
+    std::vector<size_t> scratch(4*p.code.size()*p.names.size());
+    assert(re);
+    for(size_t lane=0; lane<66; ++lane){
+      std::string s(lane,'.');
+      for(int i=0; i<5; ++i) s+="aaaabaabaTwiTheaqjaqa\xff\0a"s;
+      size_t start=0;
+      for(auto m:re->find_all(s)){
+        Capture expected[33]{};
+        execute(p,s,Mode::search,start,scratch.data(),expected);
+        assert(expected[0] && m.view()==expected[0] && m.view().data()==expected[0]->data());
+        start=size_t(m.view().data()-s.data())+m.view().size();
+      }
+      Capture expected[33]{};
+      execute(p,s,Mode::search,start,scratch.data(),expected);
+      assert(!expected[0]);
+    }
+  }
+  for(size_t lane=0;lane<67;++lane){
+    auto s=std::string(lane,'a')+"Tw!tWAiNtWain"+std::string(66,'x');
+    compare<"(?i)Twain">(s,0);
+    compare<"Twain">(s,1);
+    compare<"(?i)the">(s+"tHE",lane);
+    compare<"T[a-z]ain">(s,0);
+    compare<"aqa">(s+"aqa",0);
+    compare<"aqj">(s+"aqj",lane);
+  }
   auto saved = rexc::compile("abc")->search("abc");
   assert(saved && saved[0] == "abc" && !saved[1] && !saved["name"]);
   for (auto pattern : {"a*", "(a*)", "a?", "a|", "[ab]*"}) {

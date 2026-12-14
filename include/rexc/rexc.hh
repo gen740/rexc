@@ -124,7 +124,8 @@ class Regex {
 
  private:
   friend struct detail::Range<Regex>;
-  void advance(std::string_view text, std::size_t start, Match& current) const;
+  void advance(std::string_view text, std::size_t start, Match& current,
+               detail::Triples& triples) const;
   friend Result compile(std::string_view, Backend);
   std::shared_ptr<const detail::Compiled> data;
   explicit Regex(std::string_view pattern, Backend backend);
@@ -305,7 +306,7 @@ inline Match Regex::search_from(std::string_view text, std::size_t start) const 
 }
 
 inline void Regex::advance(std::string_view text, std::size_t start,
-                           Match& current) const {
+                           Match& current, detail::Triples& triples) const {
   if (data->simple == detail::Compiled::Simple::none) {
     // A non-empty fixed window cannot match again at end of input.
     // Only clear inline results here. Larger capture banks use run().
@@ -323,7 +324,14 @@ inline void Regex::advance(std::string_view text, std::size_t start,
     current = run(text, detail::Mode::search, start);
   } else if (start >= text.size())
     current.small[0].reset();
-  else
+  else if (data->simple == detail::Compiled::Simple::literal &&
+           data->direct.length == 3) {
+    auto hit = triples.next(text, start, data->literal);
+    if (hit == detail::View::npos)
+      current.small[0].reset();
+    else
+      current.small[0] = text.substr(hit, 3);
+  } else
     current.small[0] = data->scan_simple(text, start);
 }
 

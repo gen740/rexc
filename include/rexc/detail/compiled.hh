@@ -248,6 +248,8 @@ struct Compiled {
           }
           literal[i] = char(r.lo);
         }
+        if (simple == Simple::literal)
+          filter.prefer_rare(View(literal, direct.length));
       }
       save_names(s);
       if (native_enabled) native.build(program, direct);
