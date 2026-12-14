@@ -36,6 +36,22 @@ void compare(const std::string& text, size_t start) {
 }
 
 int main() {
+  static_assert(rexc::regex<"abcd|ab|bc">.search("xabcd").view() == "abcd");
+  for (size_t lane = 0; lane <= 65; ++lane) {
+    std::string pad(lane + 1, '.');
+    std::string tail(65 - lane, '!');
+    compare<"abcd|ab|bc|cd">(pad + "abcd" + tail, 1);
+    compare<"ab|abcd|bc|cd">(pad + "abcd" + tail, 1);
+    compare<"abcd|abce|bc|de|ef|fg|gh|hi">(pad + "abxhi" + tail, 1);
+    compare<"abx|aby|zz|xy">(pad + "abzaby" + tail, 1);
+    compare<"ab[a-z]+|xy[a-z]+|cd[a-z]+">(pad + "ab!xyzz!" + tail, 1);
+    compare<R"(\xff\0|\0a|bc)">(pad + "\xff\0"s + tail, 1);
+    compare<"ab|cd|ef">(pad + "ef", 1);
+    compare<"ab|cd|ef">(pad + "e", 1);
+    compare<"ab|cd|ef|gh|ij|kl|mn|op|qr">(pad + "qr" + tail, 1);
+    compare<"a|cd|ef">(pad + "ef" + tail, 1);
+    compare<"Street|Sherlock">(pad + "SSherlock" + tail, 1);
+  }
   // Compare offsets and every capture with the unfiltered ordered runner.
   static_assert(rexc::regex<"^.bc(d|e)">.search("xbcdZ").group<1>() == "d");
   static_assert(!rexc::regex<"^zbc(d|e)">.search_from("zbcd", 1));

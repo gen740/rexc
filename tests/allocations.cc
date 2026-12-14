@@ -32,7 +32,12 @@ int main() {
   std::string long_input(1024, 'x');
   long_input += " abac singing Holms";
   auto ambiguous = rexc::compile("(?:ab|a)+c|ab");
+  auto choices = rexc::compile("Sherlock|Holms|Watson|Adler");
+  assert(choices);
   auto before = allocations;
+  assert(choices->search(long_input).view() == "Holms");
+  assert(rexc::regex<"Sherlock|Holms|Watson|Adler">.search(long_input).view() ==
+         "Holms");
   assert(ambiguous->search(long_input).view() == "abac");
   assert(rexc::regex<"(?:ab|a)+c|ab">.search(long_input).view() == "abac");
   assert(rexc::regex<"[a-z]+ing">.search(long_input).view() == "singing");

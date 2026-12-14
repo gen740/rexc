@@ -56,3 +56,7 @@ S digit_start(S text) {
 }
 
 S delimited(S text) { return rexc::regex<".*.*=.*">.search(text).view(); }
+
+S literal_choices(S text) {
+  return rexc::regex<"Sherlock|Holmes|Watson|Irene|Adler|John|Baker">.search(text).view();
+}

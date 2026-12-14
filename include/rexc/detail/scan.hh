@@ -366,6 +366,39 @@ struct ClassRun {
   }
 };
 
+// Find a byte in a contiguous starting class. Unsigned subtraction
+// wraps bytes below the lower bound past the accepted span.
+inline size_t next_in(View s, size_t pos, Interval r) {
+  unsigned span = r.hi - r.lo;
+  for (; s.size() - pos >= 16; pos += 16) {
+#ifdef REXC_NEON_SCAN
+    auto v = vld1q_u8(reinterpret_cast<const std::uint8_t*>(s.data() + pos));
+    auto match = vcleq_u8(vsubq_u8(v, vdupq_n_u8(r.lo)), vdupq_n_u8(span));
+    auto mask = vget_lane_u64(
+        vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(match), 4)), 0);
+    if (mask) return pos + std::countr_zero(mask) / 4;
+#elif defined(REXC_SSSE3_SCAN)
+    auto v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(s.data() + pos));
+    auto delta = _mm_sub_epi8(v, _mm_set1_epi8(char(r.lo)));
+    auto excess = _mm_subs_epu8(delta, _mm_set1_epi8(char(span)));
+    unsigned mask =
+        _mm_movemask_epi8(_mm_cmpeq_epi8(excess, _mm_setzero_si128()));
+    if (mask) return pos + std::countr_zero(mask);
+#elif defined(REXC_WASM_SCAN)
+    auto v = wasm_v128_load(s.data() + pos);
+    auto delta = wasm_i8x16_sub(v, wasm_i8x16_splat(r.lo));
+    unsigned mask =
+        wasm_i8x16_bitmask(wasm_u8x16_le(delta, wasm_i8x16_splat(span)));
+    if (mask) return pos + std::countr_zero(mask);
+#else
+    break;
+#endif
+  }
+  for (; pos < s.size(); ++pos)
+    if (unsigned(static_cast<unsigned char>(s[pos]) - r.lo) <= span) return pos;
+  return View::npos;
+}
+
 // Collect literal alternatives in source order. Each byte and each branch
 // uses at least one instruction, so their storage is bounded by the program.
 struct Alternatives {
@@ -417,6 +450,127 @@ struct Alternatives {
     return true;
   }
 
+  // Each bit represents one branch, in source order. Intersecting all
+  // four tables identifies exact two-byte prefixes, including binary data.
+  struct PrefixFilter {
+    std::uint8_t low[2][16]{}, high[2][16]{}, offsets[8]{};
+    bool ready = false;
+
+    constexpr void build(const Alternatives& a) {
+      if (a.count > 8) return;
+      int offset = 0;
+      for (int i = 0; i < a.count; ++i) {
+        if (a.lengths[i] < 2) return;
+        offsets[i] = offset;
+        for (int j = 0; j < 2; ++j) {
+          auto b = static_cast<unsigned char>(a.bytes[offset + j]);
+          low[j][b & 15] |= 1u << i;
+          high[j][b >> 4] |= 1u << i;
+        }
+        offset += a.lengths[i];
+      }
+      ready = true;
+    }
+
+#if defined(REXC_NEON_SCAN) || defined(REXC_SSSE3_SCAN) || \
+    defined(REXC_WASM_SCAN)
+#if defined(REXC_SSSE3_SCAN) && defined(__AVX2__)
+    static constexpr size_t width = 32;
+#else
+    static constexpr size_t width = 16;
+#endif
+    // Both loads are in bounds when there are at least width + 1 bytes.
+    auto candidates(const char* p, std::uint8_t* bits) const {
+#ifdef REXC_NEON_SCAN
+      auto lookup = [&](int j) {
+        auto x = vld1q_u8(reinterpret_cast<const std::uint8_t*>(p + j));
+        auto l = vqtbl1q_u8(vld1q_u8(low[j]), vandq_u8(x, vdupq_n_u8(15)));
+        auto h = vqtbl1q_u8(vld1q_u8(high[j]), vshrq_n_u8(x, 4));
+        return vandq_u8(l, h);
+      };
+      auto hits = vandq_u8(lookup(0), lookup(1));
+      auto empty = vceqq_u8(hits, vdupq_n_u8(0));
+      auto mask =
+          ~vget_lane_u64(
+              vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(empty), 4)),
+              0) &
+          0x1111111111111111ULL;
+      if (mask) vst1q_u8(bits, hits);
+#elif defined(REXC_WASM_SCAN)
+      auto lookup = [&](int j) {
+        auto x = wasm_v128_load(p + j);
+        auto l = wasm_i8x16_swizzle(wasm_v128_load(low[j]),
+                                    wasm_v128_and(x, wasm_i8x16_splat(15)));
+        auto h =
+            wasm_i8x16_swizzle(wasm_v128_load(high[j]), wasm_u8x16_shr(x, 4));
+        return wasm_v128_and(l, h);
+      };
+      auto hits = wasm_v128_and(lookup(0), lookup(1));
+      unsigned mask =
+          wasm_i8x16_bitmask(wasm_i8x16_ne(hits, wasm_i8x16_splat(0)));
+      if (mask) wasm_v128_store(bits, hits);
+#elif defined(__AVX2__)
+      auto table = [](const std::uint8_t* t) {
+        return _mm256_broadcastsi128_si256(
+            _mm_loadu_si128(reinterpret_cast<const __m128i*>(t)));
+      };
+      auto lookup = [&](int j) {
+        auto x = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p + j));
+        auto m = _mm256_set1_epi8(15);
+        auto l = _mm256_shuffle_epi8(table(low[j]), _mm256_and_si256(x, m));
+        auto h = _mm256_shuffle_epi8(
+            table(high[j]), _mm256_and_si256(_mm256_srli_epi16(x, 4), m));
+        return _mm256_and_si256(l, h);
+      };
+      auto hits = _mm256_and_si256(lookup(0), lookup(1));
+      unsigned mask = ~unsigned(
+          _mm256_movemask_epi8(_mm256_cmpeq_epi8(hits, _mm256_setzero_si256())));
+      if (mask) _mm256_storeu_si256(reinterpret_cast<__m256i*>(bits), hits);
+#else
+      auto lookup = [&](int j) {
+        auto x = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + j));
+        auto m = _mm_set1_epi8(15);
+        auto l = _mm_shuffle_epi8(
+            _mm_loadu_si128(reinterpret_cast<const __m128i*>(low[j])),
+            _mm_and_si128(x, m));
+        auto h = _mm_shuffle_epi8(
+            _mm_loadu_si128(reinterpret_cast<const __m128i*>(high[j])),
+            _mm_and_si128(_mm_srli_epi16(x, 4), m));
+        return _mm_and_si128(l, h);
+      };
+      auto hits = _mm_and_si128(lookup(0), lookup(1));
+      unsigned mask =
+          0xffffu ^
+          unsigned(_mm_movemask_epi8(_mm_cmpeq_epi8(hits, _mm_setzero_si128())));
+      if (mask) _mm_storeu_si128(reinterpret_cast<__m128i*>(bits), hits);
+#endif
+      return mask;
+    }
+#endif
+  } filter;
+
+  constexpr View verify(View s, int i, size_t offset) const {
+    View token(bytes + offset, lengths[i]);
+    if (!s.starts_with(token)) return {};
+    auto end = token.size();
+    if (extended) {
+      while (end < s.size() && trailing.has(static_cast<unsigned char>(s[end])))
+        ++end;
+      if (end == token.size()) return {};
+    }
+    return s.substr(0, end);
+  }
+
+  constexpr View verify_all(View s) const {
+    size_t offset = 0;
+    for (int i = 0; i < count; ++i) {
+      if (auto hit = verify(s, i, offset); !hit.empty()) return hit;
+      offset += lengths[i];
+    }
+    return {};
+  }
+
+  Starts starts;
   Alternatives() = default;
 
   constexpr explicit Alternatives(const auto& p) {
@@ -424,6 +578,10 @@ struct Alternatives {
         !collect(p, p.entry))
       count = 0;
     if (count && !common) {
+      starts = Starts(first_bytes);
+      // A single common initial or just two branches need no tables.
+      if (starts.b >= 0 && count > 2) starts = Starts{};
+      if (starts.a < 0) filter.build(*this);
       for (int i = 0; i < 128; ++i)
         if (!first_bytes.has(i)) rejected.masks[i & 15] |= 1u << (i >> 4);
     }
@@ -444,27 +602,49 @@ struct Alternatives {
       auto last = start + std::min<size_t>(32, text.size() - start);
       for (; start < last; ++start) {
         if (!first_bytes.has(static_cast<unsigned char>(text[start]))) continue;
-        size_t offset = 0;
-        for (int i = 0; i < count; ++i) {
-          View token(bytes + offset, lengths[i]);
-          if (text.substr(start).starts_with(token)) {
-            if (!extended) return text.substr(start, token.size());
-            auto end = start + token.size();
-            while (end < text.size() &&
-                   trailing.has(static_cast<unsigned char>(text[end])))
-              ++end;
-            if (end > start + token.size())
-              return text.substr(start, end - start);
-          }
-          offset += lengths[i];
-        }
+        if (auto hit = verify_all(text.substr(start)); !hit.empty()) return hit;
       }
     }
     return {};
   }
 
   constexpr View search(View text, size_t start) const {
-    if (!common) return by_first(text, start);
+    if (!common) {
+      if (start >= text.size()) return {};
+      if (!std::is_constant_evaluated() && starts.a >= 0) {
+        for (auto pos = starts.next(text, start); pos != View::npos;
+             pos = starts.next(text, pos + 1)) {
+          if (auto hit = verify_all(text.substr(pos)); !hit.empty()) return hit;
+        }
+        return {};
+      }
+#if defined(REXC_NEON_SCAN) || defined(REXC_SSSE3_SCAN) || \
+    defined(REXC_WASM_SCAN)
+      if (!std::is_constant_evaluated() && filter.ready) {
+        constexpr auto width = PrefixFilter::width;
+        for (; text.size() - start > width; start += width) {
+          std::uint8_t bits[width]{};
+          auto mask = filter.candidates(text.data() + start, bits);
+          while (mask) {
+            auto lane = std::countr_zero(mask);
+#ifdef REXC_NEON_SCAN
+            lane /= 4;
+#endif
+            for (unsigned branches = bits[lane]; branches;
+                 branches &= branches - 1) {
+              auto i = std::countr_zero(branches);
+              if (auto hit =
+                      verify(text.substr(start + lane), i, filter.offsets[i]);
+                  !hit.empty())
+                return hit;
+            }
+            mask &= mask - 1;
+          }
+        }
+      }
+#endif
+      return by_first(text, start);
+    }
     size_t best = View::npos, length = 0;
     int rank = count;
     for (size_t end = text.find(suffix, start); end != View::npos;
