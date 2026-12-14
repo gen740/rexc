@@ -222,6 +222,37 @@ them, then resumes normal transitions at the first difference. This also
 covers multiple runs separated by another byte. Captured matches need
 the additional checks below.
 
+### Deriving captures from a full match
+
+The [span analysis](../include/rexc/detail/span.hh) runs at compile time
+for static expressions and during `compile` for dynamic ones. It follows
+the ordered NFA through each reachable DFA row. At every save it tracks
+two possible coordinates for the boundary, measured from the start and
+from the current end. Consuming a byte increments the second distance.
+When paths merge, only coordinates that agree survive. A later save can
+overwrite a boundary whose position was previously unknown.
+
+For example, `([ab]+)([ab]+)` on a full match of length *m* captures
+`[0, m - 1)` and `[m - 1, m)`. The first group takes every byte except
+the one required by the second. The analysis obtains these offsets from
+the priority of the transitions. It does not inspect the pattern text.
+
+If every accepting path shares the same offsets, the Boolean verifier
+(including native code when available) suffices. Otherwise a tagged DFA
+can select offsets by the accepting row or by the row just before the
+final byte. The latter retains a distinction that the last transition
+can erase. An empty input uses its own result in that case. Each plan
+distinguishes an absent capture from an empty span and materializes
+views only after acceptance.
+
+This analysis is bounded to eight groups, 64 instructions, 16 DFA rows,
+16 byte classes, eight simultaneous threads and 192 transition checks.
+A change in thread priority at a join, an unresolved boundary, an
+unsupported assertion or a budget overrun leaves the ordered runner in
+place. Prefix and search keep their own match-selection rules.
+
+### Capture prechecks and runs
+
 For a captured full match that would require the ordered runner, a
 mandatory singleton after byte loops can reject inputs up to 512 bytes
 with a byte search. Otherwise DFAs with at most 16 states first check
@@ -312,7 +343,10 @@ The [tagged compiler](../include/rexc/detail/tagged.hh) writes
 capture positions at deterministic transition boundaries. Its
 [kernels](../include/rexc/detail/jit_kernel.hh) share page
 protection and cache flushing with the main JIT. A disjoint delimiter
-proves when to leave each greedy loop.
+proves when to leave a greedy or lazy byte loop. For a lazy loop the
+exit must require a byte outside the loop class. An earlier exit would
+fail at that byte, so consuming the entire run preserves priority. A
+trailing lazy loop has no such proof and keeps its ordinary semantics.
 Ambiguous tag histories and arbitrary alternatives are outside this subset.
 
 The [chunk engine](../include/rexc/detail/experimental/parallel.hh) computes

@@ -8,6 +8,7 @@
 #include "large.hh"
 #include "run.hh"
 #include "scan_alternatives.hh"
+#include "span.hh"
 #include "suffix.hh"
 #include "tagged.hh"
 #include "window.hh"
@@ -335,6 +336,7 @@ struct Compiled {
   std::unique_ptr<Tagged> tagged;
   std::unique_ptr<HotLoops> hot;
   bool verify_fixed = false;
+  std::unique_ptr<const SpanPlan> spans;
 
   [[gnu::noinline]] void simulate(View s, Mode mode, size_t start, Capture* out,
                                   std::vector<size_t>* reuse) const {
@@ -493,6 +495,11 @@ struct Compiled {
           if (window.anchored && window.length) {
             anchored_width = window.length;
             if (!window.filter.offset) initial = window.filter.byte;
+          }
+          if (!window.length && program.names.size() > 1) {
+            SpanPlan plan(program);
+            if (plan.kind != SpanPlan::fallback)
+              spans = std::make_unique<SpanPlan>(plan);
           }
           delimited = Delimited(program);
           if (delimited.length && delimited.rest >= 0) {

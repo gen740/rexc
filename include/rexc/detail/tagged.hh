@@ -33,7 +33,7 @@ struct Tagged {
         k.save(n.a);
         continue;
       }
-      bool loop = n.op == Op::alt;
+      bool loop = n.op == Op::alt || n.op == Op::lazy;
       if (loop) {
         n = p.code[n.a];
         // A disjoint optional byte needs no back edge.

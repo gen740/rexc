@@ -72,6 +72,52 @@ unsigned pressure(std::mt19937& rng) {
   return checks;
 }
 
+// Enumerate short inputs including empty matches and near misses. Check
+// every start, including EOF, so the tagged prefix/search verifier also
+// has to preserve the original (untrimmed) capture addresses.
+template <rexc::Literal P>
+unsigned spans() {
+  using namespace rexc::detail;
+  Compiler c{P.view()};
+  c.parse();
+  const auto& p = c.p;
+  auto native = rexc::compile(P.view());
+  auto portable = rexc::compile(P.view(), rexc::Backend::portable);
+  if (!native || !portable) std::abort();
+  std::vector<size_t> scratch(4 * p.names.size() * p.code.size());
+  unsigned checks = 0;
+  for (int i = 0; i < 364; ++i) {
+    std::string s;
+    for (int v = i; v; v = (v - 1) / 3) s += "ab!"[(v - 1) % 3];
+    for (auto mode : {Mode::full, Mode::prefix, Mode::search}) {
+      size_t last = mode == Mode::search ? s.size() : 0;
+      for (size_t start = 0; start <= last; ++start) {
+        Capture expected[33]{};
+        execute(p, s, mode, start, scratch.data(), expected);
+        auto check = [&](const auto& engine) {
+          auto m = mode == Mode::full     ? engine.match(s)
+                   : mode == Mode::prefix ? engine.prefix(s)
+                                          : engine.search_from(s, start);
+          for (size_t g = 0; g < p.names.size(); ++g) {
+            auto v = m[g];
+            if (v != expected[g] || (v && v->data() != expected[g]->data())) {
+              std::cerr << "Span mismatch " << P.view() << " input '" << s
+                        << "' mode " << int(mode) << " start " << start
+                        << " group " << g << '\n';
+              std::abort();
+            }
+          }
+          ++checks;
+        };
+        check(rexc::regex<P>);
+        check(*native);
+        check(*portable);
+      }
+    }
+  }
+  return checks;
+}
+
 // Use the unfiltered Thompson runner as an oracle for the optimized public
 // operations. Compare addresses as well as contents to catch shifted spans.
 int main() {
@@ -173,5 +219,21 @@ int main() {
   n += pressure<R"(^a{4,}\bb?$)">(rng);
   n += pressure<"(?:a{7,}|b+)c">(rng);
   n += pressure<"^(a{1,4})+b$">(rng);
+  n += spans<"(a*?)+b">();
+  n += spans<"([ab]*?)+!">();
+  n += spans<"^(a+?)(a+)$">();
+  n += spans<"((a+?)(a+))+b">();
+  n += spans<"(a+)|(b+)">();
+  n += spans<"(a|aa)*">();
+  n += spans<"(a|)*b">();
+  n += spans<R"(([ab]??)+!)">();
+  n += spans<"(a*?)(b+?)!">();
+  n += spans<R"((a??)b)">();
+  n += spans<"(a*?)">();
+  n += spans<"(a*?)a">();
+  n += spans<"(.*)!(.*)">();
+  n += spans<"(a|b)*(a)?">();
+  n += spans<"(?:a|b)([ab]+)([ab]+)!">();
+  n += spans<"((?:ab|a)+?)+!">();
   std::cout << n << " differential checks passed\n";
 }

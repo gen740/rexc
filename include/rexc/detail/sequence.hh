@@ -245,12 +245,17 @@ struct Sequence {
         saved |= 1u << n.a;
       }
       if (n.op == Op::byte || n.op == Op::save) continue;
-      if (n.op != Op::alt) return;
+      if (n.op != Op::alt && n.op != Op::lazy) return;
       auto child = p.code[n.a];
       if (child.op != Op::byte || (child.b != pc && child.b != n.b)) return;
       int after = n.b;
       while (p.code[after].op == Op::save) after = p.code[after].b;
-      if (!after) continue;
+      // A lazy exit can be consumed eagerly only when the next required
+      // byte is disjoint. A trailing lazy loop could accept an empty prefix.
+      if (!after) {
+        if (n.op == Op::lazy) return;
+        continue;
+      }
       auto exit = p.code[after];
       if (exit.op != Op::byte ||
           !Candidate::disjoint(p.sets[child.a], p.sets[exit.a]))
@@ -328,11 +333,14 @@ struct Sequence {
 
     // Lower contiguous classes and their complements to direct comparisons.
     // A literal then needs neither an indexed mask load nor a variable shift.
-    template <Bits Set>
+    // Key specializations by program and class index. GCC can conflate
+    // Bits value arguments whose equal words occur in different lanes.
+    template <const auto& P, int Index>
     static constexpr bool accepts(unsigned char c) {
-      constexpr Interval r(Set);
+      constexpr auto set = P.sets[Index];
+      constexpr Interval r(set);
       constexpr Interval inv([] {
-        auto bits = Set;
+        auto bits = P.sets[Index];
         bits.invert();
         return bits;
       }());
@@ -341,7 +349,7 @@ struct Sequence {
       else if constexpr (inv.hi >= 0)
         return unsigned(c - inv.lo) > unsigned(inv.hi - inv.lo);
       else
-        return Set.has(c);
+        return set.has(c);
     }
 
     template <const auto& P, int PC = P.entry>
@@ -353,12 +361,11 @@ struct Sequence {
         if constexpr (n.op == Op::save)
           tags[n.a] = pos;
         else if constexpr (n.op == Op::byte) {
-          if (pos == text.size() || !accepts<P.sets[n.a]>(text[pos]))
-            return false;
+          if (pos == text.size() || !accepts<P, n.a>(text[pos])) return false;
           ++pos;
         } else {
           constexpr auto child = P.code[n.a];
-          while (pos < text.size() && accepts<P.sets[child.a]>(text[pos])) {
+          while (pos < text.size() && accepts<P, child.a>(text[pos])) {
             ++pos;
             if constexpr (child.b != PC) break;
           }

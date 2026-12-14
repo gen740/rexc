@@ -5,6 +5,26 @@
 #include <cassert>
 #include <rexc/static.hh>
 
+using rexc::detail::SpanPlan;
+static_assert(SpanPlan(rexc::detail::program<rexc::Literal{"([ab]*?)+!"}>)
+                  .kind == SpanPlan::common);
+static_assert(SpanPlan(rexc::detail::program<rexc::Literal{"(a+)|(b+)"}>).kind ==
+              SpanPlan::per_state);
+static_assert(SpanPlan(rexc::detail::program<rexc::Literal{"(a|)*b"}>).kind ==
+              SpanPlan::before_last);
+static_assert(SpanPlan(rexc::detail::program<rexc::Literal{"(.*)!(.*)"}>).kind ==
+              SpanPlan::fallback);
+static_assert(rexc::regex<"([ab]*?)+!">.match("abba!")[1] == "abba");
+static_assert(!rexc::regex<"(a+)|(b+)">.match("bb")[1]);
+static_assert(rexc::regex<"(a|)*b">.match("b")[1] == "");
+static_assert(rexc::regex<"(a|)*b">.match("aab")[1] == "a");
+
+// '!' and 'a' use bit 33 of different 64-bit class words.
+static_assert(!rexc::regex<"(a*?)(b+?)!">.match("ba"));
+static_assert(rexc::regex<"(a*?)(b+?)!">.match("b!")[2] == "b");
+static_assert(!rexc::regex<"(a*)(b+)!">.match("ba"));
+static_assert(rexc::regex<"(a*)(b+)!">.match("aabb!")[1] == "aa");
+
 constexpr auto date = rexc::regex<R"((?<year>\d{4})-\d{2}-\d{2})">;
 static_assert(rexc::match(date, "2026-12-14").group<"year">() == "2026");
 static_assert(rexc::test(rexc::regex<"">, ""));

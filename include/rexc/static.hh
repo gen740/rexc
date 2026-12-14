@@ -7,6 +7,7 @@
 
 #include "detail/delimited.hh"
 #include "detail/scan_alternatives.hh"
+#include "detail/span.hh"
 #include "detail/static_plan.hh"
 #include "detail/window.hh"
 
@@ -65,6 +66,7 @@ struct StaticRegex {
   static constexpr detail::Sequence sequence{program};
   static constexpr detail::Suffix suffix{program};
   static constexpr detail::Window window{program};
+  static constexpr detail::SpanPlan spans{program};
   static constexpr detail::Delimited delimited{program};
   static constexpr bool specialize = program.straight && program.length <= 32;
 
@@ -312,10 +314,16 @@ constexpr StaticMatch<P> StaticRegex<P>::run(std::string_view s,
               [](auto& c) { return c.template unroll<detail::program<P>>(); }))
         return m;
     }
-    if (mode == detail::Mode::full &&
-        detail::reject_captures(program, s, sequence.required,
-                                [&] { return test(s); }))
-      return m;
+    if (mode == detail::Mode::full) {
+      auto verify = [&] { return test(s); };
+      if constexpr (!sequence.valid &&
+                    spans.kind != detail::SpanPlan::fallback) {
+        spans.match(program, s, m.values.data(), sequence.required, verify);
+        return m;
+      }
+      if (detail::reject_captures(program, s, sequence.required, verify))
+        return m;
+    }
     detail::simulate<4 * program.code.size() * program.names.size()>(
         program, s, mode, start, m.values.data(), sequence.candidate);
   }

@@ -225,7 +225,7 @@ inline bool Regex::test(std::string_view s) const {
     return data->run.test(data->program, s);
   if (auto fn = data->native.get()) {
     if (detail::repeated_prefix(data->program, s))
-      return detail::test_runs(data->program, s);
+      return data->program.rows[detail::run_state(data->program, s)].accept;
     return fn(s.data(), s.size());
   }
   if (data->direct.active) return data->direct.test(s);
@@ -250,10 +250,15 @@ inline Match Regex::run(std::string_view s, detail::Mode mode, std::size_t start
   }
   auto n = p.names.size();
   if (n > 1 && mode == detail::Mode::full && !p.straight &&
-      !data->sequence.valid && !data->tagged && !data->large &&
-      detail::reject_captures(p, s, data->sequence.required,
-                              [&] { return test(s); }))
-    return m;
+      !data->sequence.valid && !data->tagged && !data->large) {
+    auto verify = [&] { return test(s); };
+    if (data->spans) {
+      data->spans->match(p, s, m.small.data(), data->sequence.required, verify);
+      if (m.small[0]) m.owner = data;
+      return m;
+    }
+    if (detail::reject_captures(p, s, data->sequence.required, verify)) return m;
+  }
   if (n > 1) m.owner = data;
   if (data->tagged && (n > 1 || mode != detail::Mode::full) &&
       data->tagged_match(s, mode, start, m.small.data()))

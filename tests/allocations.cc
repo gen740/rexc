@@ -47,7 +47,12 @@ int main() {
   std::string record = std::string(280, 'a') + "bb";
   rexc::Captures extra;
   assert(wide->search(record, extra));
+  auto span_matcher = rexc::compile("([ab]*?)+!");
+  auto branches = rexc::compile("(a+)|(b+)");
+  assert(span_matcher && branches);
   auto before = allocations;
+  assert(span_matcher->match("abba!")[1] == "abba");
+  assert(branches->match("bb")[2] == "bb");
   assert(suffix->search(long_input).view() == "singing");
   assert(context->search(long_input).view() == "singing Holms");
   assert(upper->search(long_input).view() == "Holms");

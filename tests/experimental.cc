@@ -60,6 +60,10 @@ int main() {
     assert(e.detail.find("eight captures") != std::string_view::npos);
   }
   if (std::getenv("REXC_REQUIRE_JIT")) {
+    TaggedDfa lazy("(a*?)(b+?)!");
+    auto captured = lazy.match("aaabb!");
+    assert(captured && (*captured)[1] == "aaa" && (*captured)[2] == "bb");
+    assert(!lazy.match("aaabb"));
     TaggedDfa maximum("(a)(b)(c)(d)(e)(f)(g)(h+)");
     assert((*maximum.match("abcdefghh"))[8] == "hh");
     for (auto pat :

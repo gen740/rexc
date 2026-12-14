@@ -20,7 +20,7 @@ inline bool repeated_prefix(const auto& p, View s) {
          !p.rows.empty() && !std::memcmp(s.data(), s.data() + 1, 15);
 }
 
-inline bool test_runs(const auto& p, View text) {
+inline int run_state(const auto& p, View text) {
   int state = 0;
   for (size_t i = 0; i < text.size();) {
     auto c = static_cast<unsigned char>(text[i]);
@@ -32,21 +32,25 @@ inline bool test_runs(const auto& p, View text) {
       ++i;
     state = next;
   }
-  return p.rows[state].accept;
+  return state;
+}
+
+constexpr int test_state(const auto& p, View text) {
+  if (!std::is_constant_evaluated() && repeated_prefix(p, text))
+    return run_state(p, text);
+  int state = 0;
+  for (unsigned char c : text) state = p.edges[state * p.width + p.classes[c]];
+  return state;
 }
 
 constexpr bool test(const auto& p, View text) {
-  if (!std::is_constant_evaluated() && repeated_prefix(p, text))
-    return test_runs(p, text);
-  int state = 0;
-  for (unsigned char c : text) state = p.edges[state * p.width + p.classes[c]];
-  return p.rows[state].accept;
+  return p.rows[test_state(p, text)].accept;
 }
 
 // A long captured hit should not require a second full pass. If no
 // state can reach acceptance on the last two classes, reject immediately.
 // Bound the probe independently of both input and program size.
-constexpr bool reject_captures(const auto& p, View s, int required, auto test) {
+constexpr bool reject_suffix(const auto& p, View s, int required) {
   // Cap a required-byte probe so a long hit is never scanned twice.
   if (required >= 0 && s.size() <= 512)
     return s.find(char(required)) == View::npos;
@@ -55,12 +59,16 @@ constexpr bool reject_captures(const auto& p, View s, int required, auto test) {
     auto b = p.classes[static_cast<unsigned char>(s.back())];
     for (size_t i = 0; i < p.rows.size(); ++i) {
       auto src = p.edges[i * p.width + a];
-      if (p.rows[p.edges[src * p.width + b]].accept)
-        return s.size() <= 64 && !test();
+      if (p.rows[p.edges[src * p.width + b]].accept) return false;
     }
     return true;
   }
-  return s.size() <= 64 && !test();
+  return false;
+}
+
+constexpr bool reject_captures(const auto& p, View s, int required, auto test) {
+  if (reject_suffix(p, s, required)) return true;
+  return required < 0 && s.size() <= 64 && !test();
 }
 
 // A single path has fixed width. Capture offsets are independent of input,
