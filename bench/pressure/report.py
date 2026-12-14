@@ -8,6 +8,7 @@ from .run import ENGINES, FIELDS, LENGTHS
 
 ROOT = Path(__file__).parent
 OUTCOMES = ("hit", "miss")
+SPAN_CASES = {"greedy_tags", "lazy_tags", "split_tags", "star", "optional", "branch"}
 STOPS = {"limit", "timeout", "SIGSEGV", "SIGABRT", "SIGBUS"}
 
 
@@ -82,6 +83,8 @@ def render(read, hosts):
                     for n in LENGTHS:
                         cell = key, outcome, name, n
                         before, after = point(old[cell]), point(data[cell])
+                        if outcome == "hit" and key in SPAN_CASES:
+                            assert after[7] == after[1] == 0
                         if outcome == "miss" and keys[key][2] and n <= 256:
                             assert after[7] == after[1] == 0
                         if key in ("cache", "cache_late"):

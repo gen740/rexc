@@ -49,7 +49,10 @@ For standalone Emscripten builds use `-fexceptions` and link with
 
 Compare the [optimized build](benchmarks/index.html) with the
 [unmodified v0.1.0 release](benchmarks/v0.1.0.html) on ARM64 and x86-64.
-Each report uses its own matching, compilation, stress and memory results.
+The [Stress matrix](benchmarks/index.html#stress) uses `6316745` and
+compares 20 workloads on both hosts. Select a pattern, outcome and size,
+then use **Link to this result** to share that selection. The other
+optimized benchmarks retain their `2987a6c` measurements.
 Scores use the fastest median in each run as their reference. Use the
 [before-and-after timings](benchmarks/assembly.md#assembly) for absolute changes.
 The [external suite](../bench/rebar/README.md) compares four dynamic engines on

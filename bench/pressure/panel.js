@@ -11,7 +11,8 @@
     return value.toFixed(value < 100 ? 2 : 1) + ' ' + ['ns','µs','ms','s'][unit] + (ns < 0 ? '†' : '');
   };
   const search = key => key.startsWith('cache');
-  let outcome = 'miss', focus = -1;
+  const query = new URLSearchParams(location.search);
+  let outcome = query.get('outcome') === 'hit' ? 'hit' : 'miss', focus = -1;
   for (const [family, label] of Object.entries({repeat:'Nested repeats', states:'State growth', empty:'Empty paths'})) {
     const group = document.createElement('optgroup');
     group.label = label;
@@ -22,7 +23,8 @@
     }
     select.append(group);
   }
-  select.value = 'greedy_tags';
+  select.value = Object.hasOwn(cases, query.get('case')) ? query.get('case') : 'greedy_tags';
+  if (query.get('cpu') === 'x86-64') platform(true);
 
   // The same geometry identifies a series on the plot, in the legend,
   // in the ranking and in the table, including when printed in grayscale.
@@ -91,7 +93,8 @@
   }
   const size = get('size');
   lengths.forEach(n => size.append(new Option(number(n), n)));
-  size.value = '65536';
+  const requested = Number(query.get('n'));
+  size.value = lengths.includes(requested) ? requested : lengths[lengths.length - 1];
   size.onchange = draw;
 
   function explain(key, series, diagnostics) {
@@ -107,6 +110,9 @@
       ? 'A full match fixes the suffix position. A vector scan checks contiguous byte ranges in the prefix.'
       : outcome === 'miss' && cases[key][2] && after[7] === 0 && after[1] === 0
       ? 'The input was rejected before starting the capture NFA. Full matches can use a required byte, a short Boolean check or a two-byte suffix check.'
+      : outcome === 'hit' && cases[key][2] && pairs.every(([,r]) => r[7] === 0 && r[1] === 0)
+      ? 'The DFA verifies the match. The engine derives capture boundaries from the span and, when needed, the DFA state. No capture threads are copied.' +
+        (key === 'split_tags' ? ' Short inputs use per-byte verification. At 96 input bytes the DFA can skip verified runs of identical bytes, so n = 256 can be faster than n = 64.' : '')
       : key === 'choice_periodic'
       ? 'The same expression runs on alternating bytes. Skipping a pair requires the same ordered threads and stable capture updates across two cycles.'
       : after[1] < before[1]
@@ -152,6 +158,8 @@
       : key.startsWith('equals') ? 'Run of a with or without a central =' : 'Run of a with the required final literal on both outcomes';
     get('note').textContent = [host ? 'x86-64' : 'ARM64', search(key) ? 'Search' : 'Full match',
       count ? 'Capture spans' : 'Boolean', subject, 'n + 2 bytes'].join(' · ');
+    const params = new URLSearchParams({case: key, outcome, n: size.value, cpu: host ? 'x86-64' : 'arm64'});
+    get('link').href = '?' + params + '#stress';
     plot(series, key);
     explain(key, series, diagnostics);
     const heading = lengths.map(n => `<th scope="col" class="${n === Number(size.value) ? 'selected' : ''}">${number(n)}</th>`).join('');
