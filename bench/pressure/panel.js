@@ -112,13 +112,13 @@
       ? 'The input was rejected before starting the capture NFA. Full matches can use a required byte, a short Boolean check or a two-byte suffix check.'
       : outcome === 'hit' && cases[key][2] && pairs.every(([,r]) => r[7] === 0 && r[1] === 0)
       ? 'The DFA verifies the match. The engine derives capture boundaries from the span and, when needed, the DFA state. No capture threads are copied.' +
-        (key === 'split_tags' ? ' Short inputs use per-byte verification. At 96 input bytes the DFA can skip verified runs of identical bytes, so n = 256 can be faster than n = 64.' : '')
+        (key === 'split_tags' ? ' Every plotted hit starts with at least 16 identical bytes. Once the DFA loops back to the same state, it skips the rest of that verified prefix and checks the run in 32-byte blocks.' : '')
       : key === 'choice_periodic'
       ? 'The same expression runs on alternating bytes. Skipping a pair requires the same ordered threads and stable capture updates across two cycles.'
       : after[1] < before[1]
       ? 'Stable capture updates let the runner skip repeated bytes and update the live offsets once.'
-      : !cases[key][2] && Number(size.value) >= 96
-      ? 'On a long uniform prefix, the DFA can skip a run after a transition returns to its source state.'
+      : !cases[key][2]
+      ? 'If the first 16 bytes are identical, the DFA can skip the rest of that prefix once a transition returns to its source state.'
       : 'Counters come from a separate instrumented run. A zero means this path did not use that operation.';
     const metrics = [['Median time', 0], ['NFA visits', 7], ['Slot copies', 1], ['Logical bytes', 2],
                      ['Lazy DFA steps', 6], ['Fallbacks', 3], ['Fallback byte', 4], ['Resume byte', 5]];

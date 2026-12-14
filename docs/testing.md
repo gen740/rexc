@@ -18,9 +18,11 @@ and year extraction separately. It excludes pattern compilation time.
 
 ### External tests and WebAssembly
 
-The native [differential test](../tests/differential.cc) compares 225,000
-operations with the unfiltered Thompson matcher, including capture offsets
-and nonzero search positions.
+The native [differential test](../tests/differential.cc) compares static,
+dynamic and portable matches with the unfiltered Thompson matcher.
+It checks capture offsets and nonzero search positions, including inputs
+around the 16-byte prefix and 32-byte block boundaries. A changed byte
+inside the prefix or immediately after it must still affect the match.
 
 The [CI workflow](../.github/workflows/ci.yml) covers Linux, macOS, a portable
 ASan/UBSan build and Emscripten. To run all 345 cases from the
@@ -49,7 +51,7 @@ For standalone Emscripten builds use `-fexceptions` and link with
 
 Compare the [optimized build](benchmarks/index.html) with the
 [unmodified v0.1.0 release](benchmarks/v0.1.0.html) on ARM64 and x86-64.
-The [Stress matrix](benchmarks/index.html#stress) uses `6316745` and
+The [Stress matrix](benchmarks/index.html#stress) uses `b1b879d` and
 compares 20 workloads on both hosts. Select a pattern, outcome and size,
 then use **Link to this result** to share that selection. The other
 optimized benchmarks retain their `2987a6c` measurements.

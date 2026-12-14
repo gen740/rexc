@@ -214,13 +214,20 @@ possible end of a match in that run. Checking the suffix there rules out
 all later starts in that run on failure. A contiguous class can use SIMD
 to find that boundary. A class missing one byte uses a byte search.
 
-Boolean full matches starting with at least 16 identical bytes on inputs
-of at least 96 bytes can use the DFA table directly. Each time a byte
-returns to the same state, repeated copies leave that state unchanged.
-The runner compares the remaining bytes in 32-byte blocks before skipping
-them, then resumes normal transitions at the first difference. This also
-covers multiple runs separated by another byte. Captured matches need
-the additional checks below.
+For a Boolean full match, the [DFA runner](../include/rexc/detail/run.hh)
+can skip repeated bytes as soon as it verifies a uniform 16-byte prefix.
+It still follows each transition until a byte returns the DFA to the
+same state. If that happens inside the prefix, all remaining bytes in
+the prefix leave the state unchanged. The runner uses byte 15 as the
+reference for byte 16 (zero-based), compares subsequent bytes in 32-byte
+blocks and checks the tail one byte at a time. Normal transitions resume
+at the first difference. Later runs need their own verification.
+
+For example, the [split_tags workload](https://gen740.github.io/rexc/benchmarks/?case=split_tags&outcome=hit&n=64&cpu=arm64#stress)
+at *n* = 64 contains 65 copies of `a` and a final `b`. The old 96-byte
+cutoff made this input take a transition per byte while *n* = 256
+qualified for skipping. Both sizes now use the verified prefix. The
+capture plan below allows this pattern to use the same Boolean check.
 
 ### Deriving captures from a full match
 

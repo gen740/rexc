@@ -16,14 +16,14 @@ mkdir -p build/comparison
 nix build --impure --no-link --print-out-paths -f bench/comparison/deps.nix > build/comparison/paths
 mkdir -p build/pressure/base build/pressure/current
 git archive 4605b8a include | tar -x -C build/pressure/base
-git archive 6316745 include | tar -x -C build/pressure/current
+git archive b1b879d include | tar -x -C build/pressure/current
 export CXX=clang++  # g++ on the Intel reference host
 HEADERS=build/pressure/base/include bash bench/pressure/run.sh --baseline
 HEADERS=build/pressure/current/include bash bench/pressure/run.sh
 ```
 
 Use the same driver from the current checkout for both builds.
-The December 15, 2026 matrix uses `6316745`. The December 14 baseline
+The December 15, 2026 matrix uses `b1b879d`. The December 14 baseline
 uses `4605b8a`. The comparison includes run skipping, capture prechecks,
 suffix scans and [capture boundary analysis](../../docs/implementation.md#deriving-captures-from-a-full-match).
 To publish both builds, copy
@@ -96,7 +96,7 @@ control observed one overflow per long search. Compare `lazy_steps`
 to see the cost of reaching it. Check `fallback_at` against `resume_at`
 to detect replay after the transfer.
 
-## Short captured matches at 6316745
+## Short captured matches at b1b879d
 
 Open the [ARM64 result](https://gen740.github.io/rexc/benchmarks/?case=split_tags&outcome=hit&n=24&cpu=arm64#stress)
 or the [Intel result](https://gen740.github.io/rexc/benchmarks/?case=split_tags&outcome=hit&n=24&cpu=x86-64#stress).
@@ -106,19 +106,29 @@ of `a` followed by `b`. The three groups occupy byte ranges `[0,25)`,
 
 | Host | n | rexc dynamic | rexc static | CTRE | PCRE2-JIT |
 |---|---:|---:|---:|---:|---:|
-| M3 Max | 24 | 25.03 ns | 38.07 ns | 12.31 ns | 31.04 ns |
-| M3 Max | 64 | 42.35 ns | 104.67 ns | 23.55 ns | 52.60 ns |
-| M3 Max | 256 | 32.53 ns | 26.45 ns | 93.70 ns | 202.91 ns |
-| i9-9880H | 24 | 53.66 ns | 29.62 ns | 18.06 ns | 53.09 ns |
-| i9-9880H | 64 | 99.03 ns | 90.91 ns | 37.33 ns | 80.64 ns |
-| i9-9880H | 256 | 64.60 ns | 36.61 ns | 40.99 ns | 217.25 ns |
+| M3 Max | 16 | 18.02 ns | 11.28 ns | 10.54 ns | 23.92 ns |
+| M3 Max | 24 | 21.91 ns | 13.51 ns | 12.27 ns | 28.93 ns |
+| M3 Max | 32 | 23.42 ns | 16.21 ns | 14.18 ns | 33.35 ns |
+| M3 Max | 64 | 23.06 ns | 16.56 ns | 23.90 ns | 50.24 ns |
+| M3 Max | 256 | 27.48 ns | 19.91 ns | 82.43 ns | 180.75 ns |
+| i9-9880H | 16 | 42.96 ns | 13.67 ns | 15.25 ns | 50.39 ns |
+| i9-9880H | 24 | 46.43 ns | 14.82 ns | 18.02 ns | 56.47 ns |
+| i9-9880H | 32 | 48.03 ns | 17.72 ns | 20.06 ns | 65.24 ns |
+| i9-9880H | 64 | 50.17 ns | 19.45 ns | 26.96 ns | 84.24 ns |
+| i9-9880H | 256 | 53.17 ns | 22.48 ns | 34.67 ns | 233.68 ns |
 
-The previous report at `350db57` measured 587.89 ns on ARM64 and
-933.15 ns on Intel for dynamic hits at n = 24. The new build eliminates
-all 150 NFA visits and 35 capture-bank copies. CTRE still leads on
-short inputs. At 96 input bytes, the DFA can start skipping verified
-runs of identical bytes. This explains why n = 256 can be faster than
-n = 64. The chart's **Before** series uses the earlier `4605b8a` baseline.
+At `6316745`, the DFA checked one byte at a time below 96 input bytes.
+That made the static n = 64 hit slower than n = 256 on both hosts.
+The new runner verifies the first 16 bytes once. When a transition
+returns to the same state inside that prefix, it can skip to the end
+of the prefix and continue checking the run in 32-byte blocks.
+This applies to every plotted `split_tags` hit, including n = 16
+(17 copies of `a` followed by `b`).
+
+At n = 64, static time fell from 104.67 to 16.56 ns on ARM64 and
+from 90.91 to 19.45 ns on Intel. Dynamic time fell from 42.35 to
+23.06 ns and from 99.03 to 50.17 ns, respectively. These comparisons
+use the previous snapshot. The chart's **Before** series uses `4605b8a`.
 
 Both rexc variants recorded zero NFA visits and copies for hits at
 all nine sizes on `greedy_tags`, `lazy_tags`, `split_tags`, `star`,
@@ -133,35 +143,38 @@ per size, including the alternating choice workload.
 
 | Host and variant | 16 | 24 | 32 | 64 | 256 |
 |---|---:|---:|---:|---:|---:|
-| M3 Max static | 50.54× | 61.14× | 68.55× | 103.59× | 600.55× |
-| M3 Max dynamic | 33.68× | 44.19× | 53.35× | 86.24× | 389.16× |
-| i9-9880H static | 47.17× | 59.82× | 69.63× | 101.92× | 543.67× |
-| i9-9880H dynamic | 18.94× | 25.74× | 30.27× | 51.39× | 238.63× |
+| M3 Max static | 66.84× | 87.34× | 102.15× | 195.63× | 670.02× |
+| M3 Max dynamic | 37.71× | 51.30× | 62.32× | 117.09× | 418.49× |
+| i9-9880H static | 56.07× | 76.78× | 94.53× | 177.36× | 633.53× |
+| i9-9880H dynamic | 21.13× | 30.19× | 36.29× | 72.77× | 262.80× |
 
 At n = 16 through 256, all nine capture workloads rejected misses with
 zero NFA visits and zero slot copies on both hosts. Dynamic medians ranged
-from 6.5 to 11.2 ns on ARM64 and from 16.3 to 22.5 ns on Intel. The
+from 6.4 to 11.3 ns on ARM64 and from 14.8 to 26.9 ns on Intel. The
 required-byte scan is capped to limit extra work on hits. A long
 `equals_tags` miss still visits 36 instructions.
 
 At n = 65,536 the alternating choice hit went from 294,910 logical
-capture-bank copies to 43. Dynamic time fell from 4.05 ms to 1.95 µs
-on ARM64 and from 4.53 ms to 2.75 µs on Intel. This input repeats one
+capture-bank copies to 43. Dynamic time fell from 4.05 ms to 1.90 µs
+on ARM64 and from 4.53 ms to 2.66 µs on Intel. This input repeats one
 exact pair. Arbitrarily mixed text may still require per-byte simulation.
 For the five capture-free repeat workloads, dynamic hits took
-1.23–1.27 µs on ARM64 and 1.59–1.74 µs on Intel at this size.
+1.17–1.21 µs on ARM64 and 1.62–1.74 µs on Intel at this size.
 
 For `cache_late`, the final class now locates the boundary of the run.
-At n = 65,536 dynamic hits took 1.38 µs on ARM64 and 2.97 µs on Intel.
+At n = 65,536 dynamic hits took 1.42 µs on ARM64 and 2.99 µs on Intel.
 The unequal-width `cache_overflow` control still exhausts the lazy
 cache. Both variants took 94 scalar DFA steps and resumed at the failed
 transition at byte 65,369 on each host.
 
 ## Rebar control
 
-Separate seven-round checks of `6316745` retained 50/50 dynamic and
-17/17 static wins on each host. The main Rebar leaderboard still shows
-the historical `2987a6c` run.
+Separate seven-round checks of `b1b879d` retained 50/50 dynamic and
+17/17 static wins on each host. Relative to the `6316745` control run,
+the geometric mean of per-workload times rose 0.6% for dynamic and
+1.0% for static on ARM64. On Intel it fell 0.2% and 0.4%, respectively.
+These small differences may reflect run-to-run variation. The main
+Rebar leaderboard still shows the historical `2987a6c` run.
 
 ## Historical regression checks (350db57)
 
