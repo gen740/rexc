@@ -141,6 +141,16 @@ def render(hosts, read, stats, duration, table, cells):
             rows,
         )
         scans += f'<a href="{prefix}pre-scan.csv">Earlier microbenchmarks ↓</a>'
+        before = samples(read(prefix + "pre-teddy.csv"), cases)
+        scans += "<h3>Literal alternatives and initial ranges · dynamic</h3>"
+        rows = "".join(
+            cells(k, delta(before[k, "rexc"], times[k, "rexc"])
+                  + [duration(times[k, "rust"])])
+            for k in ("name-alt1", "name-alt2", "name-alt3", "name-alt4",
+                      "name-alt5", "tom-sawyer-huckle-finn", "ip")
+        )
+        scans += table(["Case", "3a25ec3", "Current", "Speedup", "Rust regex"], rows)
+        scans += f'<a href="{prefix}pre-teddy.csv">Previous seven rounds ↓</a>'
         tag = samples(read("v0.1.0-" + prefix + "external.csv"), cases)
         scans += "<h3>Dynamic search since v0.1.0</h3>"
         def compare_release(keys):

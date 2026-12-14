@@ -53,8 +53,8 @@ Static patterns use C++20 constant evaluation to determine array sizes.
   runs of a single character class. Fixed paths can skip to a required
   literal byte. Literal alternatives with a shared final byte search for
   that byte first, then resolve matches by start position and source order.
-  Without a shared suffix, eligible alternatives can skip blocks that contain
-  no possible initial byte.
+  Otherwise a shared initial uses a single-byte search. Two branches with
+  distinct initials use a vector scan for either byte.
 - **Allocation.** Static matching requires no heap allocation. After compilation,
   dynamic patterns store up to eight capture groups inline. With nine or more
   groups, ordinary matches and `find_all` use heap storage. For repeated
@@ -85,8 +85,13 @@ order for alternatives and greedy repetition within a match.
   delimiter, overlapping body classes and optional fields. They require
   unambiguous boundaries and do not handle captures.
 - [Prefix scanning](../include/rexc/detail/scan.hh) handles literal alternatives
-  followed by the same non-empty class run. SIMD skips blocks with no possible
-  first byte. Candidate prefixes are checked in source order. A standalone
+  with or without a shared greedy, non-empty class run. For three to eight
+  branches with different initials and at least two literal bytes each,
+  a Teddy-style filter intersects four nibble lookups per lane. One bit
+  represents each branch. The scanner checks candidate positions from left
+  to right and verifies full words in source order, including any required
+  class run. Constant evaluation, short tails and ineligible sets retain
+  the first-byte scan when no simpler plan applies. A standalone
   byte class can also skip blocks with no matching ASCII bytes. Bytes outside
   ASCII force scalar verification.
 - [Suffix scanning](../include/rexc/detail/suffix.hh) handles a class repeated

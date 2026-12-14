@@ -151,7 +151,7 @@ for arch, cpu, prefix in hosts:
         versions = [
             ("5f70412 · Before padding", "pre-padding-"),
             ("v0.1.0 · Full padding", "v0.1.0-"),
-            ("3a25ec3 · Reused padding", ""),
+            ("e1bfe14 · Reused padding", ""),
         ]
         revision_rows = ""
         for label, version in versions:
@@ -233,8 +233,8 @@ from tables import render
 external, scan_changes, memory = render(hosts, read, stats, duration, table, cells)
 page = (here / ("history.html" if history else "report.html")).read_text()
 for key, value in {
-    "REVISION": "v0.1.0" if release else "3a25ec3",
-    "REF": "v0.1.0" if release else "3a25ec3e3834c86b0b592eadb588b79c70951c77",
+    "REVISION": "v0.1.0" if release else "e1bfe14",
+    "REF": "v0.1.0" if release else "e1bfe14aba71d9bb863b358a2ad4bb1d605d0cdd",
     "SWITCH": ('<a href="index.html">View optimized build →</a>' if release else
                '<a href="v0.1.0.html">View v0.1.0 release →</a>'),
     "THEME": (here.parents[1] / "tools/theme.css").read_text(),

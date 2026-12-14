@@ -153,6 +153,36 @@ there and requires offset zero for the variant with `^`. Only the last
 iteration supplies the capture. If the classes overlap, this shortcut
 cannot establish a unique boundary and the general matcher remains available.
 
+**Literal alternatives.** A block containing one possible initial used
+to trigger a scalar scan over up to 32 positions. On prose, a longer list of
+initials made those blocks common. For `name-alt3` the new filter assigns
+one bit to each of seven branches. It loads the same vector width twice,
+one byte apart. Four table lookups intersect the low and high nibbles
+of both bytes. For example, `Sh` keeps only the bit for `Sherlock`.
+A nonzero lane still needs full verification. The first matching lane
+wins, with the lowest matching bit taking priority for ties.
+
+Apple Clang emits four `tbl.16b` lookups for 16 starting positions,
+then `cmeq.16b` and `shrn.8b` to identify nonempty lanes. GCC emits
+four `vpshufb` instructions for 32 starts on AVX2. Both implementations
+skip the store of branch masks when there are no hits. The AVX2 loop
+ends its candidate check with these instructions.
+
+```asm
+vpand      %ymm1, %ymm0, %ymm0
+vpcmpeqb   %ymm6, %ymm0, %ymm1
+vpmovmskb  %ymm1, %r13d
+xorl       $-1, %r13d
+movl       %r13d, 272(%rsp)
+je         .L163
+vmovdqa    %ymm0, 288(%rsp)
+```
+
+`Sherlock|Street` has only one initial, so the engine searches for `S`
+directly. With two distinct initials, a pair of equality comparisons
+and an OR avoid the cost of the four lookups. These simpler paths also
+preserve branch order.
+
 **Multiple prefixes.** The branches in `Sher[a-z]+|Hol[a-z]+` share a
 trailing class. Blocks containing neither initial can be rejected together.
 After finding an initial, the engine tests prefixes in source order and
@@ -198,8 +228,12 @@ leaves the DFA processing each potential quoted span. The current bounded
 scanner bypasses that work.
 
 The IPv4 expression starts with several alternatives. Their union is
-`[0-9]`. In the initial state the scanner tests 16 bytes at a time for
-membership in this interval. Only after rejecting at least one byte can
+`[0-9]`. In revision `3a25ec3` the scanner was defined after its SIMD
+feature macros had been undefined, so it checked this range one byte at
+a time. Moving the helper next to the other vector scans enables a 16-byte
+range check in the initial state. Apple Clang emits `sub.16b` and
+`cmhs.16b`. GCC uses `vpsubb`, `vpsubusb` and a comparison against zero.
+Only after rejecting at least one byte can
 it discard every older offset. The ordered DFA still resolves ambiguous
 octets and selects the match. The trace counts 184,602 byte transitions
 after skipping, down from 6,839,415 in the tagged release. This counts
