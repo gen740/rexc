@@ -604,28 +604,32 @@ struct ClassRun {
       return starts.next(s, start);
 #if defined(REXC_SSSE3_SCAN) && defined(__AVX2__)
     if (!std::is_constant_evaluated() && start < s.size() &&
-        s.size() - start >= 32) {
+        s.size() >= 32) {
       auto table = _mm256_broadcastsi128_si256(
           _mm_loadu_si128(reinterpret_cast<const __m128i*>(masks)));
       auto bits = _mm256_broadcastsi128_si256(
           _mm_setr_epi8(1, 2, 4, 8, 16, 32, 64, -128, 0, 0, 0, 0, 0, 0, 0, 0));
       auto m = _mm256_set1_epi8(15);
-      do {
+      for (;;) {
+        // Overlap the last load and mask off previously consumed lanes.
+        auto base = std::min(start, s.size() - 32);
         auto x = _mm256_loadu_si256(
-            reinterpret_cast<const __m256i*>(s.data() + start));
+            reinterpret_cast<const __m256i*>(s.data() + base));
         auto lo = _mm256_shuffle_epi8(table, _mm256_and_si256(x, m));
         auto hi = _mm256_shuffle_epi8(
             bits, _mm256_and_si256(_mm256_srli_epi16(x, 4), m));
         unsigned candidates = _mm256_movemask_epi8(
             _mm256_cmpeq_epi8(_mm256_and_si256(lo, hi), _mm256_setzero_si256()));
+        candidates &= ~0u << (start - base);
         // Non-ASCII lanes also reach this check.
         while (candidates) {
-          size_t i = start + std::countr_zero(candidates);
+          size_t i = base + std::countr_zero(candidates);
           if (p.sets[tail].has(static_cast<unsigned char>(s[i]))) return i;
           candidates &= candidates - 1;
         }
-        start += 32;
-      } while (s.size() - start >= 32);
+        start = base + 32;
+        if (start == s.size()) return View::npos;
+      }
     }
 #endif
     while (start < s.size()) {

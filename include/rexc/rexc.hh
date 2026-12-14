@@ -347,8 +347,7 @@ inline void Regex::advance(std::string_view text, std::size_t start,
     current = run(text, detail::Mode::search, start);
   } else if (start >= text.size())
     current.small[0].reset();
-  else if (data->simple == detail::Compiled::Simple::literal &&
-           data->direct.length == 3) {
+  else if (data->simple == detail::Compiled::Simple::triple) {
     auto hit = triples.next(text, start, data->literal);
     if (hit == detail::View::npos)
       current.small[0].reset();

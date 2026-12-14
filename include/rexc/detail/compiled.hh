@@ -188,7 +188,7 @@ struct Compiled {
   }
   // Non-empty capture-free literals and standalone byte classes can
   // advance an iterator by replacing only its whole-match span.
-  enum class Simple { none, literal, byte_class, run, choices };
+  enum class Simple { none, literal, triple, byte_class, run, choices };
   Simple simple = Simple::none;
   char literal[64]{};
 
@@ -266,8 +266,12 @@ struct Compiled {
           }
           literal[i] = char(r.lo);
         }
-        if (simple == Simple::literal)
+        if (simple == Simple::literal) {
           filter.prefer_rare(View(literal, direct.length));
+          // Capitals and punctuation often have sparse initial matches.
+          if (direct.length == 3 && literal[0] >= 'a' && literal[0] <= 'z')
+            simple = Simple::triple;
+        }
       }
       save_names(s);
       if (native_enabled) native.build(program, direct);
