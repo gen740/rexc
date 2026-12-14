@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.parse import urldefrag
 
 import markdown
+from pygments.lexers import get_lexer_by_name
 
 ROOT = Path(__file__).resolve().parents[1]
 os.chdir(ROOT)
@@ -64,8 +65,13 @@ def render():
     for source, (dest, title) in PAGES.items():
         content = Path(source).read_text()
         if source.endswith(".md"):
+            # Reject unknown fence labels instead of silently rendering plain text.
+            for language in set(re.findall(r"^`{3}([\w+-]+)$", content, re.M)):
+                get_lexer_by_name(language)
             content = markdown.markdown(
-                content, extensions=["tables", "fenced_code", "toc"]
+                content,
+                extensions=["tables", "fenced_code", "codehilite", "toc"],
+                extension_configs={"codehilite": {"guess_lang": False}},
             )
         content = re.sub(
             r'href="([^"]+)"', lambda m: f'href="{url(source, dest, m[1])}"', content

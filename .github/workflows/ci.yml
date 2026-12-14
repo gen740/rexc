@@ -67,7 +67,7 @@ jobs:
           git diff --exit-code -- docs/benchmarks/index.html
       - name: Render documentation, check links and run the C++ examples
         run: |
-          python3 -m pip install Markdown==3.8.2
+          python3 -m pip install -r tools/requirements.txt
           python3 tools/site.py
       - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'

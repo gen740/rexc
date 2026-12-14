@@ -18,3 +18,12 @@ th,td { padding: 10px 14px; border-bottom: 1px solid #dce4ea; vertical-align: to
 th { background: #edf3f6 }
 li { margin: 6px 0 }
 footer { margin-top: 44px; font-size: 14px }
+
+/* Pygments tokens on the existing navy code background. */
+.codehilite pre { color: #e4edf5 }
+.codehilite :is(.c,.c1,.cm,.ch,.cs) { color: #a6bacb; font-style: italic }
+.codehilite :is(.k,.kc,.kd,.kn,.kr,.cp) { color: #ff9eb9 }
+.codehilite :is(.kt,.nc,.nv,.no) { color: #7cdcfb }
+.codehilite :is(.nf,.nb) { color: #ffda8b }
+.codehilite :is(.s,.s1,.s2,.sa,.sc,.dl,.cpf) { color: #91edc3 }
+.codehilite :is(.m,.mi,.mf,.mh,.se,.o) { color: #d4b5ff }

@@ -70,15 +70,17 @@ from matching. See the [JIT results](benchmarks/index.html#cost).
 
 ## Documentation
 
-Use Python 3.11 or later with Markdown 3.8.2 installed. From the repository
-root, regenerate the HTML report and run the site builder.
+Use Python 3.11 or later. From the repository root, install the documentation
+dependencies, regenerate the benchmark report and build the site.
 
 ```sh
+python3 -m pip install -r tools/requirements.txt
 python3 -B bench/comparison/report.py
 python3 tools/site.py
 ```
 
-The builder compiles and runs every C++ example in the README and API reference,
+Pygments highlights fenced code at build time. The builder compiles and
+runs every C++ example in the README and API reference,
 checks local links, and writes the static site to `build/site/`. CI publishes
 that directory to GitHub Pages after the native, Wasm and documentation jobs
 pass on `main`.
