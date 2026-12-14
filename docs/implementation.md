@@ -85,9 +85,10 @@ context. Only the used entries go into the final arrays. The
 - **Allocation.** Static matching requires no heap allocation. After compilation,
   dynamic results store up to eight capture groups inline. The dynamic
   Thompson runner keeps 512 words of capture scratch on the stack
-  (4 KiB on 64-bit systems). The complete simulation frame measured
-  8,416 bytes on ARM64 with Apple Clang at `-O3 -fstack-usage`, down from
-  78,016 bytes. This excludes callees such as the lazy cache. Larger banks
+  (4 KiB on 64-bit systems). Apple Clang on ARM64 at `-O3 -fstack-usage`
+  reported 4,576 bytes for the simulation wrapper and 4,272 bytes for
+  the separate execution frame. The old combined frame used 78,016 bytes.
+  These figures exclude other callees such as the lazy cache. Larger banks
   and large-program worklists use heap storage. With nine or more groups, ordinary matches and
   `find_all` also use heap storage for results. For repeated
   searches, declare `rexc::Captures caps;` outside the loop and call
@@ -189,8 +190,33 @@ with a fresh cache. Its setup cost can outweigh reuse on dense matches.
 Eligible capture-free searches with at least 512 bytes remaining can use
 this cache when other scanners do not apply. Constant evaluation, captures
 and short inputs keep their existing paths. On an unsupported instruction
-or cache overflow, dynamic matching resumes Thompson simulation from
-the oldest live start, including any tentative match.
+or cache overflow, the lazy matcher transfers its ordered byte instructions,
+start offsets and any tentative match into the Thompson runner. Both backends
+resume at the byte whose transition failed. When even the initial closure
+cannot fit, the ordinary runner starts at the requested offset.
+
+### Stress paths
+
+A [fixed history plan](../include/rexc/detail/history.hh) handles a greedy
+single-byte class star followed by 6–64 mandatory byte classes without
+captures. The compiler recognizes this before building a potentially
+exponential subset table. A full match checks the suffix at its only
+possible offset, then validates the prefix. Search uses a Shift-And word
+to track all live suffix lengths. It keeps the last hit reachable from
+the earliest eligible start. Prefix matching uses the same traversal
+with the start fixed.
+
+For full matches with captures and at least 512 bytes, the ordered runner
+can advance across a run of identical bytes. The pending instructions
+must repeat in exactly the same order. Each new offset is either copied
+from a fixed earlier slot or set to the current input position. If two
+successive steps increment exactly the same slots by one and leave all
+others unchanged, applying the same transition preserves those increments.
+The runner updates up to 64 live slots once for the rest of the run.
+It still visits the boundary normally. Inputs without this regularity
+keep per-byte execution. See the [stress protocol](../bench/pressure/README.md).
+
+### Native cycles
 
 Dynamic searches can also share [native cycle verifiers](../include/rexc/detail/hot.hh).
 Every eighth visit to a state can trigger a check for a repeating cycle

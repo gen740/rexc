@@ -151,7 +151,46 @@ struct Runner {
     }
   }
 
+  // In a full match, once the ordered instruction list repeats on
+  // identical input, each outgoing tag is either copied from a fixed
+  // incoming slot or assigned the current position. If two consecutive
+  // steps have the same per-slot deltas, that recurrence preserves the
+  // deltas by induction. Never skip an assertion at a run boundary.
+  struct Drift {
+    bool known = false;
+    std::uint64_t moving = 0;
+  };
+
+  void advance_run(int active, Drift& previous) {
+    auto last = previous;
+    previous.known = false;
+    if (!pos || count != active || count * stride > 64 ||
+        text[pos] != text[pos - 1] || text.size() - pos < 16 ||
+        text[pos] != text[pos + 15])
+      return;
+    for (int i = 0; i < count; ++i)
+      if (pending[bank][i] != pending[1 - bank][i]) return;
+    auto src = banks + bank * p.code.size() * stride;
+    auto dst = banks + (1 - bank) * p.code.size() * stride;
+    std::uint64_t moving = 0;
+    for (size_t i = 0; i < count * stride; ++i) {
+      if (src[i] == dst[i]) continue;
+      if (src[i] == View::npos || dst[i] != src[i] + 1) return;
+      moving |= std::uint64_t{1} << i;
+    }
+    previous = {true, moving};
+    if (!last.known || last.moving != moving) return;
+    auto end = pos;
+    while (end + 1 < text.size() && text[end + 1] == text[pos]) ++end;
+    for (; moving; moving &= moving - 1)
+      dst[std::countr_zero(moving)] += end - pos;
+    pos = end;
+    previous.known = false;
+  }
+
+  template <bool Jump = false>
   constexpr void run(Candidate candidate) {
+    [[maybe_unused]] Drift drift;
     size_t initial[66];
     std::fill_n(initial, stride, View::npos);
     for (;; ++pos) {
@@ -172,17 +211,39 @@ struct Runner {
       }
       if (pos == text.size() || (!count && (found || mode != Mode::search)))
         return;
+      if constexpr (Jump) advance_run(active, drift);
       bank = 1 - bank;
     }
   }
 };
 
-template <class P>
+template <bool Accelerate = false, class P>
 constexpr void execute(const P& p, View text, Mode mode, size_t start,
-                       size_t* scratch, Capture* out, Candidate candidate = {}) {
+                       size_t* scratch, Capture* out, Candidate candidate = {},
+                       const LazySearch::Resume* resume = nullptr) {
   if (start > text.size()) return;
-  Runner<P>{p, text, mode, scratch, out, 2 * p.names.size(), start, {}}.run(
-      candidate);
+  Runner<P> runner{p, text, mode, scratch, out, 2 * p.names.size(), start, {}};
+  if (resume && resume->pos != View::npos) {
+    // Only capture-free searches enter the lazy cache. Restore the
+    // higher-priority threads and keep any lower-priority accepted span.
+    runner.pos = resume->pos;
+    runner.count = resume->count;
+    for (int i = 0; i < resume->count; ++i) {
+      runner.pending[0][i] = resume->pc[i];
+      scratch[2 * i] = resume->offsets[i];
+      scratch[2 * i + 1] = View::npos;
+    }
+    if (resume->begin != View::npos) {
+      runner.found = true;
+      out[0] = text.substr(resume->begin, resume->end - resume->begin);
+    }
+  }
+  if constexpr (Accelerate) {
+    if (!std::is_constant_evaluated() && mode == Mode::full &&
+        text.size() >= 512 && p.names.size() > 1)
+      return runner.template run<true>(candidate);
+  }
+  runner.run(candidate);
 }
 
 // Keep the large NFA state and register banks out of the fast stack frame.
@@ -190,15 +251,16 @@ template <size_t N>
 [[gnu::noinline]] constexpr void simulate(const auto& p, View text, Mode mode,
                                           size_t start, Capture* out,
                                           Candidate candidate) {
+  LazySearch::Resume resume;
   // Prefer existing literal filters. Short searches seldom amortize the
   // subset cache. Constant evaluation continues to use the ordered runner.
   if (!std::is_constant_evaluated() && mode == Mode::search &&
       start < text.size() && text.size() - start >= 512 && !candidate.anchored &&
       candidate.byte < 0 && p.names.size() == 1 &&
-      LazySearch::search(p, text, start, out))
+      LazySearch::search<std::nullptr_t>(p, text, start, out, nullptr, &resume))
     return;
   size_t scratch[N];
-  execute(p, text, mode, start, scratch, out, candidate);
+  execute<true>(p, text, mode, start, scratch, out, candidate, &resume);
 }
 
 constexpr size_t lookup(View pattern, const auto& names, View name) {

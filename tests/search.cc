@@ -7,6 +7,10 @@
 
 using namespace std::literals;
 using namespace rexc::detail;
+static_assert(rexc::regex<"[ab]*a[ab]{16}">.test("abbbbbbbbbbbbbbbb"));
+static_assert(!rexc::regex<"[ab]*a[ab]{16}">.test("bbbbbbbbbbbbbbbbb"));
+static_assert(rexc::regex<".*a.{15}b">.search("!\naxxxxxxxxxxxxxxxb").view() ==
+              "axxxxxxxxxxxxxxxb");
 
 static_assert(rexc::regex<"Sher[a-z]+|Hol[a-z]+">.search("Sher!Holmes").view() ==
               "Holmes");

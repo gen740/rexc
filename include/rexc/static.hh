@@ -59,7 +59,7 @@ struct StaticRegex {
  private:
   friend struct detail::Range<StaticRegex>;
   static constexpr auto& program = detail::program<P>;
-  static_assert(program.rows.size() > 0);
+  static_assert(!program.rows.empty() || detail::History::supports(program));
   static constexpr detail::Alternatives alternatives{program};
   static constexpr detail::ClassRun class_run{program};
   static constexpr detail::Sequence sequence{program};
@@ -236,7 +236,9 @@ constexpr std::size_t StaticRegex<P>::capture_count() {
 
 template <Literal P>
 constexpr bool StaticRegex<P>::test(std::string_view s) const {
-  if constexpr (specialize)
+  if constexpr (program.rows.empty())
+    return detail::history<P>.full(s);
+  else if constexpr (specialize)
     return detail::fixed<P>.full(s);
   else if constexpr (class_run.head >= 0)
     return class_run.test(program, s);
@@ -249,7 +251,14 @@ constexpr StaticMatch<P> StaticRegex<P>::run(std::string_view s,
                                              detail::Mode mode,
                                              std::size_t start) const {
   StaticMatch<P> m;
-  if constexpr (specialize) {
+  if constexpr (program.rows.empty()) {
+    if (mode == detail::Mode::full) {
+      if (test(s)) m.values[0] = s;
+    } else {
+      auto hit = detail::history<P>.scan(s, start, mode == detail::Mode::search);
+      if (!hit.empty()) m.values[0] = hit;
+    }
+  } else if constexpr (specialize) {
     constexpr auto& plan = detail::fixed<P>;
     if constexpr (class_run.head < 0 && class_run.tail >= 0 &&
                   detail::fixed_filter(program).byte < 0) {

@@ -165,12 +165,20 @@ struct LazySearch {
     return consumed;
   }
 
-  // False requests a Thompson search from the oldest surviving start.
-  // Never publish a partial result on a cache or unsupported-op miss.
+  // Snapshot the ordered frontier before the failing transition. The
+  // Thompson runner can consume the same byte without replaying the prefix.
+  struct Resume {
+    size_t pos = View::npos;
+    size_t begin, end;
+    int count;
+    Byte pc[slots];
+    size_t offsets[slots];
+  };
+
   template <class Hot = std::nullptr_t>
   [[gnu::noinline]] static bool search(const auto& p, View s, size_t start,
                                        auto* out, Hot* hot = nullptr,
-                                       size_t* resume = nullptr) {
+                                       Resume* resume = nullptr) {
     LazySearch cache;
     State initial{};
     Edge seed;
@@ -222,9 +230,14 @@ struct LazySearch {
         if (cache.transitions == edges ||
             !cache.advance(p, id, c, cache.edge[cache.transitions])) {
           if (resume) {
-            *resume = std::min(begin, pos);
-            for (int j = 0; j < current.count; ++j)
-              *resume = std::min(*resume, offsets[bank][j]);
+            resume->pos = pos;
+            resume->begin = begin;
+            resume->end = end;
+            // A terminal accept has already been recorded above.
+            auto n = current.count - (current.pc[current.count - 1] == 0);
+            resume->count = n;
+            std::copy_n(current.pc, n, resume->pc);
+            std::copy_n(offsets[bank], n, resume->offsets);
           }
           return false;
         }

@@ -329,8 +329,8 @@ inline Match Regex::run(std::string_view s, detail::Mode mode, std::size_t start
     auto& storage = caps ? *caps : local;
     storage.scratch.resize(4 * p.code.size() * n);
     storage.values.assign(n, std::nullopt);
-    detail::execute(p, s, mode, start, storage.scratch.data(),
-                    storage.values.data());
+    detail::execute<true>(p, s, mode, start, storage.scratch.data(),
+                          storage.values.data());
     if (caps)
       m.borrowed = storage.values.data();
     else

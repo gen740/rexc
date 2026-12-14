@@ -326,12 +326,13 @@ struct Compiled {
 
   [[gnu::noinline]] void simulate(View s, Mode mode, size_t start, Capture* out,
                                   std::vector<size_t>* reuse) const {
+    LazySearch::Resume resume;
     auto candidate = sequence.candidate;
     if (mode == Mode::search && start < s.size() && s.size() - start >= 512 &&
         !candidate.anchored && candidate.byte < 0 && program.names.size() == 1 &&
-        (hot ? LazySearch::search(program, s, start, out, hot.get(), &start)
+        (hot ? LazySearch::search(program, s, start, out, hot.get(), &resume)
              : LazySearch::search<std::nullptr_t>(program, s, start, out,
-                                                  nullptr, &start)))
+                                                  nullptr, &resume)))
       return;
     size_t words = 4 * program.code.size() * program.names.size();
     size_t small[512];
@@ -342,7 +343,7 @@ struct Compiled {
       storage.resize(words);
       scratch = storage.data();
     }
-    execute(program, s, mode, start, scratch, out, candidate);
+    execute<true>(program, s, mode, start, scratch, out, candidate, &resume);
   }
 
   // Generated code and lookup tables are immutable. Only the caller owns

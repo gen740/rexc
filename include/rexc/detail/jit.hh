@@ -221,7 +221,7 @@ class Native {
 #ifdef REXC_NATIVE_EMITTER
   template <size_t N>
   struct Workspace {
-    alignas(16) unsigned char code[N];
+    alignas(16) unsigned char code[N]{};
     REXC_NATIVE_EMITTER<N> writer;
 
     Workspace() : writer(code) {}

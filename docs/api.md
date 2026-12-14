@@ -186,6 +186,10 @@ A pattern can have up to 32 capture groups and 63 levels of nested parentheses.
 | DFA states | 512 | 2,048 before fallback |
 | Lowering steps | 4,095 | 65,535 |
 
+For both APIs, a greedy byte-class star followed by 6–64 mandatory byte
+classes without captures uses a fixed-size history plan. This avoids
+DFA state expansion for patterns such as `[ab]*a[ab]{16}`.
+
 Dynamic patterns such as `a{256}` use the large-program matcher when they
 outgrow the compact instruction graph. Reaching the dynamic DFA state limit
 also selects this matcher. Long raw byte literals without regex syntax

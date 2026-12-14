@@ -1,6 +1,8 @@
 #pragma once
+#include <memory>
 #include <string>
 
+#include "history.hh"
 #include "run.hh"
 
 namespace rexc::detail {
@@ -9,10 +11,12 @@ namespace rexc::detail {
 // enters the closure once per input position. A saved tag restoration and a
 // deferred alternative each occupy one pair of words on the explicit stack.
 struct LargePlan {
+  std::unique_ptr<History> history;
   std::string literal;
   std::vector<size_t> failure;
 
   explicit LargePlan(const Program& p) {
+    if (History::supports(p)) history = std::make_unique<History>(p);
     if (!p.straight || p.names.size() != 1) return;
     for (int pc = p.entry; pc; pc = p.code[pc].b) {
       auto n = p.code[pc];
@@ -37,6 +41,15 @@ struct LargePlan {
   void run(const Program& p, View text, Mode mode, size_t pos, Capture* out,
            std::vector<size_t>& scratch) const {
     if (pos > text.size()) return;
+    if (history) {
+      if (mode == Mode::full) {
+        if (history->full(text)) out[0] = text;
+      } else {
+        auto hit = history->scan(text, pos, mode == Mode::search);
+        if (!hit.empty()) out[0] = hit;
+      }
+      return;
+    }
     if (!failure.empty()) {
       if (mode != Mode::search) {
         if (text.starts_with(literal) &&

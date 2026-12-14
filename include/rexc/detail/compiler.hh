@@ -3,6 +3,7 @@
 #include <bit>
 #include <utility>
 
+#include "history.hh"
 #include "program.hh"
 
 namespace rexc::detail {
@@ -495,7 +496,7 @@ struct Compiler {
 
   constexpr Program build() {
     parse();
-    if (p.code.size() <= limit) {
+    if (p.code.size() <= limit && !(dynamic && History::supports(p))) {
       try {
         determinize([&](int state) { p.edges.push_back(state); });
       } catch (DfaOverflow) {

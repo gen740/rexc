@@ -59,7 +59,8 @@ struct Staged {
     // Write transitions directly into the staging array. The other
     // tables are small and are still needed by the compiler itself.
     c.parse();
-    c.determinize([&](int state) { data.edges[size.edges++] = state; });
+    if (!History::supports(c.p))
+      c.determinize([&](int state) { data.edges[size.edges++] = state; });
     size.names = c.p.names.size();
     size.sets = c.p.sets.size();
     size.code = c.p.code.size();
@@ -73,6 +74,9 @@ inline constexpr Staged staged{Compiler{P.view()}};
 
 template <auto P>
 inline constexpr Frozen<staged<P>.size> program{staged<P>.data, staged<P>.size};
+
+template <auto P>
+inline constexpr History history{program<P>};
 
 // Specialize small fixed-width patterns into independent byte tests.
 // Positions of captures (including the last iteration of a repeated

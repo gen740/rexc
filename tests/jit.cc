@@ -110,11 +110,15 @@ void dynamic_paths() {
   input += "xxxxxxxz";
   auto pattern = "[xy]*x[xy]{6}z";
   auto p = Compiler{pattern}.build();
-  size_t resume = 0;
+  LazySearch::Resume resume;
   Capture hit;
   assert(!LazySearch::search(p, input, 0, &hit, static_cast<HotLoops*>(nullptr),
                              &resume));
-  assert(!hit && resume == 2048);
+  assert(!hit && resume.pos > 2048 && resume.pos < input.size());
+  std::vector<size_t> scratch(4 * p.code.size());
+  execute(p, input, Mode::search, 0, scratch.data(), &hit, {}, &resume);
+  assert(hit && hit->data() == input.data() + 2048 &&
+         hit->size() == input.size() - 2048);
   compare(pattern, input);
 }
 

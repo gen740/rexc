@@ -1,8 +1,57 @@
+#include <cstdlib>
 #include <iostream>
 #include <random>
 #include <rexc/rexc.hh>
 #include <string>
 #include <vector>
+
+// Build the oracle without determinization or run skipping. Compare the
+// address of every captured span, including unmatched and empty groups.
+template <rexc::Literal P>
+unsigned pressure(std::mt19937& rng) {
+  using namespace rexc::detail;
+  Compiler compiler{P.view()};
+  compiler.parse();
+  auto& p = compiler.p;
+  auto re = rexc::compile(P.view());
+  auto portable = rexc::compile(P.view(), rexc::Backend::portable);
+  if (!re || !portable) std::abort();
+  std::vector<size_t> scratch(4 * p.names.size() * p.code.size());
+  constexpr auto fixed = rexc::regex<P>;
+  unsigned checks = 0;
+  for (int j = 0; j < 36; ++j) {
+    std::string s(510 + rng() % 520, j % 3 ? 'a' : 'b');
+    if (j % 4 == 0)
+      for (auto& c : s) c = "ab"[rng() % 2];
+    if (j % 4 == 1)
+      for (int k = 0; k < 8; ++k) s[rng() % s.size()] = "ab!=\n"[rng() % 5];
+    if (j % 4 == 2)
+      for (size_t i = s.size() - 210; i < s.size(); ++i) s[i] = "ab"[rng() % 2];
+    s += "bz!ay="[j % 6];
+    for (auto mode : {Mode::search, Mode::prefix, Mode::full}) {
+      size_t pos = mode == Mode::search ? rng() % 31 : 0;
+      Capture expected[33]{};
+      execute(p, s, mode, pos, scratch.data(), expected);
+      auto check = [&](const auto& engine) {
+        auto got = mode == Mode::search   ? engine.search_from(s, pos)
+                   : mode == Mode::prefix ? engine.prefix(s)
+                                          : engine.match(s);
+        for (size_t i = 0; i < p.names.size(); ++i)
+          if (got[i] != expected[i] ||
+              (expected[i] && got[i]->data() != expected[i]->data())) {
+            std::cerr << "Pressure mismatch " << P.view() << " at " << j
+                      << " group " << i << '\n';
+            std::abort();
+          }
+        ++checks;
+      };
+      check(*re);
+      check(*portable);
+      check(fixed);
+    }
+  }
+  return checks;
+}
 
 // Use the unfiltered Thompson runner as an oracle for the optimized public
 // operations. Compare addresses as well as contents to catch shifted spans.
@@ -87,5 +136,10 @@ int main() {
       }
     }
   }
+#define CASE(family, id, pattern, groups) n += pressure<pattern>(rng);
+#include "../bench/pressure/cases.inc"
+#undef CASE
+  n += pressure<"a*[ab]{64}">(rng);
+  n += pressure<"^(a{1,4})+b$">(rng);
   std::cout << n << " differential checks passed\n";
 }
