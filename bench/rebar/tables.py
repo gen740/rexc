@@ -141,6 +141,25 @@ def render(hosts, read, stats, duration, table, cells):
             rows,
         )
         scans += f'<a href="{prefix}pre-scan.csv">Earlier microbenchmarks ↓</a>'
+        tag = samples(read("v0.1.0-" + prefix + "external.csv"), cases)
+        scans += "<h3>Dynamic search since v0.1.0</h3>"
+        def compare_release(keys):
+            rows = "".join(
+                cells(k, delta(tag[k, "rexc"], times[k, "rexc"])
+                      + [duration(times[k, "rust"])])
+                for k in keys
+            )
+            return table(["Case", "v0.1.0", "Optimized", "Speedup", "Rust regex"], rows)
+
+        scans += compare_release([
+            "anchored-literal-short-non-match", "anchored-literal-long-non-match",
+            "anchored-literal-short-match", "anchored-literal-long-match",
+            "quick", "twain-insensitive", "name-sherlock-casei", "the-casei",
+            "ip", "uri", "simplified-short", "simplified-long",
+        ])
+        scans += f'<a href="v0.1.0-{prefix}external.csv">Release measurements ↓</a>'
+        scans += "<details><summary>All 50 changes since v0.1.0</summary>"
+        scans += compare_release(cases) + "</details>"
         prior = samples(read(prefix + "pre-pair.csv"), cases)
         scans += "<h3>Paired bytes, delimiters and end anchors · dynamic</h3>"
         rows = ""
@@ -160,7 +179,7 @@ def render(hosts, read, stats, duration, table, cells):
             rows += cells(k, delta(prior[k, "rexc"], times[k, "rexc"]))
         scans += table(["Case", "Before", "After", "Speedup"], rows)
         scans += f'<a href="{prefix}pre-pair.csv">Previous seven rounds ↓</a>'
-        scans += "<details><summary>All 50 dynamic changes since the previous run</summary>"
+        scans += "<details><summary>All 50 dynamic changes since the pre-pair baseline</summary>"
         rows = "".join(
             cells(k, delta(prior[k, "rexc"], times[k, "rexc"])) for k in cases
         )

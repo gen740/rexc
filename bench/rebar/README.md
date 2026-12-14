@@ -32,6 +32,12 @@ and word size. The report uses the 64-bit ARM trace for both hosts.
 Retain the historical `external-before.csv`, `pre-lazy.csv`, `pre-pair.csv` and
 `pre-scan.csv` files for each host. Rebuild the report with `python3 -B bench/comparison/report.py`.
 
+The report generator also renders the frozen `v0.1.0.html` comparison
+from the `v0.1.0-*.csv` snapshots. Both versions use the same manifest.
+Keep the release inputs and `pre-padding-*.csv` cost snapshots unchanged
+when publishing a new optimized run. Update the measured revision in
+`bench/comparison/report.py` along with the current data.
+
 ## Standalone runner
 
 The default build of [runner.cc](runner.cc) needs only rexc. It accepts the

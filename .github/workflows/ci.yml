@@ -64,7 +64,7 @@ jobs:
       - name: Validate benchmark snapshots
         run: |
           python3 -B bench/comparison/report.py
-          git diff --exit-code -- docs/benchmarks/index.html
+          git diff --exit-code -- docs/benchmarks/index.html docs/benchmarks/v0.1.0.html
       - name: Render documentation, check links and run the C++ examples
         run: |
           python3 -m pip install -r tools/requirements.txt

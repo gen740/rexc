@@ -107,13 +107,38 @@ single-byte search. A miss ends the search. A nearby hit with a mismatched
 second byte switches the rest of the scan to paired comparisons. GCC emits two
 `vpcmpeqb` instructions, `vpand` and `vpmovmskb` for 32 candidate positions.
 The `easy0` cases measure the cost of the filter when the first byte is rare.
-A nearby false hit can mislead this heuristic. On Intel the dynamic
-`no-match-uncommon` case took 1.63 times its previous median.
+A nearby false hit can mislead this heuristic. In revision 5f70412 the dynamic
+`no-match-uncommon` case on Intel took 1.63 times its previous median.
 
-For ASCII case-insensitive patterns such as `(?i)Sherlock`, no single
-initial byte is mandatory. The scanner can still test for `S` or `s` with
-two comparisons on the same input vector. The full verifier decides which
-candidates match.
+**Folded pairs.** For `(?i)Sherlock`, the scanner folds the first and last
+bytes with `0x20` and checks both positions together. This transformation
+only applies to exact ASCII upper/lower pairs. The normal verifier checks
+the complete window, including punctuation and non-ASCII bytes. In the
+`folded` probe, Apple Clang emits `movi.16b` with 32 once, then `orr.16b`
+before each `cmeq.16b`. GCC uses `vpor` on the two input streams, combines
+the `vpcmpeqb` results with `vpand` and reads the lane mask with
+`vpmovmskb`.
+
+**Fixed windows with captures.** The [release trace](v0.1.0-trace.csv)
+recorded two Thompson visits for an anchored miss and thirteen for a hit.
+The non-match already stopped at position zero. The new path avoids
+setting up the general runner. It rejects later offsets and checks a
+mandatory byte before running the DFA on one four-byte window.
+
+The same analysis looks through capture tags in `quick`. All four branches
+have an `A` at positions zero and three. These two required bytes form a
+safe filter. A candidate still has to pass the full DFA, which distinguishes
+the four legal prefixes and verifies the 16-byte tail. Fixed tag locations
+recover both captures. The benchmark still scans each line separately.
+The untimed trace went from 260,548,077 Thompson visits to zero.
+
+**Delimiter checks.** In the URI workload, the scanner checks `://` and
+walks back across the scheme. The first body class is contained in the
+second. Once the first two bytes satisfy the respective classes, consuming
+the maximal run of the broader class gives the same end as a greedy split.
+Both remaining fields are optional. For `.*.*=.*`, a required equals sign
+identifies a matching line. The scanner finds its boundaries without
+enumerating ways to divide the two leading repetitions.
 
 **Bounded quotes.** The closing quote must follow a punctuation mark.
 The scanner tests both quote bytes in parallel, checks the preceding
@@ -159,7 +184,7 @@ jne        .L246
 addq       $16, %rdx
 ```
 
-CTRE still edged out rexc on the Intel 81-byte match-class case. There
+The Intel match-class case covers just 81 bytes. There
 are only five full vectors before the final byte. Loop setup and the scalar
 tail remain relevant on such small inputs.
 
@@ -170,9 +195,15 @@ cached edge and indexed loads recover the starts. The [earlier trace](pre-pair-t
 recorded 40,688 new edges across 768 independent searches for quotes.
 Skipping to either possible opening byte in the fresh start state still
 leaves the DFA processing each potential quoted span. The current bounded
-scanner bypasses that work. IPv4 still uses the lazy cache. Reusing the cache across iterations is a potential improvement for
-dense workloads. The source-code grep case still uses the general matcher
-for captures and makes 260,548,077 visits.
+scanner bypasses that work.
+
+The IPv4 expression starts with several alternatives. Their union is
+`[0-9]`. In the initial state the scanner tests 16 bytes at a time for
+membership in this interval. Only after rejecting at least one byte can
+it discard every older offset. The ordered DFA still resolves ambiguous
+octets and selects the match. The trace counts 184,602 byte transitions
+after skipping, down from 6,839,415 in the tagged release. This counts
+DFA steps, not the number of bytes loaded by SIMD.
 
 The timing changes combine multiple optimizations. No hardware counters
 were recorded, so these observations cannot assign a percentage of cycles

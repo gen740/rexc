@@ -26,7 +26,10 @@ Static patterns use C++20 constant evaluation to determine array sizes.
   is filled with trap instructions before that transition, including on a
   reused page. The emitted byte count excludes this padding. Literal runs use
   8-, 4-, 2- and 1-byte loads after a length check. The engine can reuse one
-  idle 16 KiB mapping. Active expressions keep their code until the last
+  idle 16 KiB mapping. The idle slot keeps the size of the previous image
+  with its address. When a shorter program replaces it, only the exposed
+  instructions need new traps. Cache maintenance covers the larger of the
+  two image sizes. A fresh page still receives a full trap tail. Active expressions keep their code until the last
   shared owner releases it.
 - **Dispatch.** `re->jit_enabled()` reports whether native code is available.
   `re->code_size()` reports emitted bytes, or zero without a JIT image.
@@ -71,7 +74,16 @@ order for alternatives and greedy repetition within a match.
   scalar comparisons. Short windows keep the single-byte filter. If a
   fixed-width sequence has no mandatory literal and starts with a two-byte
   class such as `[Ss]`, the filter accepts either initial and then verifies
-  the entire candidate.
+  the entire candidate. With two ASCII case pairs, the scanner folds
+  the two streams before comparing them to their lowercase bytes.
+- [Fixed windows](../include/rexc/detail/window.hh) can also handle
+  alternatives with identical widths and capture locations. A shared
+  literal filter skips candidates and the DFA verifies the complete window.
+  A leading start anchor restricts the check to offset zero.
+- [Delimited runs](../include/rexc/detail/delimited.hh) recognize repeated
+  classes around one required byte and a separate shape with a literal
+  delimiter, overlapping body classes and optional fields. They require
+  unambiguous boundaries and do not handle captures.
 - [Prefix scanning](../include/rexc/detail/scan.hh) handles literal alternatives
   followed by the same non-empty class run. SIMD skips blocks with no possible
   first byte. Candidate prefixes are checked in source order. A standalone
@@ -95,6 +107,8 @@ order for alternatives and greedy repetition within a match.
   suppresses new starts and lower-priority paths while higher-priority
   paths continue. When only a fresh start remains and it accepts one or
   two bytes, the scanner skips directly to the next possible start.
+  It can also skip over bytes outside a narrow contiguous union of initial
+  classes. A skip invalidates older starts and resets their offsets.
 
 The lazy cache is local to a single runtime search, with no heap allocation
 or shared mutable state. It holds up to 48 states, 32 instructions per state,

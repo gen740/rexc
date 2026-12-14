@@ -1,0 +1,29 @@
+case,engine,first_ns,median_ns,p25_ns,p75_ns,test_ns
+date,rexc JIT,16323,2684,2653,2729,4.60643
+date,rexc portable,459,227,224,231,9.57884
+date,PCRE2-JIT,57882,4090,4080,4101,
+date,RE2,23512,3849,3842,3867,
+date,Rust regex,66024,11189,11024,11412,
+date,Vectorscan,460991,176222,175550,177814,
+date,std::regex,27190,8246,8178,8298,
+identifier,rexc JIT,14022,3754,3729,3776,3.16014
+identifier,rexc portable,1325,942,933,949,3.15992
+identifier,PCRE2-JIT,15370,3574,3568,3582,
+identifier,RE2,10723,2841,2830,2852,
+identifier,Rust regex,21305,8874,8786,8996,
+identifier,Vectorscan,247637,180646,179818,182093,
+identifier,std::regex,7235,4722,4681,4759,
+code,rexc JIT,12935,2627,2603,2652,3.70472
+code,rexc portable,482,274,272,277,8.94627
+code,PCRE2-JIT,10928,3201,3190,3209,
+code,RE2,10477,3125,3115,3131,
+code,Rust regex,19447,8754,8656,8896,
+code,Vectorscan,202120,182660,181953,183463,
+code,std::regex,6365,3187,3154,3214,
+nested,rexc JIT,11891,4366,4328,4401,7.2053
+nested,rexc portable,2260,1355,1348,1363,6.04148
+nested,PCRE2-JIT,15762,4923,4915,4937,
+nested,RE2,12711,3353,3342,3363,
+nested,Rust regex,27456,11923,11836,12154,
+nested,Vectorscan,432228,390292,389116,393287,
+nested,std::regex,4707,2626,2605,2655,

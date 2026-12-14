@@ -47,7 +47,11 @@ For standalone Emscripten builds use `-fexceptions` and link with
 
 ## Engine comparison
 
-[Open the HTML report](benchmarks/index.html) for ARM64 and x86-64.
+Compare the [optimized build](benchmarks/index.html) with the
+[unmodified v0.1.0 release](benchmarks/v0.1.0.html) on ARM64 and x86-64.
+Each report uses its own matching, compilation, stress and memory results.
+Scores use the fastest median in each run as their reference. Use the
+[before-and-after timings](benchmarks/assembly.md#assembly) for absolute changes.
 The [external suite](../bench/rebar/README.md) compares four dynamic engines on
 50 selected rebar workloads and two static engines on a shared subset of 17.
 It includes a standalone byte-mode KLV runner. The

@@ -1,6 +1,7 @@
 """Render the checked-in ARM and x86 runs as a standalone HTML report."""
 import csv
 import sys
+import subprocess
 from html import escape
 from math import ceil
 from statistics import median as sample_median
@@ -27,7 +28,18 @@ hosts = [("arm", "Apple M3 Max", ""), ("intel", "Intel Core i9-9880H", "x86-")]
 stats, patterns = {}, {}
 
 
+release = "--release" in sys.argv
+history = "--history" in sys.argv
+snapshots = {"trace.csv"} | {
+    prefix + name + ".csv"
+    for prefix in ("", "x86-")
+    for name in ("external", "memory", "cost", "stress", "results")
+}
+
+
 def read(name):
+    if release and name in snapshots:
+        name = "v0.1.0-" + name
     with (out / name).open() as f:
         return list(csv.DictReader(f))
 
@@ -135,6 +147,27 @@ for arch, cpu, prefix in hosts:
     cost_tables += '<h3>How many successful tests pay for code generation?</h3>'
     cost_tables += table(["Pattern","First JIT compile","First portable","JIT test","Portable test","Break-even"],payback)
     cost_tables += f'<a href="{prefix}cost.csv">Compilation data ↓</a></div>'
+    if not release:
+        versions = [
+            ("5f70412 · Before padding", "pre-padding-"),
+            ("v0.1.0 · Full padding", "v0.1.0-"),
+            ("3a25ec3 · Reused padding", ""),
+        ]
+        revision_rows = ""
+        for label, version in versions:
+            filename = version + prefix + "cost.csv"
+            medians = {r["case"]: float(r["median_ns"]) for r in read(filename)
+                       if r["engine"] == "rexc JIT"}
+            assert set(medians) == set(workloads) and min(medians.values()) > 0
+            revision_rows += cells(f'<a href="{filename}">{label} ↓</a>',
+                          [duration(medians[k]) for k in workloads])
+        cost_tables += f'<details class="{arch}" open><summary>JIT compilation across revisions</summary>'
+        cost_tables += table(["Median per compile"] + columns, revision_rows)
+        cost_tables += ("<p>Fresh mappings receive a full trap tail. The optimized build "
+                        "retains existing traps on reused mappings and flushes only the "
+                        "changed prefix. Separate runs include other code changes and "
+                        "machine variation. These medians measure repeated compilation, "
+                        "not the cost of the first mapping.</p></details>")
     stress = {(r["engine"],int(r["length"])):r for r in read(prefix+"stress.csv")}
     assert len(stress)==72
     lengths = sorted({n for _,n in stress})
@@ -152,6 +185,7 @@ for arch, cpu, prefix in hosts:
     stress_tables += table(["Engine"] + [f"{n:,}" for n in lengths],results)
     stress_tables += f'<a href="{prefix}stress.csv">Stress data ↓</a></div>'
 
+assert rows.count('<tr class="') == len(hosts) * len(engines)
 previous = defaultdict(list)
 with (out / "before.csv").open() as f:
     for row in csv.DictReader(f):
@@ -197,9 +231,12 @@ sys.path.insert(0,str(here.parent/'rebar'))
 from tables import render
 
 external, scan_changes, memory = render(hosts, read, stats, duration, table, cells)
-history = "--history" in sys.argv
 page = (here / ("history.html" if history else "report.html")).read_text()
 for key, value in {
+    "REVISION": "v0.1.0" if release else "3a25ec3",
+    "REF": "v0.1.0" if release else "3a25ec3e3834c86b0b592eadb588b79c70951c77",
+    "SWITCH": ('<a href="index.html">View optimized build →</a>' if release else
+               '<a href="v0.1.0.html">View v0.1.0 release →</a>'),
     "THEME": (here.parents[1] / "tools/theme.css").read_text(),
     "MEMORY":memory, "EXTERNAL":external, "SCAN_CHANGES":scan_changes,
     "COST": cost_tables, "STRESS": stress_tables, "COMPILATION": compile_rows,
@@ -215,4 +252,10 @@ else:
     # Its navigation must lead to rendered docs even without tools/site.py.
     nav = page.split('<nav aria-label="Site">', 1)[1].split("</nav>", 1)[0]
     assert '.md"' not in nav and 'href="https://gen740.github.io/rexc/">Guide' in nav
-    (out / "index.html").write_text(page)
+    if release:
+        for name in snapshots:
+            page = page.replace(f'href="{name}"', f'href="v0.1.0-{name}"')
+        (out / "v0.1.0.html").write_text(page)
+    else:
+        subprocess.run([sys.executable, "-B", __file__, "--release"], check=True)
+        (out / "index.html").write_text(page)
