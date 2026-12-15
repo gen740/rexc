@@ -4,7 +4,7 @@
 #include <array>
 #include <chrono>
 #include <iostream>
-#include <rexc/utf8_dynamic.hh>
+#include <rexc/detail/utf8_dynamic.hh>
 #include <string>
 
 using namespace std;
@@ -62,7 +62,7 @@ struct Series {
 
 int main() {
   cout << "series,parameter,metric,ns\n";
-  auto bytes = [](string_view s) { return rexc::compile(s); };
+  auto bytes = [](string_view s) { return rexc::bytes::compile(s); };
   auto utf8 = [](string_view s) { return rexc::utf8::compile(s); };
   Series gaps{"gap"}, arms{"branches"};
   string text(4096, 'x'), words;

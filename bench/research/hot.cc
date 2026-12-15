@@ -8,7 +8,7 @@ using namespace research;
 int main() {
   View pattern = "ab[0-9]+:[a-z]+!";
   Lazy l(pattern);
-  auto ref = rexc::compile(pattern);
+  auto ref = rexc::bytes::compile(pattern);
   std::string s =
       "ab" + std::string(65536, '3') + ":" + std::string(65536, 'r') + "!";
   measure("default-test", s.size(), 1, [&] { return ref->test(s); });

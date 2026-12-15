@@ -4,8 +4,8 @@
 #include <cassert>
 #include <cstdlib>
 #include <new>
-#include <rexc/rexc.hh>
-#include <rexc/unicode_static.hh>
+#include <rexc/bytes.hh>
+#include <rexc/static.hh>
 
 static std::size_t allocations;
 
@@ -21,57 +21,63 @@ void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 
 int main() {
   auto start = allocations;
-  constexpr auto unicode = rexc::unicode::regex<R"(\b(\pL+)\b)">;
+  constexpr auto unicode = rexc::regex<R"(\b(\pL+)\b)">;
   size_t words = 0;
   for (auto m : unicode.find_all("cat 猫 Ελληνικά")) {
     assert(m[1] == m.view());
     ++words;
   }
+  assert(unicode.find_all("cat 猫 Ελληνικά").count() == 3);
   assert(words == 3 && allocations == start);
-  constexpr auto static_wide = rexc::regex<
+  constexpr auto static_wide = rexc::bytes::regex<
       "()()()()()()()()()()()()()()()()"
       "()()()()()()()()()()()()()()()()(?<tail>a+)">;
   for (auto m : static_wide.find_all("aaa!aaa")) assert(m[33] == "aaa");
   assert(allocations == start);
-  auto direct = rexc::compile("ERROR-[0-9]{4}");
+  auto direct = rexc::bytes::compile("ERROR-[0-9]{4}");
   assert(direct && direct->search("msg ERROR-1234"));
   assert(allocations - start == 1);  // shared ownership only
 
-  constexpr auto small = rexc::regex<"(?<a>a+)(b+)">;
-  auto dynamic = rexc::compile("(?<a>a+)(b+)");
-  auto many = rexc::compile("(a)(b)(c)(d)(e)(f)(g)(h)(i+)");
-  rexc::Captures caps;
+  constexpr auto small = rexc::bytes::regex<"(?<a>a+)(b+)">;
+  auto dynamic = rexc::bytes::compile("(?<a>a+)(b+)");
+  auto many = rexc::bytes::compile("(a)(b)(c)(d)(e)(f)(g)(h)(i+)");
+  rexc::bytes::Captures caps;
   assert(many->search("abcdefghi", caps));
   std::string long_input(1024, 'x');
   long_input += " abac singing Holms";
-  auto ambiguous = rexc::compile("(?:ab|a)+c|ab");
-  auto choices = rexc::compile("Sherlock|Holms|Watson|Adler");
+  auto ambiguous = rexc::bytes::compile("(?:ab|a)+c|ab");
+  auto choices = rexc::bytes::compile("Sherlock|Holms|Watson|Adler");
   assert(choices);
-  auto word = rexc::compile("abc");
-  auto letters = rexc::compile("[abcdw]");
-  auto mail = rexc::compile(R"([\w\.+-]+@[\w\.-]+\.[\w\.-]+)");
+  auto word = rexc::bytes::compile("abc");
+  auto letters = rexc::bytes::compile("[abcdw]");
+  auto mail = rexc::bytes::compile(R"([\w\.+-]+@[\w\.-]+\.[\w\.-]+)");
   assert(word && letters && mail);
-  auto suffix = rexc::compile("[a-z]+ing");
-  auto context = rexc::compile(R"(\w+\s+Holms)");
-  auto upper = rexc::compile("Holms");
-  auto address = rexc::compile(R"((?:[01]?[0-9][0-9]?\.){3}[0-9]+)");
+  auto suffix = rexc::bytes::compile("[a-z]+ing");
+  auto context = rexc::bytes::compile(R"(\w+\s+Holms)");
+  auto upper = rexc::bytes::compile("Holms");
+  auto address = rexc::bytes::compile(R"((?:[01]?[0-9][0-9]?\.){3}[0-9]+)");
   assert(suffix && context && upper && address);
-  auto wide = rexc::compile("(?<a>a{256,300}?)(b+|c)");
+  auto wide = rexc::bytes::compile("(?<a>a{256,300}?)(b+|c)");
   std::string record = std::string(280, 'a') + "bb";
-  rexc::Captures extra;
+  rexc::bytes::Captures extra;
   assert(wide->search(record, extra));
-  auto span_matcher = rexc::compile("([ab]*?)+!");
-  auto branches = rexc::compile("(a+)|(b+)");
+  auto span_matcher = rexc::bytes::compile("([ab]*?)+!");
+  auto branches = rexc::bytes::compile("(a+)|(b+)");
   assert(span_matcher && branches);
-  auto spans_only = rexc::compile("([ab]{1,80}://[a-z]+)");
-  assert(spans_only);
+  auto records_with_group = rexc::bytes::compile("([ab]{1,80}://[a-z]+)");
+  assert(records_with_group);
   auto scan = [&]() {
     size_t count = 0;
-    spans_only->for_each_span("a://b bb://c", [&](auto) { ++count; });
+    for (const auto& result : records_with_group->find_all("a://b bb://c")) {
+      assert(result[1] == result.view());
+      ++count;
+    }
     assert(count == 2);
   };
   scan();
   auto before = allocations;
+  assert(letters->find_all(long_input).count() > 0);
+  assert(records_with_group->find_all("a://b bb://c").count() == 2);
   scan();
   assert(span_matcher->match("abba!")[1] == "abba");
   assert(branches->match("bb")[2] == "bb");
@@ -85,12 +91,12 @@ int main() {
   for (auto m : letters->find_all("abcabc")) spans += m.view().size();
   assert(spans == 12);
   assert(choices->search(long_input).view() == "Holms");
-  assert(rexc::regex<"Sherlock|Holms|Watson|Adler">.search(long_input).view() ==
+  assert(rexc::bytes::regex<"Sherlock|Holms|Watson|Adler">.search(long_input).view() ==
          "Holms");
   assert(ambiguous->search(long_input).view() == "abac");
-  assert(rexc::regex<"(?:ab|a)+c|ab">.search(long_input).view() == "abac");
-  assert(rexc::regex<"[a-z]+ing">.search(long_input).view() == "singing");
-  assert(rexc::regex<"Sher[a-z]+|Hol[a-z]+">.search(long_input).view() ==
+  assert(rexc::bytes::regex<"(?:ab|a)+c|ab">.search(long_input).view() == "abac");
+  assert(rexc::bytes::regex<"[a-z]+ing">.search(long_input).view() == "singing");
+  assert(rexc::bytes::regex<"Sher[a-z]+|Hol[a-z]+">.search(long_input).view() ==
          "Holms");
   for (int i = 0; i < 100; ++i) {
     assert(wide->search(record, extra)[2] == "bb");
@@ -105,7 +111,7 @@ int main() {
   assert(allocations == before);
   // The thread banks are reused after warm-up. Returned captures and
   // a copied iterator must remain independent of subsequent increments.
-  auto records = rexc::compile("(?<k>[ab])()()()()()()()()x{260}");
+  auto records = rexc::bytes::compile("(?<k>[ab])()()()()()()()()x{260}");
   std::string text;
   for (int i = 0; i < 20; ++i)
     text += std::string(1, i % 2 ? 'b' : 'a') + std::string(260, 'x');

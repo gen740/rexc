@@ -5,7 +5,7 @@
 
 #include <fstream>
 #include <iostream>
-#include <rexc/unicode.hh>
+#include <rexc/dynamic.hh>
 
 std::string load(const char* path) {
   std::ifstream file(path, std::ios::binary);
@@ -19,7 +19,7 @@ int main(int argc, char** argv) {
   u_getUnicodeVersion(version);
   if (version[0] != 16 || version[1]) return 2;
   auto pattern = load(argv[1]), text = load(argv[2]);
-  auto re = rexc::unicode::compile(pattern);
+  auto re = rexc::compile(pattern);
   if (!re) return 3;
   UErrorCode status = U_ZERO_ERROR;
   UParseError error{};

@@ -11,7 +11,8 @@
 #include <iostream>
 #include <memory>
 #include <optional>
-#include <rexc/unicode.hh>
+#include <rexc/detail/grep.hh>
+#include <rexc/dynamic.hh>
 
 namespace {
 
@@ -46,14 +47,13 @@ template <bool Unicode>
 struct Rex {
   static auto build(View p) {
     if constexpr (Unicode)
-      return rexc::unicode::compile(p);
-    else
       return rexc::compile(p);
+    else
+      return rexc::bytes::compile(p);
   }
 
   using Result = decltype(build(View{}));
   Result re;
-  rexc::Captures storage;
 
   Rex(View p, Options o) : re(o.fold ? build("(?i)" + string(p)) : build(p)) {
     if (!re)
@@ -63,17 +63,17 @@ struct Rex {
 
   void prepare(bool) {}
 
-  size_t count_matching_lines(View s) { return re->count_matching_lines(s); }
+  size_t count(View s) { return re->find_all(s).count(); }
+
+  size_t count_matching_lines(View s) {
+    return rexc::detail::Grep::count(*re, s);
+  }
 
   bool contains(View s) { return re->contains(s); }
 
   template <bool Caps, class F>
   void each(View s, F emit) {
-    if constexpr (!Caps) {
-      re->for_each_span(s, [&](View v) { emit(v, 1); });
-      return;
-    }
-    auto consume = [&](const auto& m) {
+    for (const auto& m : re->find_all(s)) {
       size_t groups = 1;
       if constexpr (Caps && Unicode)
         groups = m.participating_count();
@@ -81,11 +81,7 @@ struct Rex {
         for (size_t i = 1; i <= re->capture_count(); ++i)
           groups += m[i].has_value();
       emit(m.view(), groups);
-    };
-    if constexpr (!Unicode && Caps)
-      re->for_each_match(s, storage, consume);
-    else if constexpr (Caps)
-      re->for_each_match(s, consume);
+    }
   }
 };
 
@@ -255,6 +251,8 @@ template <class T>
 size_t scan(T& re, Model model, View text) {
   size_t total = 0;
   auto capture = [&](View, size_t groups) { total += groups; };
+  if constexpr (requires { re.count(text); })
+    if (model == Model::Count) return re.count(text);
   if constexpr (requires { re.count_matching_lines(text); })
     if (model == Model::Grep) return re.count_matching_lines(text);
   if (model == Model::Grep || model == Model::GrepCaptures) {

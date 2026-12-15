@@ -25,6 +25,64 @@ struct Interval {
   }
 };
 
+// Each bit in a byte class determines one independent match. Lookup
+// the bitmap byte (c >> 3) and test its bit (c & 7) in each lane.
+constexpr size_t count_bytes(View text, const Bits& set) {
+  size_t total = 0, i = 0;
+  if (!std::is_constant_evaluated()) {
+#if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_AVX2) || \
+    defined(REXC_DETAIL_WASM)
+    alignas(16) constexpr unsigned char flags[16] = {
+        1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128};
+    auto table = reinterpret_cast<const unsigned char*>(set.words);
+#ifdef REXC_DETAIL_NEON
+    auto bitmap = vld1q_u8_x2(table);
+    auto bits = vld1q_u8(flags);
+    for (; text.size() - i >= 16; i += 16) {
+      auto v = vld1q_u8(reinterpret_cast<const uint8_t*>(text.data() + i));
+      auto row = vqtbl2q_u8(bitmap, vshrq_n_u8(v, 3));
+      auto bit = vqtbl1q_u8(bits, vandq_u8(v, vdupq_n_u8(7)));
+      total += vaddvq_u8(vshrq_n_u8(vtstq_u8(row, bit), 7));
+    }
+#elif defined(REXC_DETAIL_AVX2)
+    auto load = [](const unsigned char* p) {
+      return _mm256_broadcastsi128_si256(
+          _mm_loadu_si128(reinterpret_cast<const __m128i*>(p)));
+    };
+    auto lo = load(table), hi = load(table + 16), bits = load(flags);
+    for (; text.size() - i >= 32; i += 32) {
+      auto v =
+          _mm256_loadu_si256(reinterpret_cast<const __m256i*>(text.data() + i));
+      auto idx = _mm256_and_si256(_mm256_srli_epi16(v, 3), _mm256_set1_epi8(15));
+      auto row = _mm256_blendv_epi8(_mm256_shuffle_epi8(lo, idx),
+                                    _mm256_shuffle_epi8(hi, idx), v);
+      auto bit =
+          _mm256_shuffle_epi8(bits, _mm256_and_si256(v, _mm256_set1_epi8(7)));
+      auto miss =
+          _mm256_cmpeq_epi8(_mm256_and_si256(row, bit), _mm256_setzero_si256());
+      total += std::popcount(~unsigned(_mm256_movemask_epi8(miss)));
+    }
+#else
+    auto lo = wasm_v128_load(table), hi = wasm_v128_load(table + 16),
+         bits = wasm_v128_load(flags);
+    for (; text.size() - i >= 16; i += 16) {
+      auto v = wasm_v128_load(text.data() + i);
+      auto idx = wasm_u8x16_shr(v, 3);
+      auto row = wasm_v128_or(
+          wasm_i8x16_swizzle(lo, idx),
+          wasm_i8x16_swizzle(hi, wasm_i8x16_sub(idx, wasm_i8x16_splat(16))));
+      auto bit = wasm_i8x16_swizzle(bits, wasm_v128_and(v, wasm_i8x16_splat(7)));
+      auto hit = wasm_i8x16_ne(wasm_v128_and(row, bit), wasm_i8x16_splat(0));
+      total += std::popcount(unsigned(wasm_i8x16_bitmask(hit)));
+    }
+#endif
+#endif
+  }
+  for (; i < text.size(); ++i)
+    total += set.has(static_cast<unsigned char>(text[i]));
+  return total;
+}
+
 // For sparse delimiters, reduce eight independent equality masks before
 // crossing from vector to scalar registers. Recheck a positive block in order.
 #ifdef REXC_DETAIL_NEON

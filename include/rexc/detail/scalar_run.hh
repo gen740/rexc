@@ -133,10 +133,9 @@ struct ScalarRun {
     return page < pages.size() && bits[pages[page]].has(c & 255);
   }
 
-  template <class F>
-  void each_scalar(const Set& s, View text, F& emit) const {
+  detail::Capture scalar(const Set& s, View text, size_t i) const {
     std::call_once(ready, [&] { index(s); });
-    for (size_t i = 0; i < text.size();) {
+    while (i < text.size()) {
 #if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_SSSE3) || \
     defined(REXC_DETAIL_WASM)
       if (text.size() - i >= 16 && ascii.vector_test(text.substr(i, 16))) {
@@ -160,10 +159,7 @@ struct ScalarRun {
             continue;
           }
         }
-        if (has(c)) {
-          negative = false;
-          emit(text.substr(begin, i - begin));
-        }
+        if (has(c)) return text.substr(begin, i - begin);
       }
       // Reuse a rejected block only when both ends are scalar boundaries.
       if (negative && i - block == 16) {
@@ -172,10 +168,13 @@ struct ScalarRun {
           i += 16;
       }
     }
+    return {};
   }
 
   detail::Capture search(const Set& s, View text, size_t pos,
                          size_t& group) const {
+    if (minimum == 1 && maximum == 1 && groups.empty())
+      return scalar(s, text, pos);
     if (minimum >= 16 && maximum != View::npos)
       return scan<true>(s, text, pos, group);
     return scan<false>(s, text, pos, group);

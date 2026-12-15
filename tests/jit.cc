@@ -4,7 +4,7 @@
 #include <array>
 #include <cassert>
 #include <cstdlib>
-#include <rexc/rexc.hh>
+#include <rexc/bytes.hh>
 #include <string>
 #include <thread>
 #if defined(__APPLE__) || defined(__linux__)
@@ -18,7 +18,7 @@ using namespace std::literals;
 
 void compare(std::string_view pattern, std::string_view value) {
   auto general = rexc::detail::Compiler{pattern}.build();
-  auto result = rexc::compile(pattern);
+  auto result = rexc::bytes::compile(pattern);
   assert(result);
   assert(result->jit_enabled() == (result->code_size() != 0));
   assert(result->code_size() <= 16384);
@@ -55,7 +55,7 @@ void bounds() {
     for (size_t i = 0; i < n; ++i)
       start[i] = static_cast<char>(i % 3 ? 128 + i : 0);
     std::string_view s(start, n);
-    auto r = rexc::compile(s);
+    auto r = rexc::bytes::compile(s);
     assert(r && r->test(s));
     assert(!r->test(s.substr(1)));
     for (size_t i = 0; i < n; ++i) {
@@ -71,7 +71,7 @@ void bounds() {
 void dynamic_paths() {
   using namespace rexc::detail;
   auto pat = R"(([^ ]+) ([0-9]+):([abc]?)[!]{2})";
-  auto re = rexc::compile(pat);
+  auto re = rexc::bytes::compile(pat);
   if (std::getenv("REXC_REQUIRE_JIT")) {
     Compiled compiled(pat, true);
     assert(compiled.tagged);
@@ -87,7 +87,7 @@ void dynamic_paths() {
     compare(pat, input);
   compare("(a+)b", std::string(4096, 'a'));
   compare("(a+)b", std::string(4096, 'a') + "!aab");
-  auto shared = rexc::compile("(?:[a-z]+!|[0-9]+#)");
+  auto shared = rexc::bytes::compile("(?:[a-z]+!|[0-9]+#)");
   auto initial = shared->code_size();
   std::string run = ".." + std::string(8192, 'x') + "!";
   std::array<std::thread, 4> threads;
@@ -100,7 +100,7 @@ void dynamic_paths() {
   if (std::getenv("REXC_REQUIRE_JIT")) assert(shared->code_size() > initial);
   auto warm = shared->code_size();
   assert(shared->search(run) && shared->code_size() == warm);
-  auto portable = rexc::compile("(?:[a-z]+!|[0-9]+#)", rexc::Backend::portable);
+  auto portable = rexc::bytes::compile("(?:[a-z]+!|[0-9]+#)", rexc::Backend::no_jit);
   assert(portable->search(run) && portable->code_size() == 0);
   compare("(?:[a-z]+!|[0-9]+#)", run);
   // Exceed the lazy state budget after a long dead prefix.
@@ -125,7 +125,7 @@ void dynamic_paths() {
 int main() {
   dynamic_paths();
   using rexc::JitStatus;
-  assert(rexc::compile("abc", rexc::Backend::portable)->jit_status() ==
+  assert(rexc::bytes::compile("abc", rexc::Backend::no_jit)->jit_status() ==
          JitStatus::disabled);
   rexc::detail::Native image;
   auto long_program = rexc::detail::Compiler{"[a-z]{12}z"}.build();
@@ -189,27 +189,27 @@ int main() {
       compare(pat, text);
   }
   compare("a[ab]+c", std::string(1024, 'a'));
-  static_assert(rexc::regex<"([ab]+) (c+)">.match("ab ccc").group<2>() == "ccc");
-  static_assert(!rexc::regex<"(a){0}b+">.match("bb")[1]);
-  auto links = rexc::regex<"ab?://[a-z]+">.find_all("ab:/x a://aab://b ab://c");
+  static_assert(rexc::bytes::regex<"([ab]+) (c+)">.match("ab ccc").group<2>() == "ccc");
+  static_assert(!rexc::bytes::regex<"(a){0}b+">.match("bb")[1]);
+  auto links = rexc::bytes::regex<"ab?://[a-z]+">.find_all("ab:/x a://aab://b ab://c");
   auto it = links.begin();
   assert((*it).view() == "a://aab");
   ++it;
   assert((*it).view() == "ab://c");
   ++it;
   assert(it == std::default_sentinel);
-  auto portable = rexc::compile("[0-9]{2}", rexc::Backend::portable);
+  auto portable = rexc::bytes::compile("[0-9]{2}", rexc::Backend::no_jit);
   assert(portable && !portable->jit_enabled() && portable->test("23") &&
          !portable->test("a2"));
   // This DFA has many byte boundaries per state and exceeds the code
   // buffer. The portable table must remain usable.
-  auto oversized = rexc::compile("[acegikmoqsuwy]{120}");
+  auto oversized = rexc::bytes::compile("[acegikmoqsuwy]{120}");
   assert(oversized && !oversized->jit_enabled() && oversized->code_size() == 0);
   assert(oversized->test(std::string(120, 'c')));
   assert(!oversized->test(std::string(120, 'b')));
-  auto direct = rexc::compile("status-ready");
+  auto direct = rexc::bytes::compile("status-ready");
   if (std::getenv("REXC_REQUIRE_JIT")) {
-    auto dfa = rexc::compile("(ab|a)+[0-9]*");
+    auto dfa = rexc::bytes::compile("(ab|a)+[0-9]*");
     assert(direct && direct->jit_enabled() && direct->test("status-ready"));
     assert(dfa && dfa->jit_enabled() && dfa->test("aba123"));
   }
@@ -235,10 +235,10 @@ int main() {
   }
   compare("a\0b"sv, "xa\0b"sv);
   auto named =
-      rexc::compile(std::string("(?<alpha>ab)(?<beta>cd)"))->search("xabcdy");
+      rexc::bytes::compile(std::string("(?<alpha>ab)(?<beta>cd)"))->search("xabcdy");
   assert(named["alpha"] == "ab" && named["beta"] == "cd");
   auto fallback =
-      rexc::compile(
+      rexc::bytes::compile(
           std::string(
               "(?<a>a+)(b)(?<longer_capture_name_than_inline_storage>c+)"))
           ->match("aabcc");
@@ -246,21 +246,22 @@ int main() {
          fallback["longer_capture_name_than_inline_storage"] == "cc");
   // Interleave page publication and reuse while a previously returned
   // regex is executing on other threads.
-  auto keep = rexc::compile("keep-alive");
-  auto shared = rexc::compile("([ab]{1,80}://[a-z]+)");
+  auto keep = rexc::bytes::compile("keep-alive");
+  auto shared = rexc::bytes::compile("([ab]{1,80}://[a-z]+)");
   assert(shared);
   std::array<std::thread, 4> threads;
   for (auto& t : threads)
     t = std::thread([&] {
       for (int i = 0; i < 200; ++i) {
         int count = 0;
-        shared->for_each_span("a://b bb://ac", [&](auto v) {
+        for (const auto& result : shared->find_all("a://b bb://ac")) {
+          auto v = result.view();
           assert(v == (count++ ? "bb://ac" : "a://b"));
           assert(shared->search(" b://a")[1] == "b://a");
-        });
+        }
         assert(count == 2);
         auto s = std::to_string(i) + "-status";
-        auto r = rexc::compile(s);
+        auto r = rexc::bytes::compile(s);
         assert(r && r->test(s) && !r->test("keep-alive"));
         assert(keep->test("keep-alive") && !keep->test(s));
       }

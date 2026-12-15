@@ -64,7 +64,6 @@ struct Entry {
   // large expression. Visit the seeded alternatives in priority order.
   // Save tag writes along the current path, with a checkpoint per split.
   // No partial result escapes if the fixed work or space budget runs out.
-  template <bool Tags = true>
   [[gnu::noinline]] bool probe(const Program& p, View s, size_t start,
                                Capture* out) const {
     struct Choice {
@@ -94,7 +93,7 @@ struct Entry {
           switch (n.op) {
             case Op::accept: {
               out[0] = s.substr(start, pos - start);
-              if (!Tags || p.names.size() == 1) return true;
+              if (p.names.size() == 1) return true;
               size_t offsets[2 * Names::capacity];
               std::fill_n(offsets, 2 * p.names.size(), View::npos);
               for (int t = path.tags; t; t = saves[t].prev)
@@ -115,7 +114,6 @@ struct Entry {
               }
               break;
             case Op::save:
-              if constexpr (!Tags) continue;
               if (used == std::size(log) || !valid_tag(n.a, p.names.size()))
                 return false;
               log[used++] = {n.a, pos};

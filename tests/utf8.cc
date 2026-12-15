@@ -3,12 +3,13 @@
 #endif
 #include <cassert>
 #include <cstdlib>
-#include <rexc/utf8.hh>
+#include <rexc/detail/utf8.hh>
 using namespace std::literals;
 namespace u = rexc::utf8;
 static_assert(u::regex<"[ぁ-ん]+">.match("あん"));
 static_assert(!u::regex<"[ぁ-ん]+">.test("んゔ"));
 static_assert(u::regex<".">.test("🦊"));
+static_assert(u::regex<"">.find_all("猫🦊").count() == 3);
 static_assert(u::regex<"狐+">.match("狐狐"));
 static_assert(u::regex<"(?<a>.)">.search("猫").group<"a">() == "猫");
 
@@ -26,11 +27,11 @@ int main() {
   std::string payload;
   for (int i = 0; i < 5; ++i) payload += "a¢猫🦊";
   auto long_text = "aa" + payload + "猫a" + payload + "x";
-  auto dynamic = u::compile("a(.{20})[x猫]", rexc::Backend::portable);
+  auto dynamic = u::compile("a(.{20})[x猫]", rexc::Backend::no_jit);
   assert(dynamic);
   for (size_t i = 0; i <= long_text.size() + 1; ++i) {
-    auto got = fixed.search_from(long_text, i);
-    auto expected = dynamic->search_from(long_text, i);
+    auto got = fixed.search(long_text, i);
+    auto expected = dynamic->search(long_text, i);
     assert(got[0] == expected[0] && got[1] == expected[1]);
     if (got) {
       assert(got.view().data() == expected.view().data());
@@ -51,10 +52,10 @@ int main() {
       assert(n < 5 && m.view() == expected[n]);
       ++n;
     }
-    assert(n == 5);
-    assert(re.search_from(text, 2).view() == "あ");
-    assert(re.search_from(text, 4).view() == "🦊");
-    assert(!re.search_from(text, 100));
+    assert(n == 5 && re.find_all(text).count() == 5);
+    assert(re.search(text, 2).view() == "あ");
+    assert(re.search(text, 4).view() == "🦊");
+    assert(!re.search(text, 100));
     assert(re.match("\0"sv));
     assert(re.prefix("x\xff"sv).view() == "x");
     assert(re.search("x\xff"sv).view() == "x");
@@ -63,6 +64,7 @@ int main() {
     for (auto bad : {"\x80"sv, "\xc0\x80"sv, "\xe0\x80\x80"sv, "\xed\xa0\x80"sv,
                      "\xf4\x90\x80\x80"sv, "\xf5\x80\x80\x80"sv, "\xf0\x90"sv}) {
       assert(!re.test(bad) && !re.prefix(bad) && !re.search(bad));
+      assert(re.find_all(bad).count() == 0);
       for (auto m : re.find_all(bad)) {
         (void)m;
         assert(false);
@@ -74,7 +76,7 @@ int main() {
   // Force each cycle length, including incomplete terminal cycles.
   for (std::string_view unit : {"x", "é", "あ", "🦊"}) {
     auto loop = u::compile(".+!");
-    auto raw = rexc::compile(u::impl::lower<".+!">().view());
+    auto raw = rexc::bytes::compile(u::impl::lower<".+!">().view());
     auto before = raw->code_size();
     std::string text = "\n";
     for (int j = 0; j < 1024; ++j) text += unit;
@@ -96,7 +98,7 @@ int main() {
   auto mixed = u::compile("[~-🦊]+");
   assert(mixed && mixed->search("A~¢猫🦊🦋").view() == "~¢猫🦊");
   auto empty = u::compile("");
-  assert(empty);
+  assert(empty && empty->find_all(text).count() == 7);
   size_t offsets[] = {0, 1, 3, 6, 10, 11, 14};
   size_t i = 0;
   for (auto m : empty->find_all(text)) {

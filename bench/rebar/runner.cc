@@ -2,7 +2,7 @@
 #include <chrono>
 #include <iostream>
 #include <map>
-#include <rexc/rexc.hh>
+#include <rexc/bytes.hh>
 #include <stdexcept>
 #ifdef MEMORY
 #include <sys/resource.h>
@@ -64,12 +64,9 @@ template <class R>
 size_t run_rexc(const R& re, View model, View text) {
   return workload(model, text, [&](View s) -> size_t {
     if (model == "grep") return bool(re.search(s));
+    if (model == "count") return re.find_all(s).count();
     size_t total = 0;
-    auto add = [&](View hit) { total += model == "count" ? 1 : hit.size(); };
-    if constexpr (requires { re.for_each_span(s, add); })
-      re.for_each_span(s, add);
-    else
-      for (const auto& m : re.find_all(s)) add(m.view());
+    for (const auto& m : re.find_all(s)) total += m.view().size();
     return total;
   });
 }
@@ -165,7 +162,7 @@ constexpr Span miss{View::npos, 0};
 template <rexc::Literal P>
 void fixed(bool ctre_mode, View model, View text, bool quiet) {
   if (!ctre_mode) {
-    measure([&] { return run_rexc(rexc::regex<P>, model, text); }, quiet);
+    measure([&] { return run_rexc(rexc::bytes::regex<P>, model, text); }, quiet);
     return;
   }
   static constexpr auto pat = ctll::fixed_string{P.data};
@@ -279,7 +276,7 @@ int main(int argc, char** argv) try {
   }
 #endif
   check(engine == "rexc", "unknown engine");
-  auto re = rexc::compile(pat);
+  auto re = rexc::bytes::compile(pat);
   if (!re) throw runtime_error(string(re.error().detail));
   measure([&] { return run_rexc(*re, model, text); }, quiet);
 } catch (const exception& e) {

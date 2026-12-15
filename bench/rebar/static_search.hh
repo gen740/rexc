@@ -8,9 +8,9 @@
 #include <ctre.hpp>
 #endif
 #elif SCALARS
-#include <rexc/unicode_static.hh>
-#else
 #include <rexc/static.hh>
+#else
+#include <rexc/detail/bytes_static.hh>
 #endif
 
 using View = std::string_view;
@@ -61,9 +61,9 @@ void each(View s, F emit) {
   }
 #else
 #if SCALARS
-  constexpr auto re = rexc::unicode::regex<P>;
-#else
   constexpr auto re = rexc::regex<P>;
+#else
+  constexpr auto re = rexc::bytes::regex<P>;
 #endif
   for (const auto& m : re.find_all(s)) {
     auto hit = m.view();

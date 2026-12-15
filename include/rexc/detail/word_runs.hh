@@ -46,6 +46,16 @@ struct WordRuns {
 #endif
   }
 
+  // Range iteration resumes immediately after a complete word.
+  static Capture next(View text, size_t start, size_t minimum) {
+    Capture result;
+    each(text.substr(start), minimum, [&](size_t at, size_t len) {
+      result = text.substr(start + at, len);
+      return true;
+    });
+    return result;
+  }
+
   // Check a run that straddles blocks once. Within a block, intersect
   // shifted masks to discard short runs before visiting their end bits.
   template <class F>

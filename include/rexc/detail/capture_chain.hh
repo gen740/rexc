@@ -27,7 +27,7 @@ struct WordChoices {
     if (!width || width >= limit || t.op != Op::save || t.a != n.a + 1)
       return false;
     auto tail = p.code[t.b];
-    if (tail.op != Op::boundary || tail.b) return false;
+    if (tail.op != Op::boundary || tail.a || tail.b) return false;
     if (!group[width]) group[width] = n.a / 2;
     minimum = std::min(minimum, width);
     return true;

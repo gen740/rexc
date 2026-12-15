@@ -1,4 +1,4 @@
-#include <rexc/utf8.hh>
+#include <rexc/detail/utf8.hh>
 
 #include "time.hh"
 
@@ -14,7 +14,7 @@ int main() {
   auto kana = rexc::utf8::compile("[ぁ-ん]+");
   using research::measure;
   measure("byte-dot", text.size(), text.size(),
-          [&] { return count(rexc::regex<".">); });
+          [&] { return count(rexc::bytes::regex<".">); });
   measure("utf8-validate", text.size(), 1,
           [&] { return rexc::utf8::impl::valid(text); });
   measure("utf8-static-dot", text.size(), 8 * 8192,

@@ -30,17 +30,13 @@ struct SparseColumn {
 
   // Every match contains the selected byte or a non-ASCII byte at
   // this column. The original predicates verify each candidate.
-  template <class F>
-  void each(const Program& p, View s, F emit) const {
-    size_t start = 0, count = s.size() - p.length + 1;
+  Capture search(const Program& p, View s) const {
+    size_t count = s.size() - p.length + 1;
     auto check = [&](size_t i) {
-      if (i < start) return;
-      size_t off = i;
       for (int pc = p.entry; pc; pc = p.code[pc].b)
-        if (!p.sets[p.code[pc].a].has(static_cast<unsigned char>(s[off++])))
-          return;
-      emit(s.substr(i, p.length));
-      start = off;
+        if (!p.sets[p.code[pc].a].has(static_cast<unsigned char>(s[i++])))
+          return false;
+      return true;
     };
     size_t base = 0;
 #ifdef REXC_DETAIL_AVX2
@@ -49,7 +45,10 @@ struct SparseColumn {
           reinterpret_cast<const __m256i*>(s.data() + base + column));
       unsigned m = _mm256_movemask_epi8(_mm256_or_si256(
           v, _mm256_cmpeq_epi8(v, _mm256_set1_epi8(char(ascii)))));
-      for (; m; m &= m - 1) check(base + std::countr_zero(m));
+      for (; m; m &= m - 1) {
+        auto i = base + std::countr_zero(m);
+        if (check(i)) return s.substr(i, p.length);
+      }
     }
 #elif defined(REXC_DETAIL_NEON)
     for (; count - base >= 16; base += 16) {
@@ -61,13 +60,18 @@ struct SparseColumn {
           vget_lane_u64(
               vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(ok), 4)), 0) &
           0x1111111111111111ULL;
-      for (; m; m &= m - 1) check(base + std::countr_zero(m) / 4);
+      for (; m; m &= m - 1) {
+        auto i = base + std::countr_zero(m) / 4;
+        if (check(i)) return s.substr(i, p.length);
+      }
     }
 #endif
     for (; base < count; ++base) {
       auto c = static_cast<unsigned char>(s[base + column]);
-      if (c == ascii || c >= 128) check(base);
+      if ((c == ascii || c >= 128) && check(base))
+        return s.substr(base, p.length);
     }
+    return {};
   }
 };
 

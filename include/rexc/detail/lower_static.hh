@@ -1,9 +1,8 @@
 #pragma once
-#include "detail/utf8_expression.hh"
-#include "static.hh"
+#include "bytes_static.hh"
+#include "utf8_lower.hh"
 
-namespace rexc::utf8 {
-namespace impl {
+namespace rexc::utf8::impl {
 
 // Freeze the expansion once. Only runtime errors need source offsets.
 struct StaticBytes {
@@ -28,9 +27,4 @@ consteval auto lower() {
   return Literal{text};
 }
 
-}  // namespace impl
-
-template <Literal P>
-inline constexpr auto regex = impl::Expression{rexc::regex<impl::lower<P>()>};
-
-}  // namespace rexc::utf8
+}  // namespace rexc::utf8::impl

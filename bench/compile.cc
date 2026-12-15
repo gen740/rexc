@@ -4,7 +4,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <new>
-#include <rexc/rexc.hh>
+#include <rexc/bytes.hh>
 
 namespace {
 
@@ -49,7 +49,7 @@ int main() {
     for (int i = -32; i < int(times.size()); ++i) {
       auto before = calls;
       auto begin = Clock::now();
-      auto re = rexc::compile(c.pattern);
+      auto re = rexc::bytes::compile(c.pattern);
       auto elapsed = Clock::now() - begin;
       alloc = calls - before;
       if (!re || !re->test(c.good) || re->test("")) return 1;

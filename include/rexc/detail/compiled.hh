@@ -775,7 +775,8 @@ struct Compiled : Bounds {
         CaptureChain plan;
         if (plan.build(program))
           chain = std::make_unique<CaptureChain>(std::move(plan));
-      } else if (first.op == Op::boundary && program.code.size() <= limit) {
+      } else if (first.op == Op::boundary && !first.a &&
+                 program.code.size() <= limit) {
         WordChoices plan;
         if (plan.collect(program, first.b))
           word_choices = std::make_unique<WordChoices>(plan);

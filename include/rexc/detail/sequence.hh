@@ -108,12 +108,9 @@ struct Separator {
     if (run(right) && !pc) byte = r.lo;
   }
 
-  template <bool Exists, class F>
-  bool each(View s, F emit) const {
-    size_t start = 0;
+  bool contains(View s) const {
 #ifdef REXC_DETAIL_NEON
-    // Keep block alignment across hits. A positive block is searched
-    // locally, so subsequent separators never restart the long scan.
+    // Search positive blocks locally until both neighbors qualify.
     size_t stop = 0;
     auto needle = vdupq_n_u8(byte);
     auto next = [&](size_t i) {
@@ -144,19 +141,10 @@ struct Separator {
       i = sparse_byte(s, i, char(byte));
 #endif
       if (i == View::npos || i + 1 == s.size()) break;
-      if (i > start && left.has(static_cast<unsigned char>(s[i - 1])) &&
-          right.has(static_cast<unsigned char>(s[i + 1]))) {
-        if constexpr (Exists) return true;
-        auto first = i - 1;
-        while (first > start &&
-               left.has(static_cast<unsigned char>(s[first - 1])))
-          --first;
-        i += 2;
-        while (i < s.size() && right.has(static_cast<unsigned char>(s[i]))) ++i;
-        emit(s.substr(first, i - first));
-        start = i;
-      } else
-        ++i;
+      if (left.has(static_cast<unsigned char>(s[i - 1])) &&
+          right.has(static_cast<unsigned char>(s[i + 1])))
+        return true;
+      ++i;
     }
     return false;
   }

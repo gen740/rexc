@@ -1,5 +1,5 @@
 #include <iostream>
-#include <rexc/rexc.hh>
+#include <rexc/bytes.hh>
 #include <vector>
 
 namespace {
@@ -22,7 +22,7 @@ const Test suite[] = {
 };
 
 bool check(const Test& t) {
-  auto r = rexc::compile(t.pattern);
+  auto r = rexc::bytes::compile(t.pattern);
   if (!r) {
     std::cerr << "compile " << r.error().detail << " ";
     return false;

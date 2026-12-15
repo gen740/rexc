@@ -1,8 +1,8 @@
 # rexc
 
-A header-only C++20 regex library for byte strings. Compile a fixed pattern
+A header-only C++20 regex library for UTF-8 text and raw bytes. Compile a fixed pattern
 at build time or load one at runtime. Both APIs return views into the input.
-For code-point matching, include the optional [UTF-8 adapter](docs/api.md#utf-8-mode).
+Unicode 16.0 is the default. Use [byte mode](docs/api.md#byte-mode) for binary data.
 See the [experimental engines](docs/implementation.md#experiments) for
 specialized full matches and dictionary search.
 
@@ -60,7 +60,8 @@ target_link_libraries(app PRIVATE rexc::rexc)
 
 | Operation | Use it for |
 | --- | --- |
-| `re.test(s)` or `re(s)` | Validate the whole input without computing captures |
+| `re.test(s)` or `re(s)` | Check the whole input |
+| `re.contains(s)` | Check for a match anywhere |
 | `re.match(s)` | Match the whole input and read captures |
 | `re.prefix(s)` | Read a token from the start |
 | `re.search(s)` | Find the first match anywhere |
@@ -72,21 +73,31 @@ Keep the input alive and unchanged while using matches and ranges.
 
 ## Scope and platforms
 
-Patterns use byte semantics with ASCII character classes. The engine supports
-lazy repetition (`.*?`), word boundaries (`\b`) and case-insensitive groups
-(`(?i:...)`). Backreferences and lookaround are unsupported.
-For Unicode properties and simple case folding, use
-[`rexc::unicode::regex<P>`](include/rexc/unicode_static.hh) for fixed
-patterns or [`rexc::unicode::compile`](include/rexc/unicode.hh) for runtime patterns. See the
-[syntax and limits](docs/api.md#pattern-syntax) before porting patterns.
+Dot matches a Unicode scalar except LF. Word boundaries, shorthand classes
+and simple case folding use Unicode rules. Offsets still count bytes.
+Backreferences and lookaround are unsupported.
+
+```cpp
+#include <rexc/rexc.hh>
+
+int main() {
+  static_assert(rexc::regex<".">.test("猫"));
+  static_assert(!rexc::bytes::regex<".">.test("猫"));
+  static_assert(rexc::regex<R"(\w+)">.contains("!猫!"));
+}
+```
+
+For the previous byte semantics, use `rexc::bytes::regex<P>` and
+`rexc::bytes::compile(pattern)`. Include only `<rexc/bytes.hh>` to skip the
+Unicode tables. See [syntax and limits](docs/api.md#pattern-syntax).
 
 The optional native JIT targets ARM64 and x86-64 on macOS and Linux.
-It accelerates full matches, fixed-width candidate checks, deterministic
+On eligible byte plans it accelerates full matches, fixed-width candidate checks, deterministic
 capture sequences and recurring search loops. Large dynamic expressions
-fall back to a bounded worklist. See [UTF-8 mode](docs/api.md#utf-8-mode)
-for code point matching and validation rules.
+fall back to a bounded worklist. See [Unicode properties](docs/api.md#unicode-properties)
+for code point matching and malformed input.
 WebAssembly uses the portable engine with optional SIMD128. For a one-off
-pattern, use `rexc::compile(pattern, rexc::Backend::portable)`. For repeated
+pattern, use `rexc::compile(pattern, rexc::Backend::no_jit)`. For repeated
 checks, compile once and reuse the result. Use `re->jit_status()` to see
 which backend is available and why native compilation might have fallen back.
 

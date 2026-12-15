@@ -92,34 +92,24 @@ struct ScalarSingle {
       }
   }
 
-  template <class Emit, class Fallback>
-  size_t each(const detail::Program& p, const Alphabet& a, View s, Emit& emit,
-              Fallback fallback) {
-    std::call_once(once, [&] { build(p, a); });
-    if (ids.empty()) return 0;
-    size_t pos = 0;
-    while (pos < s.size()) {
-      if (exception < 128 && s.size() - pos >= 32 &&
-          detail::FixedMask::ascii_block(s.data() + pos) &&
-          (exception < 0 || !std::memchr(s.data() + pos, exception, 31))) {
-        for (size_t j = 0; j < 31; ++j) emit(s.substr(pos + j, 1));
-        pos += 31;
-        continue;
-      }
-      auto end = pos;
-      int c = utf8::impl::scalar(s, end);
-      if (c < 0) return pos;
-      auto longer = classes[ids[c]].longer;
-      if (longer && end < s.size()) {
-        auto at = end;
-        int next = utf8::impl::scalar(s, at);
-        if (next < 0) return pos;
-        if (longer & classes[ids[next]].bits) end = fallback(pos);
-      }
-      emit(s.substr(pos, end - pos));
-      pos = end;
+  size_t next(View s, size_t pos, size_t& remaining) const {
+    if (exception < 128 && s.size() - pos >= 32 &&
+        detail::FixedMask::ascii_block(s.data() + pos) &&
+        (exception < 0 || !std::memchr(s.data() + pos, exception, 31))) {
+      // Consume the first lane now and leave the last for lookahead.
+      remaining = 30;
+      return pos + 1;
     }
-    return pos;
+    auto end = pos;
+    int c = utf8::impl::scalar(s, end);
+    if (c < 0) return pos;
+    auto longer = classes[ids[c]].longer;
+    if (longer && end < s.size()) {
+      auto at = end;
+      int following = utf8::impl::scalar(s, at);
+      if (following < 0 || (longer & classes[ids[following]].bits)) return pos;
+    }
+    return end;
   }
 };
 

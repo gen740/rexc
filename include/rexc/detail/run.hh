@@ -414,18 +414,35 @@ struct RangeCursor : LiteralCursor {};
 
 template <class Regex>
 struct Range {
+ private:
+  friend Regex;
+  constexpr Range() = default;
+
+  constexpr Range(const Regex& re, View s) : regex(re), text(s) {}
+
   // A proven miss needs no copy of the compiled expression.
   std::optional<Regex> regex;
   View text;
 
+ public:
   struct Iterator {
     using value_type = decltype(regex->match(text));
     using difference_type = std::ptrdiff_t;
     using iterator_concept = std::input_iterator_tag;
+
+   private:
+    friend struct Range;
+
+    constexpr Iterator(const Range* r, std::nullopt_t) : range(r) {}
+
+    template <class First>
+    constexpr Iterator(const Range* r, First first) : range(r), current(first) {}
+
     const Range* range;
     std::optional<value_type> current;
     RangeCursor<Regex> cursor{};
 
+   public:
     constexpr const value_type& operator*() const { return *current; }
 
     constexpr bool operator==(std::default_sentinel_t) const {
@@ -433,6 +450,8 @@ struct Range {
     }
 
     [[gnu::always_inline]] constexpr Iterator& operator++() {
+      if constexpr (requires { cursor.drain(current); })
+        if (cursor.drain(current)) return *this;
       View s = range->text, v = current->view();
       size_t end = s.empty() ? 0 : size_t(v.data() - s.data()) + v.size();
       if (v.empty() && end == s.size())
@@ -453,7 +472,13 @@ struct Range {
 
  public:
   [[gnu::always_inline]] constexpr Iterator begin() const {
-    if (!regex) return {this, {}};
+    if (!regex) return {this, std::nullopt};
+
+    if constexpr (requires(Iterator& it) { regex->first(text, it.cursor); }) {
+      Iterator it{this, std::nullopt};
+      it.current.emplace(regex->first(text, it.cursor));
+      return it;
+    }
 
     // Construct directly in the optional storage, even for a large match.
     struct First {
@@ -465,6 +490,19 @@ struct Range {
     };
 
     return {this, First{this}};
+  }
+
+  [[nodiscard]] constexpr size_t count() const {
+    if (!regex) return 0;
+    if constexpr (requires { regex->bulk_count(text); })
+      if (auto n = regex->bulk_count(text)) return *n;
+    size_t total = 0;
+    for (auto it = begin(); it != end(); ++it) {
+      if constexpr (requires { it.cursor.empty_tail; })
+        if (it.cursor.empty_tail) return total + it.cursor.empty_tail;
+      ++total;
+    }
+    return total;
   }
 
   constexpr std::default_sentinel_t end() const { return {}; }

@@ -62,10 +62,8 @@ struct FixedPair {
     return true;
   }
 
-  template <class F>
-  void each(const Program& p, const unsigned char* table, View s,
-            F& emit) const {
-    if (s.size() < length) return;
+  Capture search(const Program& p, const unsigned char* table, View s) const {
+    if (s.size() < length) return {};
     if (length == 1) {
       for (size_t i = 0; i < s.size();) {
         size_t take = 0;
@@ -79,22 +77,21 @@ struct FixedPair {
             break;
           }
         }
-        if (take) emit(s.substr(i, take));
-        i += take ? take : 1;
+        if (take) return s.substr(i, take);
+        ++i;
       }
-      return;
+      return {};
     }
     size_t pos = 0, last = s.size() - length;
     if (length == 2) {
       while (pos <= last) {
         unsigned a = table[(unsigned char)s[pos]];
         if (a & (table[(unsigned char)s[pos + 1]] >> 2)) {
-          emit(s.substr(pos, 2));
-          pos += 2;
+          return s.substr(pos, 2);
         } else
           ++pos;
       }
-      return;
+      return {};
     }
     auto check = [&](size_t i) {
       for (int pc : heads) {
@@ -146,8 +143,7 @@ struct FixedPair {
       for (; bits; bits &= bits - 1) {
         size_t i = base + std::countr_zero(bits) / scale;
         if (i >= pos && check(i)) {
-          emit(s.substr(i, length));
-          pos = i + length;
+          return s.substr(i, length);
         }
       }
       pos = std::max(pos, base + width);
@@ -155,11 +151,11 @@ struct FixedPair {
 #endif
     while (pos <= last) {
       if (check(pos)) {
-        emit(s.substr(pos, length));
-        pos += length;
+        return s.substr(pos, length);
       } else
         ++pos;
     }
+    return {};
   }
 };
 

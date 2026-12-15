@@ -7,7 +7,7 @@
 #include <random>
 #include <rexc/detail/jit_arm64.hh>
 #include <rexc/detail/jit_x86.hh>
-#include <rexc/utf8.hh>
+#include <rexc/detail/utf8.hh>
 #include <string>
 
 namespace {
@@ -132,7 +132,7 @@ void compare(const R& re, const Program& p, View s, bool utf = false) {
     if (mode == Mode::full && re.test(s) != bool(out[0])) fail("test", s);
     auto m = mode == Mode::full     ? re.match(s)
              : mode == Mode::prefix ? re.prefix(s)
-                                    : re.search_from(s, start);
+                                    : re.search(s, start);
     for (size_t i = 0; i < p.names.size(); ++i) {
       if (out[i] != m[i] || (out[i] && out[i]->data() != m[i]->data()))
         fail("span", s);
@@ -143,7 +143,7 @@ void compare(const R& re, const Program& p, View s, bool utf = false) {
 
 void exercise(std::string pat) {
   pattern = std::move(pat);
-  auto result = rexc::compile(pattern);
+  auto result = rexc::bytes::compile(pattern);
   Compiler c{pattern, true};
   try {
     c.parse();
@@ -230,7 +230,7 @@ int main(int argc, char** argv) {
   }
   for (auto bad : {"(", "[", "(*", "a{999999999999}", "(?<x>a)(?<x>b)", "\\1",
                    "(?:a{16384}){16384}", "(?:(?:){16000}){16000}"}) {
-    if (rexc::compile(bad)) std::abort();
+    if (rexc::bytes::compile(bad)) std::abort();
     exercise(bad);
   }
   for (auto atom : {"a", "😀", "[ぁ-ん]", "[一-龯]", ".", "\xc0\x80",

@@ -9,7 +9,7 @@ int main() {
   View pattern = "(?:a|b|cd)*abcd";
   auto p = Compiler{pattern}.build();
   Parallel d(p);
-  auto re = rexc::compile(pattern);
+  auto re = rexc::bytes::compile(pattern);
   std::string text;
   for (int i = 0; i < 32768; ++i) text += "abcd";
   for (int i = 0; i < 384; ++i) {

@@ -1,7 +1,7 @@
 #include <array>
 #include <chrono>
 #include <iostream>
-#include <rexc/rexc.hh>
+#include <rexc/bytes.hh>
 
 using namespace std::literals;
 
@@ -28,8 +28,8 @@ void measure(std::string_view label, F fn) {
 int main() {
   constexpr rexc::Literal pattern =
       R"((?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2}))";
-  constexpr auto date = rexc::regex<pattern>;
-  auto dynamic = rexc::compile(pattern.view());
+  constexpr auto date = rexc::bytes::regex<pattern>;
+  auto dynamic = rexc::bytes::compile(pattern.view());
   if (!dynamic) return 1;
   std::cout << "native DFA " << dynamic->jit_enabled() << '\n';
   measure("static test", [&](auto s) { return date.test(s); });

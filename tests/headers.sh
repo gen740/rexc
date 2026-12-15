@@ -3,10 +3,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build/headers
-for header in static dynamic rexc utf8_static utf8_dynamic utf8 unicode_static; do
+for header in static dynamic rexc bytes; do
   api=rexc
-  if [[ $header == unicode_static ]]; then api=rexc::unicode; fi
-  if [[ $header == utf8* ]]; then api=rexc::utf8; fi
+  if [[ $header == bytes ]]; then api=rexc::bytes; fi
   {
     echo "#include <rexc/$header.hh>"
     echo "namespace api = $api;"
@@ -23,6 +22,7 @@ for header in static dynamic rexc utf8_static utf8_dynamic utf8 unicode_static; 
   case $header in
     *static) forbidden='rexc/(dynamic|detail/(compiled|jit[^/ ]*))\.hh' ;;
     *dynamic) forbidden='rexc/(static|detail/static_plan)\.hh' ;;
+    bytes) forbidden='rexc/(static|dynamic|detail/unicode[^/ ]*)\.hh' ;;
     *) continue ;;
   esac
   if grep -E "$forbidden" "$deps"; then

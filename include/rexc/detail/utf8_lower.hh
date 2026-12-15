@@ -36,6 +36,56 @@ constexpr size_t boundary(View s, size_t i) {
   return i;
 }
 
+// Valid UTF-8 literals are self-synchronizing. A union of nonempty
+// literal strings has exactly the same byte spans in both alphabets.
+constexpr bool literal_union(View s) {
+  if (s.empty() || !valid(s)) return false;
+  for (;;) {
+    bool wrapped = s.starts_with("(?:");
+    if (wrapped) s.remove_prefix(3);
+    auto i = s.find_first_of(R"(\^$.*+?[]{}()|)");
+    if (i == 0) return false;
+    if (i == View::npos) return !wrapped;
+    s.remove_prefix(i);
+    if (wrapped) {
+      if (!s.starts_with(")")) return false;
+      s.remove_prefix(1);
+      if (s.empty()) return true;
+    }
+    if (!s.starts_with("|") || s.size() == 1) return false;
+    s.remove_prefix(1);
+  }
+}
+
+// Only nonempty, capture-free ranges can reuse byte iteration verbatim.
+// A small positive interval cannot include overlong encodings, surrogates
+// or partial scalars. Leave negation, escapes and set algebra to the parser.
+enum class RangePath { scalar, ascii, lower };
+
+constexpr RangePath range_path(View pattern) {
+  if (!pattern.starts_with('[')) return RangePath::scalar;
+  if (pattern.ends_with('+')) pattern.remove_suffix(1);
+  if (!pattern.ends_with(']') || pattern.size() < 5 || pattern.size() > 11)
+    return RangePath::scalar;
+  pattern.remove_suffix(1);
+  size_t i = 1;
+  int lo = scalar(pattern, i);
+  if (lo < 0 || i >= pattern.size() || pattern[i++] != '-' ||
+      i >= pattern.size())
+    return RangePath::scalar;
+  int hi = scalar(pattern, i);
+  if (i != pattern.size() || hi < lo) return RangePath::scalar;
+  if (hi < 128) {
+    constexpr View special = R"([]^\-&)";
+    return special.find(char(lo)) == View::npos &&
+                   special.find(char(hi)) == View::npos
+               ? RangePath::ascii
+               : RangePath::scalar;
+  }
+  if (lo < 128 || hi - lo > 128) return RangePath::scalar;
+  return RangePath::lower;
+}
+
 struct DynamicBytes {
   std::vector<char> bytes{};
   std::vector<size_t> offsets{};

@@ -1,4 +1,5 @@
 #pragma once
+#include "delimited.hh"
 #include "fixed_mask.hh"
 #include "unicode_set.hh"
 #include "word_runs.hh"
@@ -47,17 +48,20 @@ struct ScalarWords {
     return c >= 0 && (c < 2048 ? table[c] : word(c));
   }
 
+  bool ascii_only(View s) const {
+    if (minimum < 8 || s.size() < 32) return false;
+    size_t i = 0;
+    while (s.size() - i >= 32 && detail::FixedMask::ascii_block(s.data() + i))
+      i += 32;
+    while (i < s.size() && static_cast<unsigned char>(s[i]) < 128) ++i;
+    return i == s.size();
+  }
+
   template <class F>
   void each(View s, size_t pos, F emit) const {
-    if (!pos && minimum >= 8 && s.size() >= 32) {
-      size_t i = 0;
-      while (s.size() - i >= 32 && detail::FixedMask::ascii_block(s.data() + i))
-        i += 32;
-      while (i < s.size() && static_cast<unsigned char>(s[i]) < 128) ++i;
-      if (i == s.size()) {
-        detail::WordRuns::each(s, minimum, emit);
-        return;
-      }
+    if (!pos && ascii_only(s)) {
+      detail::WordRuns::each(s, minimum, emit);
+      return;
     }
     bool skip = false;
     if (pos) {
@@ -164,15 +168,16 @@ struct WordAlternatives {
     return true;
   }
 
-  template <class F>
-  void each(const Alphabet& a, View s, F emit) const {
-    size_t start = 0, width = 0;
+  detail::Capture next(const Alphabet& a, View s, size_t pos,
+                       size_t& id_out) const {
+    size_t start = pos, width = 0;
     bool valid = true;
-    auto finish = [&](size_t end) {
-      if (valid && width < group.size() && group[width])
-        emit(s.substr(start, end - start), group[width]);
+    auto finish = [&](size_t end) -> detail::Capture {
+      if (!valid || width >= group.size() || !group[width]) return {};
+      id_out = group[width];
+      return s.substr(start, end - start);
     };
-    for (size_t pos = 0; pos < s.size();) {
+    while (pos < s.size()) {
       auto at = pos;
       int c = static_cast<unsigned char>(s[pos]);
       if (c < 128)
@@ -188,14 +193,14 @@ struct WordAlternatives {
       else if (ScalarWords::member(c))
         valid = false;
       else {
-        finish(at);
+        if (auto hit = finish(at)) return hit;
         width = 0;
         valid = true;
         if (c < 0) pos = at + 1;
         start = pos;
       }
     }
-    finish(s.size());
+    return finish(s.size());
   }
 };
 

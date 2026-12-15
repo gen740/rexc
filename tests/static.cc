@@ -3,7 +3,7 @@
 #endif
 #include <algorithm>
 #include <cassert>
-#include <rexc/static.hh>
+#include <rexc/detail/bytes_static.hh>
 
 using rexc::detail::SpanPlan;
 static_assert(SpanPlan(rexc::detail::program<rexc::Literal{"([ab]*?)+!"}>)
@@ -14,24 +14,24 @@ static_assert(SpanPlan(rexc::detail::program<rexc::Literal{"(a|)*b"}>).kind ==
               SpanPlan::before_last);
 static_assert(SpanPlan(rexc::detail::program<rexc::Literal{"(.*)!(.*)"}>).kind ==
               SpanPlan::fallback);
-static_assert(rexc::regex<"([ab]*?)+!">.match("abba!")[1] == "abba");
-static_assert(!rexc::regex<"(a+)|(b+)">.match("bb")[1]);
-static_assert(rexc::regex<"(a|)*b">.match("b")[1] == "");
-static_assert(rexc::regex<"(a|)*b">.match("aab")[1] == "a");
+static_assert(rexc::bytes::regex<"([ab]*?)+!">.match("abba!")[1] == "abba");
+static_assert(!rexc::bytes::regex<"(a+)|(b+)">.match("bb")[1]);
+static_assert(rexc::bytes::regex<"(a|)*b">.match("b")[1] == "");
+static_assert(rexc::bytes::regex<"(a|)*b">.match("aab")[1] == "a");
 
 // '!' and 'a' use bit 33 of different 64-bit class words.
-static_assert(!rexc::regex<"(a*?)(b+?)!">.match("ba"));
-static_assert(rexc::regex<"(a*?)(b+?)!">.match("b!")[2] == "b");
-static_assert(!rexc::regex<"(a*)(b+)!">.match("ba"));
-static_assert(rexc::regex<"(a*)(b+)!">.match("aabb!")[1] == "aa");
+static_assert(!rexc::bytes::regex<"(a*?)(b+?)!">.match("ba"));
+static_assert(rexc::bytes::regex<"(a*?)(b+?)!">.match("b!")[2] == "b");
+static_assert(!rexc::bytes::regex<"(a*)(b+)!">.match("ba"));
+static_assert(rexc::bytes::regex<"(a*)(b+)!">.match("aabb!")[1] == "aa");
 
-constexpr auto date = rexc::regex<R"((?<year>\d{4})-\d{2}-\d{2})">;
+constexpr auto date = rexc::bytes::regex<R"((?<year>\d{4})-\d{2}-\d{2})">;
 static_assert(rexc::match(date, "2026-12-14").group<"year">() == "2026");
-static_assert(rexc::test(rexc::regex<"">, ""));
-static_assert(rexc::search(rexc::regex<"a|bc">, "xbc").view() == "bc");
-static_assert(rexc::prefix(rexc::regex<"a+">, "aa!").view() == "aa");
+static_assert(rexc::test(rexc::bytes::regex<"">, ""));
+static_assert(rexc::search(rexc::bytes::regex<"a|bc">, "xbc").view() == "bc");
+static_assert(rexc::prefix(rexc::bytes::regex<"a+">, "aa!").view() == "aa");
 // Exercise both compact and expanded capture storage.
-constexpr auto many = rexc::regex<
+constexpr auto many = rexc::bytes::regex<
     "()()()()()()()()()()()()()()()()"
     "()()()()()()()()()()()()()()()()(?<tail>a+)">;
 static_assert(many.search("!aaa")[33] == "aaa");
@@ -47,28 +47,28 @@ constexpr auto maximum = [] {
   pattern[513] = '+';
   return rexc::Literal{pattern};
 }();
-static_assert(rexc::regex<maximum>.capture_count() == 256);
-constexpr auto branches = rexc::regex<
+static_assert(rexc::bytes::regex<maximum>.capture_count() == 256);
+constexpr auto branches = rexc::bytes::regex<
     "()()()()()()()()()()()()()()()()"
     "()()()()()()()()()()()()()()()()(a{130}|b{130})">;
 static_assert(branches.capture_count() == 33);
 
-static_assert(rexc::regex<"()()()()()()()()()()()()()()()()"
+static_assert(rexc::bytes::regex<"()()()()()()()()()()()()()()()()"
                           "()()()()()()()()()()()()()()()()">.match("")[32]);
-static_assert(!rexc::regex<"a{255}">.test(""));
-static_assert(!rexc::regex<"a{256}">.test("x"));
-static_assert(rexc::regex<"(?m)^(foo)$">.search("x\nfoo\ny")[1] == "foo");
-static_assert(!rexc::regex<"(?m)^foo$">.test("x\nfoo"));
+static_assert(!rexc::bytes::regex<"a{255}">.test(""));
+static_assert(!rexc::bytes::regex<"a{256}">.test("x"));
+static_assert(rexc::bytes::regex<"(?m)^(foo)$">.search("x\nfoo\ny")[1] == "foo");
+static_assert(!rexc::bytes::regex<"(?m)^foo$">.test("x\nfoo"));
 constexpr auto generated = [] {
   char text[161]{};
   std::fill_n(text, 160, 'a');
   return rexc::Literal{text};
 }();
-static_assert(rexc::regex<generated>.test(generated.view()));
+static_assert(rexc::bytes::regex<generated>.test(generated.view()));
 
 static_assert([] {
   int count = 0;
-  for (auto m : rexc::find_all(rexc::regex<"[0-9]+">, "a12b34"))
+  for (auto m : rexc::find_all(rexc::bytes::regex<"[0-9]+">, "a12b34"))
     count += m.view().size();
   return count == 4;
 }());
@@ -89,20 +89,20 @@ void check_table() {
 }
 
 // Full-span capture recipes must preserve empty and nested groups.
-constexpr auto envelope = rexc::regex<R"((?s)^(..)(.*)()(.)$)">;
+constexpr auto envelope = rexc::bytes::regex<R"((?s)^(..)(.*)()(.)$)">;
 static_assert(envelope.search("ab\ncd")[2] == "\nc");
 static_assert(envelope.prefix("abc")[3] == "");
-static_assert(!envelope.test("ab") && !envelope.search_from("abc", 1));
-static_assert(!rexc::regex<"^((aaa)|(aa))$">.search("aaaa"));
-static_assert(rexc::regex<"^a{2,5}$">.test("aaa"));
-constexpr auto fields = rexc::regex<R"(^([a-z]+)(?:\t(.+))?$)">;
+static_assert(!envelope.test("ab") && !envelope.search("abc", 1));
+static_assert(!rexc::bytes::regex<"^((aaa)|(aa))$">.search("aaaa"));
+static_assert(rexc::bytes::regex<"^a{2,5}$">.test("aaa"));
+constexpr auto fields = rexc::bytes::regex<R"(^([a-z]+)(?:\t(.+))?$)">;
 static_assert(fields.search("ab\tx")[2] == "x");
 static_assert(!fields.search("ab")[2] && !fields.search("ab\t"));
-static_assert(!fields.search_from("ab", 1));
-static_assert(!rexc::regex<"^(a+)(a+)">.match("a"));
-static_assert(rexc::regex<"^(a+)(a+)">.match("aaa")[1] == "aa");
-static_assert(!rexc::regex<"^(a+)">.match("aaa!"));
-static_assert(rexc::regex<"^(a+)">.prefix("aaa!")[1] == "aaa");
+static_assert(!fields.search("ab", 1));
+static_assert(!rexc::bytes::regex<"^(a+)(a+)">.match("a"));
+static_assert(rexc::bytes::regex<"^(a+)(a+)">.match("aaa")[1] == "aa");
+static_assert(!rexc::bytes::regex<"^(a+)">.match("aaa!"));
+static_assert(rexc::bytes::regex<"^(a+)">.prefix("aaa!")[1] == "aaa");
 static_assert(rexc::detail::program<rexc::Literal{"abcdefgh"}>.rows.empty());
 
 // Compare the optimized static entry points to ordered NFA execution,
@@ -110,7 +110,7 @@ static_assert(rexc::detail::program<rexc::Literal{"abcdefgh"}>.rows.empty());
 template <rexc::Literal P>
 void check_spans() {
   using namespace rexc::detail;
-  constexpr auto re = rexc::regex<P>;
+  constexpr auto re = rexc::bytes::regex<P>;
   auto p = Compiler{P.view()}.build();
   std::vector<size_t> banks(4 * p.code.size() * p.names.size());
   constexpr char alphabet[] = {'a', 'b', '\t', '\n', '!'};
@@ -131,30 +131,30 @@ void check_spans() {
     check(Mode::full, 0, re.match(s));
     check(Mode::prefix, 0, re.prefix(s));
     check(Mode::search, 0, re.search(s));
-    check(Mode::search, 1, re.search_from(s, 1));
+    check(Mode::search, 1, re.search(s, 1));
   }
 }
 
 static_assert(
-    rexc::regex<"^[ab]{33}$">.match("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+    rexc::bytes::regex<"^[ab]{33}$">.match("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
 static_assert(
-    !rexc::regex<"^[ab]{33}$">.search("baaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+    !rexc::bytes::regex<"^[ab]{33}$">.search("baaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
 static_assert(
-    rexc::regex<R"(\b(alpha|beta|gamma|delta)\b)">.search("!beta")[1] == "beta");
+    rexc::bytes::regex<R"(\b(alpha|beta|gamma|delta)\b)">.search("!beta")[1] == "beta");
 
 int main() {
-  constexpr auto bounded = rexc::regex<R"(^((aaa)|(aa))$)">;
+  constexpr auto bounded = rexc::bytes::regex<R"(^((aaa)|(aa))$)">;
   assert(bounded.find_all("a").begin() == std::default_sentinel);
   assert(bounded.find_all("aaaaaa").begin() == std::default_sentinel);
   assert((*bounded.find_all("aa").begin())[3] == "aa");
   check_spans<R"(.*[^a]|a)">();
   check_spans<R"([ab]*a|[^a])">();
   {
-    constexpr auto greedy = rexc::regex<R"([ab]*a|[^a])">;
+    constexpr auto greedy = rexc::bytes::regex<R"([ab]*a|[^a])">;
     constexpr std::string_view text = "babb!bbaab!aaa";
     size_t pos = 0;
     for (auto m : greedy.find_all(text)) {
-      auto next = greedy.search_from(text, pos);
+      auto next = greedy.search(text, pos);
       assert(m.view() == next.view() && m.view().data() == text.data() + pos);
       pos += m.view().size();
     }
@@ -166,15 +166,15 @@ int main() {
   check_spans<R"(^((a|aa)+)(b*?)$)">();
   check_spans<R"(^((a|)+)(b*)$)">();
   check_spans<R"(^([^!]+)!(.*?)(b*)$)">();
-  constexpr auto all_lines = rexc::regex<R"((?m)^.*$)">;
-  constexpr auto nonempty = rexc::regex<R"((?m)^.+$)">;
-  static_assert(all_lines.search_from("xy\n\nz", 1).view().empty());
-  static_assert(all_lines.search_from("xy\n", 3));
-  static_assert(!all_lines.search_from("xy\n", 4));
-  static_assert(nonempty.search_from("xy\n\nz\r\n", 1).view() == "z\r");
+  constexpr auto all_lines = rexc::bytes::regex<R"((?m)^.*$)">;
+  constexpr auto nonempty = rexc::bytes::regex<R"((?m)^.+$)">;
+  static_assert(all_lines.search("xy\n\nz", 1).view().empty());
+  static_assert(all_lines.search("xy\n", 3));
+  static_assert(!all_lines.search("xy\n", 4));
+  static_assert(nonempty.search("xy\n\nz\r\n", 1).view() == "z\r");
   static_assert(!nonempty.search("\n\n"));
   auto record = std::string(200, 'a') + "!b";
-  auto fields_hit = rexc::regex<R"(^([^!]+)!(.*?)(b*)$)">.search(record);
+  auto fields_hit = rexc::bytes::regex<R"(^([^!]+)!(.*?)(b*)$)">.search(record);
   assert(fields_hit[1]->size() == 200 && fields_hit[2] == "" &&
          fields_hit[3] == "b");
 
@@ -183,7 +183,7 @@ int main() {
   check_spans<R"((a+)!(b+))">();
   check_spans<R"(\b(a|bb|ab|baa|abab|aabb)\b)">();
   {
-    constexpr auto fixed = rexc::regex<"[ab]{65}">;
+    constexpr auto fixed = rexc::bytes::regex<"[ab]{65}">;
     std::array<char, 131> data;
     data.fill('a');
     std::string_view s(data.data(), data.size());
@@ -194,22 +194,22 @@ int main() {
       assert(!fixed.match(s.substr(0, 65)));
       data[i] = 'a';
     }
-    assert(!fixed.search_from(s, 132));
+    assert(!fixed.search(s, 132));
   }
-  assert(rexc::regex<maximum>.match("aa")[256] == "");
+  assert(rexc::bytes::regex<maximum>.match("aa")[256] == "");
   // Exercise the frozen instruction path beyond the compact DFA bitset.
   char run[258];
   std::fill_n(run, 258, 'a');
   run[0] = '!';
   run[257] = 'b';
-  constexpr auto wide = rexc::regex<"(a{256})(b?)">;
+  constexpr auto wide = rexc::bytes::regex<"(a{256})(b?)">;
   std::string_view text(run, 258);
   assert(wide.test(text.substr(1)) && !wide.test(text));
   assert(wide.prefix(text.substr(1))[1] == text.substr(1, 256));
-  assert(wide.search(text)[2] == "b" && !wide.search_from(text, 2));
-  assert(!wide.search_from(text, text.size() + 1));
+  assert(wide.search(text)[2] == "b" && !wide.search(text, 2));
+  assert(!wide.search(text, text.size() + 1));
   size_t lines = 0;
-  for (auto m : rexc::regex<"(?m)^([ab]+)$">.find_all("a\nx\nab\nb")) {
+  for (auto m : rexc::bytes::regex<"(?m)^([ab]+)$">.find_all("a\nx\nab\nb")) {
     assert(m[1] == m.view());
     ++lines;
   }
@@ -220,10 +220,10 @@ int main() {
          std::string_view(repeated, 130));
   assert(!branches.test({repeated, 131}));
   // Fixed lead count, variable byte width and overlapping candidate starts.
-  constexpr auto tail = rexc::regex<R"((?m)a(?:a|\xc2[\x80-\xbf])([xy])$)">;
+  constexpr auto tail = rexc::bytes::regex<R"((?m)a(?:a|\xc2[\x80-\xbf])([xy])$)">;
   static_assert(tail.search("aaaax")[1] == "x");
   static_assert(tail.search("a¢y")[1] == "y");
-  static_assert(!tail.search_from("a¢y", 1));
+  static_assert(!tail.search("a¢y", 1));
   static_assert(!tail.search("a\x80\x80x"));
   static_assert(tail.search("a\x80\x80xaaay").view() == "aay");
   check_spans<R"([ab]{0,2}(ab|a|b))">();

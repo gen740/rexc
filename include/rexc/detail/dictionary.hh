@@ -205,39 +205,20 @@ class Dictionary {
     return result;
   }
 
-  template <class F>
-  void each(View text, F emit) const {
-    size_t pos = 0;
-    while (pos < text.size()) {
-      if (!pairs.empty()) {
-        if (text.size() - pos < 2) break;
-        auto q = fast_pair(text[pos], text[pos + 1]);
-        if (!q) {
-          ++pos;
-          continue;
-        }
-        int best = 0;
-        for (size_t j = pos + 2;; ++j) {
-          if (nodes[q].priority &&
-              (!best || nodes[q].priority < nodes[best].priority))
-            best = q;
-          if (!nodes[q].child || j == text.size()) break;
-          q = edge(q, text[j]);
-          if (!q) break;
-        }
-        if (!best) {
-          ++pos;
-          continue;
-        }
-        emit(text.substr(pos, nodes[best].depth));
-        pos += nodes[best].depth;
-      } else {
-        auto span = run(text, Mode::search, pos);
-        if (!span) break;
-        emit(*span);
-        pos = size_t(span->data() - text.data()) + span->size();
+  Capture paired(View text, size_t pos) const {
+    for (; pos + 1 < text.size(); ++pos) {
+      auto q = fast_pair(text[pos], text[pos + 1]);
+      int best = 0;
+      for (size_t j = pos + 2; q; ++j) {
+        if (nodes[q].priority &&
+            (!best || nodes[q].priority < nodes[best].priority))
+          best = q;
+        if (!nodes[q].child || j == text.size()) break;
+        q = edge(q, text[j]);
       }
+      if (best) return text.substr(pos, nodes[best].depth);
     }
+    return {};
   }
 
   Capture indexed(View text, size_t pos) const {
@@ -270,6 +251,7 @@ class Dictionary {
   }
 
   Capture run(View text, Mode mode, size_t pos) const {
+    if (!pairs.empty() && mode == Mode::search) return paired(text, pos);
     if (!dense.empty() && mode == Mode::search) return indexed(text, pos);
     if (single_lead >= 0 && mode == Mode::search) {
       pos = sparse_byte(text, pos, char(single_lead));

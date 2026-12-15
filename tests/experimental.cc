@@ -13,7 +13,7 @@ int main() {
   for (auto pattern : {"", "a+b*", "a[^!]*!", "(?:a|b|cd)*abcd",
                        R"(^\b[a-z]+\b$)", R"(a[\x80-\xff]*b)"}) {
     LoopDfa loop(pattern);
-    auto ref = rexc::compile(pattern, rexc::Backend::portable);
+    auto ref = rexc::bytes::compile(pattern, rexc::Backend::no_jit);
     assert(ref);
 #if (defined(__SSSE3__) || (defined(__aarch64__) && defined(__ARM_NEON) && \
                             defined(__AARCH64EL__))) &&                    \
@@ -69,7 +69,7 @@ int main() {
     for (auto pat :
          {"(a+):([bc]*)", "([^:]+):([^!]+)!", "(a*)(b+)", "((a+):([bc]+))"}) {
       TaggedDfa tags(pat);
-      auto re = rexc::compile(pat);
+      auto re = rexc::bytes::compile(pat);
       for (int i = 0; i < 1024; ++i) {
         auto s = std::string(i % 20, 'a') + (i % 3 ? ":" : "") +
                  std::string(i % 9, 'b') + (i % 2 ? "" : "!");

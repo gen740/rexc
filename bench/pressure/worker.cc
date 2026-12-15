@@ -12,7 +12,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <iostream>
-#include <rexc/rexc.hh>
+#include <rexc/bytes.hh>
 #include <string>
 
 namespace {
@@ -143,12 +143,12 @@ int run(View engine, View s, bool hit) {
     if (a.matched != hit) return 3;
     std::cout << a.digest << '\n';
   } else if (engine == "rexc dynamic") {
-    auto re = rexc::compile(pattern);
+    auto re = rexc::bytes::compile(pattern);
     if (!re) return 4;
     measure(s, hit, [&](View v) { return run_rexc<K, Search>(*re, v); });
   } else if (engine == "rexc static") {
     measure(s, hit,
-            [](View v) { return run_rexc<K, Search>(rexc::regex<P>, v); });
+            [](View v) { return run_rexc<K, Search>(rexc::bytes::regex<P>, v); });
   }
 #ifndef REXC_ONLY
   else if (engine == "CTRE") {

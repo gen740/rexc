@@ -140,14 +140,6 @@ class Bidirectional {
   }
 
  public:
-  template <class F>
-  void windows(View text, F visit) const {
-    if (inner.radius && text.size() > 4 * inner.radius)
-      inner.windows(text, visit);
-    else
-      visit(text);
-  }
-
   bool build(const Program& p) {
     // A plain ^ after a mandatory byte is unreachable, even when the
     // winning span is subsequently presented as a standalone input.
@@ -224,13 +216,38 @@ class Bidirectional {
     reverse.initial = reverse.intern(key, width);
   }
 
-  // Readers never wait on the cache, including reentrant callbacks.
+  // Readers never wait on the cache.
   // Cache exhaustion falls back once at the current search offset.
   struct Lease {
     std::atomic_flag& flag;
 
     ~Lease() { flag.clear(std::memory_order_release); }
   };
+
+  // A window can contain several hits. Drain it before looking for the
+  // next disjoint window, even when the mandatory pair is very dense.
+  template <class F>
+  Capture next(const Program& p, View text, size_t start, size_t& window_end,
+               F fallback) {
+    Capture out;
+    auto scan = [&](View window) {
+      // A full cache or a concurrent reader only affects this window.
+      if (!search(p, window, 0, out)) out = fallback(window);
+      return bool(out);
+    };
+    if (start < window_end) {
+      if (scan(text.substr(start, window_end - start))) return out;
+      start = window_end;
+    }
+    if (!inner.radius || text.size() - start <= 4 * inner.radius)
+      scan(text.substr(start));
+    else
+      inner.windows(text.substr(start), [&](View window) {
+        window_end = size_t(window.data() - text.data()) + window.size();
+        return scan(window);
+      });
+    return out;
+  }
 
   bool search(const Program& p, View text, size_t start, Capture& out) {
     start = inner.next(text, start);
@@ -241,23 +258,6 @@ class Bidirectional {
     if (busy.test_and_set(std::memory_order_acquire)) return false;
     Lease lease{busy};
     return walk(p, text, start, out);
-  }
-
-  template <class Emit>
-  size_t each(const Program& p, View text, Emit& emit) {
-    if (busy.test_and_set(std::memory_order_acquire)) return 0;
-    Lease lease{busy};
-    size_t start = 0;
-    while (text.size() - start >= p.min_bytes) {
-      auto from = inner.next(text, start);
-      if (from == View::npos) break;
-      Capture result;
-      if (!walk(p, text, from, result)) return start;
-      if (!result) break;
-      start = size_t(result->data() - text.data()) + result->size();
-      emit(*result);
-    }
-    return text.size();
   }
 
  private:

@@ -9,8 +9,9 @@ constexpr auto match(const R& re, std::string_view text) {
 }
 
 template <class R>
-constexpr auto search(const R& re, std::string_view text) {
-  return re.search(text);
+constexpr auto search(const R& re, std::string_view text,
+                      std::size_t offset = 0) {
+  return re.search(text, offset);
 }
 
 template <class R>

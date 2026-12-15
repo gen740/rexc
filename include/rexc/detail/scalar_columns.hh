@@ -68,12 +68,22 @@ struct ScalarColumns {
     return scanner.build(projected);
   }
 
-  template <class F>
-  size_t each(View s, F& emit) {
-    // Copy only when a high byte occurs. Consecutive ASCII bytes have
-    // a common offset adjustment. Endpoints arrive in increasing order.
+  // Project once per iterator. Keep offsets rather than pointers so a
+  // copied iterator can move its string without invalidating a match.
+  struct Cursor {
     std::string bytes;
     std::vector<size_t> cuts;
+    size_t start = 0, delta = 0;
+
+    size_t original(size_t index) {
+      while (delta < cuts.size() && cuts[delta] <= index) ++delta;
+      return index + delta;
+    }
+  };
+
+  bool project(View s, Cursor& cursor) const {
+    auto& bytes = cursor.bytes;
+    auto& cuts = cursor.cuts;
     size_t pos = 0, base = 0;
     while (pos < s.size()) {
       if (s.size() - pos >= 32 &&
@@ -88,7 +98,7 @@ struct ScalarColumns {
       if (bytes.empty()) bytes.reserve(s.size());
       bytes.append(s.substr(base, pos - base));
       int value = utf8::impl::scalar(s, pos);
-      if (value < 0) return 0;
+      if (value < 0) return false;
       unsigned code = 128;
       for (size_t i = 0; i < predicates.size(); ++i)
         if (contains(predicates[i], value)) code |= 1u << i;
@@ -96,20 +106,21 @@ struct ScalarColumns {
       while (cuts.size() < pos - bytes.size()) cuts.push_back(bytes.size());
       base = pos;
     }
-    if (bytes.empty()) return scanner.each(projected, s, emit);
-    bytes.append(s.substr(base));
-    size_t delta = 0;
-    auto original = [&](size_t index) {
-      while (delta < cuts.size() && cuts[delta] <= index) ++delta;
-      return index + delta;
-    };
-    auto translate = [&](View hit) {
-      size_t a = hit.data() - bytes.data();
-      size_t i = original(a);
-      size_t j = original(a + hit.size());
-      emit(s.substr(i, j - i));
-    };
-    return original(scanner.each(projected, bytes, translate));
+    if (!bytes.empty()) bytes.append(s.substr(base));
+    return true;
+  }
+
+  bool next(View s, Cursor& cursor, detail::Capture& hit) {
+    View input = cursor.bytes.empty() ? s : View(cursor.bytes);
+    detail::Capture span;
+    if (!scanner.search(projected, input, cursor.start, span)) return false;
+    if (span) {
+      size_t begin = span->data() - input.data();
+      cursor.start = begin + span->size();
+      size_t i = cursor.original(begin);
+      hit = s.substr(i, cursor.original(cursor.start) - i);
+    }
+    return true;
   }
 };
 

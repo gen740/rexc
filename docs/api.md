@@ -2,19 +2,18 @@
 
 Compile with C++20. Pick the narrowest header that provides the APIs you use.
 
-| Patterns | Byte strings | Lightweight UTF-8 |
-| --- | --- | --- |
-| Fixed at build time | [`<rexc/static.hh>`](../include/rexc/static.hh) | [`<rexc/utf8_static.hh>`](../include/rexc/utf8_static.hh) |
-| Supplied at runtime | [`<rexc/dynamic.hh>`](../include/rexc/dynamic.hh) | [`<rexc/utf8_dynamic.hh>`](../include/rexc/utf8_dynamic.hh) |
-| Both | [`<rexc/rexc.hh>`](../include/rexc/rexc.hh) | [`<rexc/utf8.hh>`](../include/rexc/utf8.hh) |
+| Header | Entry points |
+| --- | --- |
+| [`<rexc/rexc.hh>`](../include/rexc/rexc.hh) | Static and dynamic patterns |
+| [`<rexc/static.hh>`](../include/rexc/static.hh) | `rexc::regex<P>` without runtime compilation or JIT |
+| [`<rexc/dynamic.hh>`](../include/rexc/dynamic.hh) | `rexc::compile(pattern)` without static plans |
+| [`<rexc/bytes.hh>`](../include/rexc/bytes.hh) | Both byte APIs without Unicode tables |
 
-Unicode 16.0 properties and case folding are available separately in
-[`<rexc/unicode_static.hh>`](../include/rexc/unicode_static.hh) for fixed patterns
-and [`<rexc/unicode.hh>`](../include/rexc/unicode.hh) for runtime patterns.
-
-Static headers skip the runtime compiler wrapper and JIT. Dynamic headers
-skip the frozen static plan and template API. Both share the parser,
-matching primitives and free functions.
+**Unicode 16.0 is the default.** Supply UTF-8 in ordinary `char` strings.
+The default headers also expose their byte counterparts under `rexc::bytes`.
+To migrate from the earlier Unicode headers, drop the `unicode::` qualifier
+and include the corresponding default header. For earlier byte semantics,
+add `bytes::` to expression and match types and to pattern creation calls.
 
 All inputs are `std::string_view` values. Offsets and lengths count bytes.
 
@@ -28,7 +27,7 @@ All inputs are `std::string_view` values. Offsets and lengths count bytes.
   `re.error()` returns a `rexc::Error` with a byte offset and diagnostic.
   Copying a compiled `rexc::Regex` shares the compiled program.
 - **Backend** — `rexc::Backend::automatic` is the default. It attempts
-  native code generation when supported. `rexc::Backend::portable` skips
+  native code generation when supported. `rexc::Backend::no_jit` skips
   generation and keeps eligible SIMD scans. `re->jit_enabled()` indicates
   whether native code exists. `re->code_size()` totals the published instructions
   across the full-match verifier, tagged scanner and hot search loops. It may
@@ -57,7 +56,7 @@ continues with the portable backend.
 
 int main(int argc, char** argv) {
   if (argc != 3) return 2;
-  auto re = rexc::compile(argv[1], rexc::Backend::portable);
+  auto re = rexc::compile(argv[1], rexc::Backend::no_jit);
   if (!re) {
     auto err = re.error();
     std::cerr << err.offset << ": " << err.detail << '\n';
@@ -77,15 +76,34 @@ result of a successful call to `rexc::compile`.
 | --- | --- |
 | `re.match(s)` | A match covering the entire input |
 | `re.prefix(s)` | A match starting at the first byte |
-| `re.search(s)` | The leftmost match |
-| `re.search_from(s, offset)` | Start searching at a byte offset, keeping anchors relative to the original input |
+| `re.search(s)` | The leftmost match, with a default byte offset of zero |
+| `re.search(s, offset)` | Start searching at a byte offset, keeping anchors relative to the original input |
 | `re.capture_count()` | Number of capturing groups, excluding group 0 |
 | `re.find_all(s)` | An input range of non-overlapping matches in order |
-| `re.test(s)` or `re(s)` | A Boolean indicating a full match, without computing captures |
+| `re.find_all(s).count()` | Number of matches in the range as `std::size_t`, including empty matches |
+| `re.test(s)` or `re(s)` | A Boolean indicating a full match |
+| `re.contains(s)` | A Boolean indicating a match anywhere |
 
 The free functions `rexc::match(re, s)`, `rexc::prefix(re, s)`,
 `rexc::search(re, s)`, `rexc::find_all(re, s)` and `rexc::test(re, s)` accept
-either kind of expression. A search offset past the end yields no match.
+either kind of expression. Both `re.search(s, offset)` and
+`rexc::search(re, s, offset)` default to byte offset zero. An offset past
+the end yields no match.
+
+Use `count()` when only the number of matches matters. It starts at the
+beginning of the range and leaves existing iterators untouched. The same
+operation works in both modes. Each call computes the
+count again.
+
+```cpp
+#include <rexc/static.hh>
+
+int main() {
+  constexpr auto numbers = rexc::regex<R"(\d+)">;
+  static_assert(numbers.find_all("x=3 y=12").count() == 2);
+  static_assert(rexc::regex<"a*">.find_all("aa!").count() == 3);
+}
+```
 
 ### Captures and lifetimes
 
@@ -120,12 +138,13 @@ int main() {
 
 ### Reusing capture storage
 
-Static matches store all offsets or views inline. A dynamic `rexc::Match`
-stores up to eight groups plus group zero inline. For larger patterns,
-`re->search(text, caps)` reuses a `rexc::Captures` object's storage after
-it has grown to fit. A borrowed result and all its copies become invalid
-when you reuse or destroy `caps`. Each concurrent search needs its own
-scratch object.
+Static matches store views inline. Dynamic matches store up to eight
+groups plus group zero inline. Use `rexc::Captures` with `re.search(s, caps)`
+to reuse Unicode matcher scratch space. The match owns its capture storage
+and still borrows the input. Each concurrent search needs a separate buffer.
+
+The byte engine has its own `rexc::bytes::Captures`. Byte matches can borrow
+capture storage from it. Consume them before reusing or destroying the buffer.
 
 ```cpp
 #include <rexc/dynamic.hh>
@@ -143,25 +162,15 @@ int main() {
 
 ### Visiting dynamic matches
 
-Use `re.contains(text)` for a boolean substring search with either
-`rexc::Regex` or `rexc::unicode::Regex`. It returns the same result as `bool(re.search(text))`.
-`re.test(text)` checks the entire input.
+Use `re.contains(text)` for a boolean substring search in either mode. It returns the same result as `bool(re.search(text))`.
+`re.test(text)` checks the entire input. For example, with pattern `\d+`
+and input `abc123`, `contains` returns true and `test` returns false.
 
-Both dynamic engines provide `re.count_matching_lines(text)`. It returns
-the number of lines for which `contains` succeeds. LF and CRLF terminate
-a line. A final unterminated line counts, an empty input has zero lines,
-and a trailing LF adds no extra line.
-
-The byte-mode `rexc::Regex` also offers two callbacks. Both return `void`
-and visit the same non-overlapping matches as `find_all`.
-
-- `re.for_each_span(text, emit)` calls `emit(std::string_view)` once per
-  whole match. Use this for counting or collecting views. Eligible search
-  plans can skip capture tracking. A saved view borrows the input.
-- `re.for_each_match(text, caps, emit)` passes a match to `emit` and can
-  reuse a `rexc::Captures` buffer across inputs. Consume the groups inside
-  the callback. Save individual string views if needed later. Use a
-  separate buffer for nested or concurrent calls.
+Use `find_all` for both whole matches and captures. Read `m.view()` for
+the matched text and `m[i]` or `m["name"]` for a group. A reference to
+the current match lasts until the iterator advances. Copy the match or
+save individual views to keep them longer. The input must still be alive
+and unchanged.
 
 ```cpp
 #include <rexc/dynamic.hh>
@@ -170,10 +179,11 @@ int main() {
   auto re = rexc::compile(R"((\w+)=(\d+))");
   if (!re) return 1;
   std::size_t bytes = 0;
-  re->for_each_span("x=3 y=12", [&](auto v) { bytes += v.size(); });
-  rexc::Captures caps;
   std::string_view last;
-  re->for_each_match("x=3 y=12", caps, [&](const auto& m) { last = *m[2]; });
+  for (const auto& m : re->find_all("x=3 y=12")) {
+    bytes += m.view().size();
+    last = *m[2];
+  }
   return bytes == 7 && last == "12" ? 0 : 1;
 }
 ```
@@ -187,13 +197,14 @@ of the pattern. For example, `<.*?>` finds `<a>` first in `<a><b>`, while
 For example, with pattern `a|ab` and input `ab`, `prefix` returns `a` and
 `match` returns `ab`.
 
-After an empty match, `find_all` advances by one byte. An empty match at the
+After an empty match, `find_all` advances one scalar in Unicode mode or
+one byte in byte mode. An empty match at the
 end of the input ends the iteration. Anchors always refer to the original
 input.
 
 ## Pattern syntax
 
-Matching operates on bytes. Character shorthands and group names use ASCII.
+Matching operates on Unicode scalars by default. Group names use ASCII.
 Use `a|b` for alternation and `ab` for concatenation.
 
 | Syntax | Meaning |
@@ -201,12 +212,12 @@ Use `a|b` for alternation and `ab` for concatenation.
 | `(?s)` | Let dot match LF |
 | `(?m)` | Also match line boundaries at LF |
 | `(?x)` | Ignore whitespace and `#` comments between terms |
-| `(?i)` | Ignore ASCII case from this point to the end of the enclosing group or pattern |
-| `(?i:...)` | Ignore ASCII case inside this non-capturing group |
-| `\b` | Word boundary between a `\w` byte and a non-word byte or input edge. Inside a class it matches backspace. |
-| `\xHH` | Byte specified by two hexadecimal digits |
+| `(?i)` | Ignore case from this point to the end of the enclosing group or pattern |
+| `(?i:...)` | Ignore case inside this non-capturing group |
+| `\b` | Word boundary between a word character and a non-word character or input edge. Inside a class it matches backspace. |
+| `\xHH` | U+0000–U+00FF, or a raw byte in byte mode |
 | `[[:alpha:]]` | ASCII classes include `alpha`, `alnum`, `digit`, `lower`, `upper` and `space` |
-| `.` | Any byte except LF |
+| `.` | Any scalar or byte except LF |
 | `^`, `$` | Start and end of the input |
 | `[abc]`, `[a-z]`, `[^a-z]` | Character classes, ranges, and negated classes |
 | `\d`, `\w`, `\s` | Digit, word character, and whitespace |
@@ -223,13 +234,13 @@ For example, `a(?i:b)c` matches `aBc` and rejects `aBC`. The unscoped
 boundaries against the original input, so `\bword` cannot match inside
 `sword` even if the search starts at offset 1.
 
-Backreferences, lookahead and lookbehind are unsupported. The byte and
-lightweight UTF-8 APIs use ASCII classes. The [Unicode API](#unicode-properties)
-adds property tables for dynamic expressions.
+Backreferences, lookahead and lookbehind are unsupported. See
+[Unicode properties](#unicode-properties) for supported categories and scripts.
 
 ### Compilation limits
 
-Both compilers allow up to 63 levels of nested parentheses.
+The following limits apply to byte plans. See [Unicode properties](#unicode-properties)
+for scalar storage limits. Both byte compilers allow 63 levels of nested parentheses.
 
 | Resource | Static | Dynamic |
 | --- | ---: | ---: |
@@ -275,43 +286,26 @@ For dynamic patterns, `error().offset` gives the byte offset of a syntax or
 resource-limit error and `error().detail` explains the cause. Static patterns
 are also subject to the C++ compiler's constant evaluation limits.
 
-## UTF-8 mode
+## Byte mode
 
-Include [utf8.hh](../include/rexc/utf8.hh) to opt in. Supply UTF-8 bytes
-in ordinary `char` strings. Matches still borrow the subject.
+Use byte mode for arbitrary binary input or to retain the earlier ASCII
+shorthand classes, word boundaries and case folding. Dot consumes one byte
+except LF. Search offsets may point inside a UTF-8 sequence.
 
 ```cpp
 #include <cassert>
-#include <rexc/utf8.hh>
+#include <rexc/bytes.hh>
 
 int main() {
-  namespace u = rexc::utf8;
-  static_assert(u::regex<".">.test("🦊"));
-  auto re = u::compile("(?<kana>[ぁ-ん]+)");
-  assert(re && re->search("abcあいう🦊")["kana"] == "あいう");
+  static_assert(rexc::bytes::regex<".">.find_all("猫").count() == 3);
+  auto re = rexc::bytes::compile(R"(\w+)");
+  assert(re && !re->contains("猫"));
 }
 ```
 
-- `utf8::regex<P>` and `utf8::Regex` provide `match`, `prefix`, `search`,
-  `search_from`, `test`, `operator()`, `capture_count` and `find_all`.
-  The returned matches keep the usual group accessors.
-- `utf8::compile(pattern, backend)` returns `utf8::Result` with a boolean
-  conversion, `*`, `->` and `error()`. Diagnostics refer to the original
-  pattern's byte offsets. The default backend is automatic.
-- Dot consumes one Unicode scalar except LF. Literals and bracket ranges
-  consume whole scalars. An empty match advances by one scalar during
-  iteration. A starting byte offset inside a character rounds forward.
-  `prefix` validates the returned prefix. `search` and `search_from` validate
-  from byte zero through the end of the first match. Malformed bytes in
-  an unused suffix do not invalidate these results. `test` and `match`
-  require a valid subject throughout. `find_all` validates the entire
-  subject once per traversal, yielding no matches on malformed input.
-- `\xHH` denotes U+0000 through U+00FF. Word boundaries and shorthand
-  classes use ASCII rules. No Unicode properties, normalization, grapheme
-  clusters, inline folding or named classes. Shorthand sets work inside
-  brackets. Both scoped and unscoped `s` and `m` flags are supported.
-  The expansion is capped at 16 KiB and 256 intervals per class. The
-  ordinary compiler's instruction and state limits still apply.
+The earlier lightweight UTF-8 wrapper is internal. When migrating, use
+explicit ASCII ranges such as `[0-9]` if Unicode shorthand classes are too
+broad. Validate separately if you need to reject a malformed subject in full.
 
 ## Experimental execution paths
 
@@ -339,15 +333,15 @@ when a plan is unavailable. See the [measurements](implementation.md#experiments
 ### Fixed patterns
 
 ```cpp
-#include <rexc/unicode_static.hh>
+#include <rexc/static.hh>
 
 int main() {
-  constexpr auto word = rexc::unicode::regex<R"(\b(?<token>\pL+)\b)">;
+  constexpr auto word = rexc::regex<R"(\b(?<token>\pL+)\b)">;
   static_assert(word.search("!猫β").group<"token">() == "猫β");
 }
 ```
 
-`rexc::unicode::regex<P>` supports `match`, `prefix`, `search`, `search_from`,
+`rexc::regex<P>` supports `match`, `prefix`, `search`, `contains`,
 `find_all`, `capture_count`, `test` and the predicate call operator.
 A match supports boolean conversion, `view()`, optional lookup by index
 or name, and `group<I>()` or `group<"name">()`. Group zero is the whole
@@ -357,24 +351,22 @@ returns an empty view from `group` and `std::nullopt` from `operator[]`.
 The compiler freezes the ordered instruction graph and property intervals.
 Search uses fixed storage with a maximum of 65,536 `size_t` words per
 call. Larger scratch requirements produce a compile error. The compiler's
-constant evaluation budget can also limit large expressions. Byte and
-lightweight UTF-8 headers do not load the Unicode database.
-Use the lightweight UTF-8 API when you require whole-subject validation.
+constant evaluation budget can also limit large expressions. The byte-only header omits the Unicode database.
 The property matcher skips malformed bytes during scalar search. An
 explicit raw byte class can consume them.
 
 ### Runtime patterns
 
-Include [unicode.hh](../include/rexc/unicode.hh) for dynamic UTF-8 matching
+Include [dynamic.hh](../include/rexc/dynamic.hh) for dynamic UTF-8 matching
 with Unicode 16.0 properties. Matching returns byte spans into the original
 input. Keep that input alive while reading a match.
 
 ```cpp
 #include <cassert>
-#include <rexc/unicode.hh>
+#include <rexc/dynamic.hh>
 
 int main() {
-  auto re = rexc::unicode::compile(R"((?<name>\p{Greek}+)\s+(\d+))");
+  auto re = rexc::compile(R"((?<name>\p{Greek}+)\s+(\d+))");
   assert(re);
   auto m = re->search("ID αβ １２");
   assert(m && m["name"] == "αβ" && m[2] == "１２");
@@ -383,11 +375,8 @@ int main() {
 
 - `compile` returns a `Result` with boolean conversion, `operator*`,
   `operator->` and `error()`. A `Regex` offers `test`, `operator()`, `match`,
-  `prefix`, `search`, `contains`, `count_matching_lines`, `search_from`, `find_all` and `capture_count`.
-- `for_each_span(text, emit)` passes each matching `std::string_view` to
-  `emit`. `for_each_match(text, emit)` passes a match with captures. Both
-  follow `find_all` order and return `void`.
-  A `Match` offers boolean conversion, `view()` and optional captures
+  `prefix`, `search`, `contains`, `find_all` and `capture_count`.
+- A `Match` offers boolean conversion, `view()` and optional captures
   by number or name. `m.participating_count()` returns the number of matched
   groups including group zero. It counts empty captures, skips groups on
   untaken branches and returns zero on a failed match. For example, matching
@@ -404,7 +393,7 @@ int main() {
 - Invalid bytes cannot satisfy a scalar class. Search can resume after them.
   Use `(?-u:[\x80-\xFF])` or `(?-u:.)` for one raw byte class or dot.
   With these atoms, offsets and empty-match advancement can fall inside a
-  scalar. Otherwise `search_from` skips continuation bytes at its start.
+  scalar. Otherwise `search` skips continuation bytes at its start.
 - The portable scalar matcher may allocate working storage. The generated
   [tables](../include/rexc/detail/unicode_data.hh) have a separate
   [Unicode license](../include/rexc/detail/UNICODE-LICENSE.txt).

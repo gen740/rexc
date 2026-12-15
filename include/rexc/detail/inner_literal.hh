@@ -140,7 +140,7 @@ struct InnerLiteral {
       if (bounded) {
         auto lo = at - std::min(at, radius);
         if (lo > right) {
-          if (right > left) visit(text.substr(left, right - left));
+          if (right > left && visit(text.substr(left, right - left))) return;
           left = lo;
         }
         right = at + std::min(text.size() - at, radius);
@@ -163,7 +163,7 @@ struct InnerLiteral {
         n += limited(--lo);
       }
       if (lo > right) {
-        if (right > left) visit(text.substr(left, right - left));
+        if (right > left && visit(text.substr(left, right - left))) return;
         left = lo;
       }
       for (size_t n = 0; hi < text.size() && n <= radius;) {

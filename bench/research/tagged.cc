@@ -11,7 +11,7 @@ int main() {
   std::string row =
       "127.0.0.1 - - [14/Dec/2026:14:00:01 +0000] \"GET /docs/index.html\" 200";
   auto p = Compiler{pattern}.build();
-  auto re = rexc::compile(pattern);
+  auto re = rexc::bytes::compile(pattern);
   rexc::experimental::TaggedDfa wrapped(pattern);
   Tagged td;
   if (!td.build(p)) std::abort();

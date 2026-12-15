@@ -7,7 +7,7 @@
 #include <chrono>
 #include <iostream>
 #include <regex>
-#include <rexc/rexc.hh>
+#include <rexc/bytes.hh>
 
 namespace {
 
@@ -49,7 +49,7 @@ void measure(Case c, View name, Factory factory, Dispose dispose) {
        << values[25] << ',' << values[75];
 }
 
-double reused(const rexc::Regex& re, View input) {
+double reused(const rexc::bytes::Regex& re, View input) {
   ensure(re.test(input));
   array<double, 9> times;
   for (auto& v : times) {
@@ -70,15 +70,15 @@ double reused(const rexc::Regex& re, View input) {
 int main() {
   cout << "case,engine,first_ns,median_ns,p25_ns,p75_ns,test_ns\n";
   for (auto c : cases) {
-    for (auto mode : {rexc::Backend::automatic, rexc::Backend::portable}) {
+    for (auto mode : {rexc::Backend::automatic, rexc::Backend::no_jit}) {
       measure(
           c, mode == rexc::Backend::automatic ? "rexc JIT" : "rexc portable",
-          [&] { return rexc::compile(c.pattern, mode); },
+          [&] { return rexc::bytes::compile(c.pattern, mode); },
           [&](auto& re) {
             ensure(re &&
                    re->jit_enabled() == (mode == rexc::Backend::automatic));
           });
-      auto re = rexc::compile(c.pattern, mode);
+      auto re = rexc::bytes::compile(c.pattern, mode);
       cout << ',' << reused(*re, c.good) << '\n';
     }
     string pattern = "^" + string(c.pattern) + "$";

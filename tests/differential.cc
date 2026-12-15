@@ -1,7 +1,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <random>
-#include <rexc/rexc.hh>
+#include <rexc/bytes.hh>
 #include <string>
 #include <vector>
 
@@ -13,11 +13,11 @@ unsigned pressure(std::mt19937& rng) {
   Compiler compiler{P.view()};
   compiler.parse();
   auto& p = compiler.p;
-  auto re = rexc::compile(P.view());
-  auto portable = rexc::compile(P.view(), rexc::Backend::portable);
+  auto re = rexc::bytes::compile(P.view());
+  auto portable = rexc::bytes::compile(P.view(), rexc::Backend::no_jit);
   if (!re || !portable) std::abort();
   std::vector<size_t> scratch(4 * p.names.size() * p.code.size());
-  constexpr auto fixed = rexc::regex<P>;
+  constexpr auto fixed = rexc::bytes::regex<P>;
   unsigned checks = 0;
   auto check_input = [&](const std::string& s, size_t start) {
     for (auto mode : {Mode::search, Mode::prefix, Mode::full}) {
@@ -25,7 +25,7 @@ unsigned pressure(std::mt19937& rng) {
       Capture expected[33]{};
       execute(p, s, mode, pos, scratch.data(), expected);
       auto check = [&](const auto& engine) {
-        auto got = mode == Mode::search   ? engine.search_from(s, pos)
+        auto got = mode == Mode::search   ? engine.search(s, pos)
                    : mode == Mode::prefix ? engine.prefix(s)
                                           : engine.match(s);
         if (mode == Mode::full && engine.test(s) != bool(expected[0])) {
@@ -101,8 +101,8 @@ unsigned spans() {
   Compiler c{P.view()};
   c.parse();
   const auto& p = c.p;
-  auto native = rexc::compile(P.view());
-  auto portable = rexc::compile(P.view(), rexc::Backend::portable);
+  auto native = rexc::bytes::compile(P.view());
+  auto portable = rexc::bytes::compile(P.view(), rexc::Backend::no_jit);
   if (!native || !portable) std::abort();
   std::vector<size_t> scratch(4 * p.names.size() * p.code.size());
   unsigned checks = 0;
@@ -117,7 +117,7 @@ unsigned spans() {
         auto check = [&](const auto& engine) {
           auto m = mode == Mode::full     ? engine.match(s)
                    : mode == Mode::prefix ? engine.prefix(s)
-                                          : engine.search_from(s, start);
+                                          : engine.search(s, start);
           for (size_t g = 0; g < p.names.size(); ++g) {
             auto v = m[g];
             if (v != expected[g] || (v && v->data() != expected[g]->data())) {
@@ -129,7 +129,7 @@ unsigned spans() {
           }
           ++checks;
         };
-        check(rexc::regex<P>);
+        check(rexc::bytes::regex<P>);
         check(*native);
         check(*portable);
       }
@@ -173,7 +173,7 @@ unsigned mixed_choices() {
     }
     Compiler ref{pattern, true};
     ref.parse();
-    auto re = rexc::compile(pattern);
+    auto re = rexc::bytes::compile(pattern);
     if (!re) std::abort();
     std::vector<size_t> scratch;
     for (int j = 0; j < 16; ++j) {
@@ -186,7 +186,7 @@ unsigned mixed_choices() {
                            LargePlan::Bytes{ref.p});
         auto got = mode == Mode::full     ? re->match(s)
                    : mode == Mode::prefix ? re->prefix(s)
-                                          : re->search_from(s, pos);
+                                          : re->search(s, pos);
         for (size_t i = 0; i < ref.p.names.size(); ++i) {
           if (got[i] != expected[i] ||
               (expected[i] && got[i]->data() != expected[i]->data())) {
@@ -218,8 +218,8 @@ int main() {
       pat += atom;
       if (atom != "(c){0}") pat += quant[rng() % 6];
     }
-    auto native = rexc::compile(pat);
-    auto re = rexc::compile(pat, rexc::Backend::portable);
+    auto native = rexc::bytes::compile(pat);
+    auto re = rexc::bytes::compile(pat, rexc::Backend::no_jit);
     if (!re || !native) {
       std::cerr << "Failed to compile generated pattern " << pat << '\n';
       return 1;
@@ -237,10 +237,10 @@ int main() {
         execute(p, s, mode, start, scratch.data(), out);
         auto got = mode == Mode::full     ? re->match(s)
                    : mode == Mode::prefix ? re->prefix(s)
-                                          : re->search_from(s, start);
+                                          : re->search(s, start);
         auto jit = mode == Mode::full     ? native->match(s)
                    : mode == Mode::prefix ? native->prefix(s)
-                                          : native->search_from(s, start);
+                                          : native->search(s, start);
         Capture large[33]{};
         wide.run(p, s, mode, start, large, workspace);
         n += 3;
@@ -262,7 +262,7 @@ int main() {
        {"(?:[a-z]+!|[0-9]+#)", "(?:[ab]+c|a+b*d)", "(?:[ab]c)+!",
         "(?:[a-z]bc|[0-9]x)+!", "(?:[ab]cde|[cd]b)+!", "[ab]*a[ab]{6}!"}) {
     auto p = Compiler{pattern}.build();
-    auto native = rexc::compile(pattern);
+    auto native = rexc::bytes::compile(pattern);
     if (!native) return 1;
     std::vector<size_t> scratch(4 * p.code.size());
     for (std::string unit : {"a", "ab", "ac", "abc", "acde", "cb", "3x", "12"}) {
@@ -275,7 +275,7 @@ int main() {
         size_t start = rng() % 47;
         Capture out;
         execute(p, s, Mode::search, start, scratch.data(), &out);
-        auto got = native->search_from(s, start)[0];
+        auto got = native->search(s, start)[0];
         if (got != out || (out && got->data() != out->data())) {
           std::cerr << "Cycle mismatch in " << pattern << " with unit " << unit
                     << '\n';

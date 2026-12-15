@@ -1,4 +1,4 @@
-#include <rexc/utf8.hh>
+#include <rexc/detail/utf8.hh>
 #include <string>
 
 #include "time.hh"
@@ -6,10 +6,10 @@
 // Each text has a dead prefix, a long repeated path and one late accept.
 // Exercise matching through the public wrappers, including UTF-8 validation.
 int main() {
-  for (auto backend : {rexc::Backend::portable, rexc::Backend::automatic}) {
+  for (auto backend : {rexc::Backend::no_jit, rexc::Backend::automatic}) {
     auto native = backend == rexc::Backend::automatic;
     std::string text = ".." + std::string(128 * 1024, 'x') + "!";
-    auto bytes = rexc::compile("(?:[a-z]+!|[0-9]+#)", backend);
+    auto bytes = rexc::bytes::compile("(?:[a-z]+!|[0-9]+#)", backend);
     if (!bytes) std::abort();
     auto before = bytes->code_size();
     research::measure(native ? "byte-auto" : "byte-portable", text.size(),

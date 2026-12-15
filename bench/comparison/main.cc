@@ -13,7 +13,7 @@
 #include <iostream>
 #include <random>
 #include <regex>
-#include <rexc/rexc.hh>
+#include <rexc/bytes.hh>
 #include <stdexcept>
 #include <vector>
 
@@ -159,9 +159,9 @@ void compare() {
   constexpr bool groups = T == capture || T == access_log;
   constexpr auto digest = T == access_log ? fields : pack;
   constexpr auto pattern = P.view();
-  constexpr auto static_re = rexc::regex<P>;
+  constexpr auto static_re = rexc::bytes::regex<P>;
   static constexpr auto ct = ctll::fixed_string{P.data};
-  auto dyn = rexc::compile(pattern);
+  auto dyn = rexc::bytes::compile(pattern);
   require(bool(dyn), "rexc compilation");
   auto data = corpus(T);
   vector<Engine> engines;

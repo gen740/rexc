@@ -32,7 +32,7 @@ struct All {
       if (v.empty() && end == s.size())
         current = {};
       else
-        current = range->re.search_from(s, boundary(s, end + v.empty()));
+        current = range->re.search(s, boundary(s, end + v.empty()));
       return *this;
     }
 
@@ -41,6 +41,12 @@ struct All {
 
   constexpr Iterator begin() const {
     return {this, valid(text) ? re.search(text) : Match{}};
+  }
+
+  [[nodiscard]] constexpr size_t count() const {
+    size_t total = 0;
+    for (auto it = begin(); it != end(); ++it) ++total;
+    return total;
   }
 
   constexpr std::default_sentinel_t end() const { return {}; }
@@ -63,11 +69,9 @@ class Expression {
     return m && valid(m.view()) ? m : Match{};
   }
 
-  constexpr Match search(View s) const { return search_from(s, 0); }
-
-  constexpr Match search_from(View s, size_t i) const {
+  constexpr Match search(View s, size_t i = 0) const {
     if (i > s.size()) return {};
-    auto m = re.search_from(s, boundary(s, i));
+    auto m = re.search(s, boundary(s, i));
     if (!m || s.empty()) return m;
     auto v = m.view();
     auto end = size_t(v.data() - s.data()) + v.size();

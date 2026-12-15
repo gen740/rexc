@@ -22,9 +22,8 @@ distinct translation unit. Static search, runtime compilation and runtime
 search show medians of seven samples. Those three measurements each
 allow 10 seconds per engine and workload, including validation and warm-up.
 The C++ compiler has a separate 60-second limit per translation unit. Validation warms DFA caches, so the
-first search may take longer. The static UTF-8 API lacks the runtime
-Unicode property tables. In particular, its ASCII word classes and
-boundaries can give different results on non-ASCII text. The [ICU check](../bench/rebar/README.md#checking-unicode-versions)
+first search may take longer. Unicode workloads use Unicode 16.0 in both
+static and dynamic builds. Byte workloads select `rexc::bytes`. The [ICU check](../bench/rebar/README.md#checking-unicode-versions)
 compares individual byte spans on three version-dependent inputs.
 
 ## Build and test
@@ -95,7 +94,7 @@ compare rexc with CTRE, PCRE2-JIT, RE2, Vectorscan, Rust regex and
 `std::regex`. The [assembly analysis](benchmarks/assembly.md) connects
 the measurements with compiler output and operation counts.
 
-For one-off runtime patterns, try `rexc::Backend::portable`. For repeated
+For one-off runtime patterns, try `rexc::Backend::no_jit`. For repeated
 checks, compile once and reuse the result. The [cost comparison](benchmarks/index.html#cost)
 estimates how many successful tests recover the cost of code generation.
 

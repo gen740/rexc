@@ -1,5 +1,14 @@
 # Engine and memory use
 
+Unicode matching is the default. The compiler can dispatch nonempty UTF-8
+literals to byte search because their encodings are self-synchronizing.
+A simple positive range such as `[0-9]+` can use the same byte program.
+Small non-ASCII ranges such as `[ぁ-ん]+` can expand to sequences of byte
+classes. Empty alternatives, negation and Unicode word boundaries need
+scalar-aware handling. Explicit `rexc::bytes` calls skip Unicode dispatch.
+
+## Byte plans
+
 Static and dynamic patterns share [syntax handling](../include/rexc/detail/compiler.hh).
 Both use the same [program representation](../include/rexc/detail/program.hh).
 The [static plan](../include/rexc/detail/static_plan.hh) uses C++20 constant
@@ -114,7 +123,7 @@ context. Only the used entries go into the final arrays. The
   Specialized scans can take precedence
   over native code. If a mapping is unavailable or the image exceeds capacity,
   matching uses the portable range checks or DFA. Disable code generation with
-  `rexc::compile(pattern, rexc::Backend::portable)` per pattern or
+  `rexc::compile(pattern, rexc::Backend::no_jit)` per pattern or
   `-DREXC_ENABLE_JIT=OFF` in CMake or the `REXC_DISABLE_JIT` macro.
 - **Search and captures.** The [matching engine](../include/rexc/detail/run.hh)
   uses an ordered Thompson NFA for general patterns. A
@@ -194,11 +203,10 @@ available intrinsics for all scanners.
   in these results. A proven anchored miss skips the expression copy.
   The [literal cursor](../include/rexc/detail/scan_cursor.hh) retains
   exact three-byte match masks across iterator increments.
-  For single-byte literals, the dynamic span callback searches directly
-  for the next occurrence. A fixed-width expression ending in a strict
-  end anchor has just one possible span. The callback verifies that suffix
-  once and also checks the start position if the pattern is anchored at
-  both ends.
+  When an unconditional empty alternative wins because the preferred
+  branch no longer fits, the dynamic iterator counts down the remaining
+  offsets, including EOF. It updates the view inline without calling the
+  search engine again.
   AVX2 can also keep a 64-bit mask of candidate starts for capitalized
   literals. Each candidate still needs verification of the remaining bytes.
   For two disjoint runs before a literal and an optional mirror pair of runs
@@ -347,7 +355,7 @@ this setup and for populating any previously unseen transitions.
 
 For large graphs with boundary assertions and a reusable entry closure,
 [frontier filtering](../include/rexc/detail/frontier.hh) can accelerate
-span iteration. An invocation owns its transition cache. A state records
+iteration. Each iterator owns its transition cache. A state records
 the active program counters and the preceding word or newline context.
 A transition that kills every older path advances the earliest possible
 start. On possible acceptance, the ordered verifier resumes at that start
@@ -393,10 +401,33 @@ the number of line feeds followed by a non-whitespace byte. It tracks
 whether the previous byte was a line feed. A repeated class that can
 consume both halves disables this bound.
 
+### Counting matches
+
+`find_all(text).count()` can process multiple matches at once. For a
+single byte predicate, the engine tests the 256-bit class bitmap in
+parallel. Each input byte selects a bitmap byte with its high five bits
+and a bit within that byte with its low three. NEON sums the matching
+lanes. AVX2 and Wasm SIMD128 count the bits in a lane mask. The scalar
+loop handles short tails and constant evaluation.
+
+The dynamic byte engine adds the remaining offsets in one step when an
+unconditional empty alternative must win through EOF. The dynamic Unicode
+engine counts proven ASCII blocks in the single-scalar plan and asks the
+ordered matcher to resolve ambiguous positions. Other plans can count
+through the same iterator used by a range-based loop. Counting preserves
+empty matches and the input mode's advancement rules.
+
 ### Extracting captures
 
-`for_each_span` can return the resulting views directly. For capture
-queries, the engine presents the winning interval to the full matcher.
+The dynamic `find_all` range returns a match for each winning interval.
+The bidirectional scanner, projected Unicode columns and single-scalar
+plan can prove an interval independently of captures. These plans exclude
+assertions that depend on surrounding input. A match retains the compiled
+plan and borrows its interval. Reading group zero requires no extraction.
+Each lookup of another group replays the full matcher on the interval.
+A copied match needs no iterator scratch space or mutable shared cache.
+Paths that require surrounding context compute captures on the original
+input.
 The [one-pass matcher](../include/rexc/detail/one_pass.hh) can use this
 interval or explicit whole-input anchors for up to 32 groups and 256
 instructions. It tests the preferred branch first. A failed speculative
@@ -419,7 +450,7 @@ work. On exhaustion the original matcher starts from the original offset.
 The Unicode variant uses ASCII predicates and falls back when a decision
 needs a non-ASCII scalar.
 
-For nonempty matches with 9–15 user captures, Unicode `for_each_match`
+For nonempty matches with 9–15 user captures, Unicode `find_all`
 can build an [ASCII transition table](../include/rexc/detail/ascii_tags.hh)
 on first use. A subject shorter than 255 bytes leaves one byte value free
 to mark unset offsets. Each transition records the capture boundaries
@@ -571,7 +602,7 @@ bytes. Validation excludes overlong encodings, surrogate values and
 out-of-range scalars. This avoids a Unicode database. Scalar dot iteration
 still costs 5.82 / 8.71 ms for 65,536 matches including validation.
 
-The [static Unicode matcher](../include/rexc/unicode_static.hh) parses a
+The [static Unicode matcher](../include/rexc/detail/scalar_graph.hh) parses a
 pattern during constant evaluation and stores its graph, capture names,
 ASCII masks and flattened scalar intervals in fixed arrays. The static
 and dynamic paths share the [ordered worklist](../include/rexc/detail/threads.hh).
@@ -598,13 +629,13 @@ The byte matcher has separate paths for whole words, keyword dictionaries
 and fixed literals between word runs. Other Unicode expressions use the
 ordered worklist.
 
-The optional [runtime Unicode matcher](../include/rexc/unicode.hh) reads interval
+The [runtime Unicode matcher](../include/rexc/detail/scalar_plan.hh) reads interval
 sets generated by [tools/unicode.cc](../tools/unicode.cc) from ICU 76.1.
 The generator checks the Unicode version. Consumers do not link ICU.
 Each property points to pages of up to 64 intervals. A page stores
 variable-length gaps and interval lengths. Only requested properties
 are expanded. Each requested property is decoded once per process.
-The byte and lightweight UTF-8 headers omit the tables. Case folding
+The byte-only header omits the tables. Case folding
 checks both directions of the mapping. Decimal digits and whitespace
 need no case expansion. Consecutive identical subtraction or intersection
 operands can be skipped after verifying the complete operator and operand.
@@ -641,9 +672,10 @@ resuming ordered matching. The original input supplies word context.
 For alternatives ending in a universal scalar, the
 [single-scalar plan](../include/rexc/detail/scalar_single.hh) records
 which second characters could extend a higher-priority match. It checks
-32 ASCII bytes at a time and leaves the last for lookahead. Uncertain
-positions go through the regular matcher. Only span iteration uses
-this shortcut. A fixed or bounded positive repeat of a single scalar
+32 ASCII bytes at a time and leaves the last for lookahead. When all
+31 matches are certain, the iterator returns the first and advances
+through the next 30 inline. Uncertain positions go through the regular
+matcher. The iterator resolves captures on demand. A fixed or bounded positive repeat of a single scalar
 predicate can also retain just its bounds without expanding every copy.
 
 Start-anchored [capture chains](../include/rexc/detail/scalar_chain.hh)
@@ -680,7 +712,7 @@ For a minimum of at least 16 scalars, the matcher can also process ASCII
 blocks inside mixed input. Only the leading and trailing runs in a 16-byte
 block containing a separator can extend into another block.
 
-`count_matching_lines` counts each matching line once. A whole word cannot
+The internal grep helper counts each matching line once. A whole word cannot
 cross LF or CR, so the matcher can scan the entire buffer and find the
 next line ending only on a hit. When a required ASCII byte and its guards
 are known, the matcher can locate candidate lines and verify them separately.
@@ -714,8 +746,7 @@ For alternatives with one whole-token capture per branch, the
 in the same column whenever every predicate and word classification
 agrees. The table is limited to 512 states and 128 byte classes plus EOF.
 Transitions store the destination row offset alongside the state ID.
-Byte-mode span callbacks consume tokens directly without constructing
-a match object for each one. A transition can record a winning group and keep higher-priority paths
+A transition can record a winning group and keep higher-priority paths
 alive. Long unresolved partial matches and non-ASCII input in a projected
 Unicode table return to ordinary search. States are built on demand under
 a lock and published as immutable rows. The first search may build rows
