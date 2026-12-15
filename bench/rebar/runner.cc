@@ -4,6 +4,13 @@
 #include <map>
 #include <rexc/bytes.hh>
 #include <stdexcept>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <utility>
+#include <vector>
+
+#include "lines.hh"
 #ifdef MEMORY
 #include <sys/resource.h>
 
@@ -49,21 +56,14 @@ template <class F>
 size_t workload(View model, View text, F scan) {
   if (model != "grep") return scan(text);
   size_t count = 0;
-  while (!text.empty()) {
-    auto pos = text.find('\n');
-    auto line = text.substr(0, pos);
-    if (pos != View::npos && line.ends_with('\r')) line.remove_suffix(1);
-    count += scan(line);
-    if (pos == View::npos) break;
-    text.remove_prefix(pos + 1);
-  }
+  rebar::lines(text, [&](View line) { count += scan(line); });
   return count;
 }
 
 template <class R>
 size_t run_rexc(const R& re, View model, View text) {
   return workload(model, text, [&](View s) -> size_t {
-    if (model == "grep") return bool(re.search(s));
+    if (model == "grep") return re.contains(s);
     if (model == "count") return re.find_all(s).count();
     size_t total = 0;
     for (const auto& m : re.find_all(s)) total += m.view().size();

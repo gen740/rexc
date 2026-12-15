@@ -4,15 +4,19 @@ import shutil
 import sys
 
 root = Path(sys.argv[2]) / "rexc"
-shutil.copytree(Path(sys.argv[1]) / "rexc", root, dirs_exist_ok=True)
+source = Path(sys.argv[1]) / "rexc"
+shutil.copytree(source, root, dirs_exist_ok=True)
+# Published baselines predate the engine directory and thread extraction.
+engine = Path("detail/engine") if (source / "detail/engine").is_dir() else Path("detail")
+threads = "threads.hh" if (source / engine / "threads.hh").exists() else "large.hh"
 
 
 def insert(file, *changes):
-    path = root / "detail" / file
+    path = root / engine / file
     code = path.read_text()
     for needle, replacement in changes:
         # Mixed byte/scalar programs also copy delayed scalar threads.
-        expected = 2 if (file == "large.hh" and "cursor.delay" in code
+        expected = 2 if (file == threads and "cursor.delay" in code
                          and needle.startswith("std::copy_n")) else 1
         assert code.count(needle) == expected, (file, needle)
         code = code.replace(needle, replacement)
@@ -30,6 +34,6 @@ insert("run.hh",
        ("runner.pos = resume->pos;", "runner.pos = resume->pos; resume_at = runner.pos;"),
        ("constexpr bool visit(int pc, size_t* regs) {", "constexpr bool visit(int pc, size_t* regs) { ++visits;"),
        ("std::copy_n(regs, stride,", "++copies; copied+=stride*sizeof(size_t); std::copy_n(regs, stride,"))
-insert("large.hh",
+insert(threads,
        ("if (seen[pc] != pos + 1)", "++visits; if (seen[pc] != pos + 1)"),
        ("std::copy_n(regs, stride,", "++copies; copied+=stride*sizeof(size_t); std::copy_n(regs, stride,"))

@@ -1,41 +1,40 @@
 #pragma once
-#include "detail/scalar_plan.hh"
+#include "detail/api/capture_slots.hh"
+#include "detail/unicode/scalar_plan.hh"
 
 namespace rexc::unicode {
 
-class Match {
+class Regex;
+class Match;
+
+}  // namespace rexc::unicode
+
+namespace rexc::detail {
+
+template <>
+struct RangeCursor<unicode::Regex> {
+  std::vector<size_t> scratch;
+  unicode::impl::ScalarColumns::Cursor projection;
+  const unicode::impl::ScalarSingle* singles = nullptr;
+  size_t ascii_remaining = 0;
+  bool ascii_words = false, columns = false, excluded = false, tags = false;
+
+  bool drain(std::optional<unicode::Match>& current);
+};
+
+}  // namespace rexc::detail
+
+namespace rexc::unicode {
+
+class Match : private detail::CaptureSlots {
+  friend struct detail::RangeCursor<Regex>;
   friend class Regex;
   std::shared_ptr<const impl::Plan> plan;
-  std::array<detail::Capture, 9> small{};
-  bool deferred = false;
   Match resolve() const;
   std::string_view subject;
   std::array<unsigned char, 32> offsets{};
-  std::size_t single = 0;
-  std::vector<detail::Capture> large;
 
  public:
-  // Count participating captures, including the whole match. Empty
-  // captures participate, while an untaken branch contributes nothing.
-  size_t participating_count() const {
-    if (!plan || (!small[0] && large.empty())) return 0;
-    if (deferred) return resolve().participating_count();
-    if (!subject.empty()) {
-      size_t count = 1;
-      for (size_t i = 3; i < 32; i += 2) count += offsets[i] != 255;
-      return count;
-    }
-    if (single) return 1 + (single < plan->program.names.size());
-    if (!large.empty())
-      return std::count_if(large.begin(), large.end(),
-                           [](auto& v) { return bool(v); });
-    size_t count = 1;
-    for (size_t i = 1; i < std::min(small.size(), plan->program.names.size());
-         ++i)
-      count += small[i].has_value();
-    return count;
-  }
-
   detail::Capture operator[](std::size_t i) const {
     if (!plan || i >= plan->program.names.size()) return {};
     if (i && deferred) return resolve()[i];
@@ -44,9 +43,8 @@ class Match {
       if (b == 255 || a > b) return {};
       return std::string_view(subject.data() + a, b - a);
     }
-    if (single && i) return i == single ? small[0] : detail::Capture{};
-    if (large.empty()) return i < small.size() ? small[i] : detail::Capture{};
-    return large[i];
+    if (single && i) return alternative(i);
+    return slot(i);
   }
 
   detail::Capture operator[](std::string_view name) const {
@@ -68,7 +66,7 @@ class Captures {
 
 class Regex {
   friend class Match;
-  friend struct detail::Grep;
+  friend struct detail::Diagnostics;
 
   explicit Regex(std::shared_ptr<const impl::Plan> p) : plan(std::move(p)) {}
 
@@ -78,9 +76,8 @@ class Regex {
   std::shared_ptr<const impl::Plan> plan;
 
   Match search_at(View s, size_t pos, Scratch& scratch) const {
-    if (plan->ordered && !plan->ordered->possible(s)) return {};
-    if (!plan->alphabet.mixed) pos = utf8::impl::boundary(s, pos);
-    return run(s, Mode::search, pos, scratch);
+    if (!plan->possible(s)) return {};
+    return run(s, Mode::search, plan->start_offset(s, pos), scratch);
   }
 
   Match run(View s, Mode mode, std::size_t pos, Scratch& scratch) const {
@@ -138,12 +135,13 @@ class Regex {
     }
     const bool use_pairs =
         mode == Mode::search && plan->pairs >= 0 && s.size() - pos >= 256;
-    if (mode == Mode::search && !use_pairs && !plan->required.possible(s, pos))
+    if (mode == Mode::search && !use_pairs &&
+        !plan->prefilter.required.possible(s, pos))
       return m;
-    if (mode == Mode::search && plan->ordered && !use_pairs) {
-      if (p.names.size() > m.small.size()) m.large.resize(p.names.size());
-      auto out = m.large.empty() ? m.small.data() : m.large.data();
-      if (plan->ordered->search<true>(p, s, pos, out)) {
+    if (auto ordered = plan->engine.get<detail::OrderedScan>();
+        mode == Mode::search && ordered && !use_pairs) {
+      auto out = m.prepare(p.names.size());
+      if (ordered->search<true>(p, s, pos, out)) {
         if (out[0]) m.plan = plan;
         return m;
       }
@@ -165,8 +163,9 @@ class Regex {
       m.small[0] = plan->mask->search(plan->alphabet, s, pos);
       return m;
     }
-    if (mode == Mode::search && plan->tokens) {
-      if (plan->tokens->search(p, s, pos, m.small[0], m.single)) return m;
+    if (auto tokens = plan->engine.get<detail::TokenDfa>();
+        mode == Mode::search && tokens) {
+      if (tokens->search(p, s, pos, m.small[0], m.single)) return m;
       m.single = 0;
     }
     if (mode == Mode::search && plan->interior) {
@@ -174,8 +173,9 @@ class Regex {
           plan->alphabet.sets[plan->interior->body], s, pos);
       return m;
     }
-    if (mode == Mode::search && plan->keywords) {
-      m.small[0] = plan->keywords->search(s, pos, m.single, [&](size_t i) {
+    if (auto keywords = plan->engine.get<detail::Keywords>();
+        mode == Mode::search && keywords) {
+      m.small[0] = keywords->search(s, pos, m.single, [&](size_t i) {
         impl::Cursor cursor{plan->alphabet};
         cursor.read(s, i);
         return cursor.boundary(s, i);
@@ -193,8 +193,7 @@ class Regex {
                        : plan->suffix(s, pos);
       return m;
     }
-    if (p.names.size() > m.small.size()) m.large.resize(p.names.size());
-    auto out = m.large.empty() ? m.small.data() : m.large.data();
+    auto out = m.prepare(p.names.size());
     if (plan->alphabet.mixed)
       detail::LargePlan::threads(p, s, mode, pos, out, scratch,
                                  impl::MixedCursor{{plan->alphabet}});
@@ -208,23 +207,23 @@ class Regex {
     return m;
   }
 
- public:
-  explicit Regex(View pattern, Backend backend = Backend::automatic)
-      : plan(std::make_shared<impl::Plan>(pattern, backend)) {}
+  template <class R, class... Options>
+  friend detail::CompileResult<R> detail::compile_pattern(std::string_view,
+                                                          Options...);
 
+  explicit Regex(View pattern) : plan(std::make_shared<impl::Plan>(pattern)) {}
+
+  Regex(View pattern, detail::NoJit)
+      : plan(std::make_shared<impl::Plan>(pattern, false)) {}
+
+ public:
   std::size_t capture_count() const { return plan->program.names.size() - 1; }
 
   JitStatus jit_status() const {
-    if (plan->backend == Backend::no_jit) return JitStatus::disabled;
+    if (!plan->allow_jit) return JitStatus::disabled;
     return plan->byte_plan ? plan->byte_plan->jit_status()
                            : JitStatus::unsupported;
   }
-
-  size_t code_size() const {
-    return plan->byte_plan ? plan->byte_plan->code_size() : 0;
-  }
-
-  bool jit_enabled() const { return code_size() != 0; }
 
   Match match(View s) const {
     Scratch scratch;
@@ -254,23 +253,25 @@ class Regex {
 
   bool contains(View s) const {
     if (plan->byte_plan) return plan->byte_plan->contains(s);
-    if (s.size() < plan->program.min_bytes ||
-        (plan->ordered && !plan->ordered->possible(s)) ||
-        !plan->required.possible(s, 0))
-      return false;
+    if (!plan->possible(s)) return false;
     if (plan->words.minimum) {
       bool found = false;
       plan->words.each(s, 0, [&](size_t, size_t) { return found = true; });
       return found;
     }
     Scratch scratch;
-    return bool(run(s, Mode::search,
-                    plan->alphabet.mixed ? 0 : utf8::impl::boundary(s, 0),
-                    scratch));
+    return bool(run(s, Mode::search, plan->start_offset(s, 0), scratch));
   }
 
-  struct Range;
+  using Range = detail::Range<Regex>;
   Range find_all(View s) const;
+
+ private:
+  friend struct detail::Range<Regex>;
+  using Cursor = detail::RangeCursor<Regex>;
+  Match first(View s, Cursor& cursor) const;
+  void advance(View s, size_t pos, Match& current, Cursor& cursor) const;
+  std::optional<size_t> bulk_count(View input) const;
 };
 
 // Scalar projection rejects assertions, and the single-scalar plan
@@ -278,196 +279,138 @@ class Regex {
 // can replay on the winning interval without losing surrounding context.
 inline Match Match::resolve() const { return Regex(plan).match(view()); }
 
-struct Regex::Range {
- private:
-  friend class Regex;
+inline Regex::Range Regex::find_all(View input) const { return {*this, input}; }
 
-  Range(const Regex& regex, View s) : re(regex), input(s) {}
+inline Match Regex::first(View s, Cursor& cursor) const {
+  const auto& p = *plan;
+  if (!p.possible(s) || (p.chain && p.chain->rejects_prefix(s)) ||
+      !p.prefilter.required.possible(s, 0))
+    return {};
+  // Anchored chains have only one candidate and no iterator-local state.
+  if (p.chain) return run(s, Mode::search, p.start_offset(s, 0), cursor.scratch);
+  Match current;
+  current.plan = plan;
+  cursor.singles = p.single_scanner(s);
+  cursor.ascii_words = p.words.ascii_only(s);
+  cursor.columns = p.columns && p.columns->project(s, cursor.projection);
+  cursor.excluded =
+      p.excluded >= 0 && p.program.names.size() == 1 && impl::valid_text(s);
+  cursor.tags = !cursor.singles && !cursor.columns && !p.word_alts && p.tags &&
+                p.tags->eligible(s) &&
+                p.tags->prepare(p.program, *p.engine.get<detail::OrderedScan>());
+  if (cursor.tags) current.subject = s;
+  advance(s, 0, current, cursor);
+  return current;
+}
 
-  Regex re;
-  View input;
-
- public:
-  struct Iterator {
-    using value_type = Match;
-    using difference_type = std::ptrdiff_t;
-    using iterator_concept = std::input_iterator_tag;
-
-   private:
-    const Range* range;
-    Scratch scratch;
-    Match current;
-    friend struct Range;
-    impl::ScalarColumns::Cursor projection;
-    size_t ascii_remaining = 0;
-    bool ascii_words = false;
-    bool columns = false, singles = false, excluded = false, tags = false;
-
-    void next(size_t pos) {
-      auto s = range->input;
-      auto& re = range->re;
-      auto& p = *re.plan;
-      if (ascii_words) {
-        current.small[0] = detail::WordRuns::next(s, pos, p.words.minimum);
-        return;
-      }
-      if (columns) {
-        detail::Capture span;
-        if (p.columns->next(s, projection, span)) {
-          current.small[0] = span;
-          current.deferred = p.program.names.size() > 1;
-          return;
-        }
-        columns = false;
-      }
-      if (tags) {
-        if (p.tags->search(p.program, s, pos, current.small[0],
-                           current.offsets.data()))
-          return;
-        tags = false;
-      }
-      if (p.word_alts) {
-        current.small[0] = p.word_alts->next(p.alphabet, s, pos, current.single);
-        return;
-      }
-      if (excluded) {
-        auto end = std::min(s.size(), s.find(char(p.excluded), pos));
-        current.small[0] = s.substr(pos, end - pos);
-        return;
-      }
-      if (singles && pos < s.size()) {
-        auto end = p.singles->next(s, pos, ascii_remaining);
-        if (end != pos) {
-          current.small[0] = s.substr(pos, end - pos);
-          current.deferred = p.program.names.size() > 1;
-          return;
-        }
-      }
-      current = re.run(s, Mode::search, pos, scratch);
-      // A fallback may use a large capture bank. Subsequent fast hits
-      // must not inherit any slots from it.
-      if (singles && current) {
-        auto hit = current.view();
-        current.large.clear();
-        current.small[0] = hit;
-        current.deferred = p.program.names.size() > 1;
-      }
+inline void Regex::advance(View s, size_t pos, Match& current,
+                           Cursor& cursor) const {
+  const auto& p = *plan;
+  if (pos && p.anchored) {
+    current = {};
+    return;
+  }
+  pos = p.start_offset(s, pos);
+  if (cursor.ascii_words) {
+    current.small[0] = detail::WordRuns::next(s, pos, p.words.minimum);
+    return;
+  }
+  if (cursor.columns) {
+    detail::Capture span;
+    if (p.columns->next(s, cursor.projection, span)) {
+      current.small[0] = span;
+      current.deferred = p.program.names.size() > 1;
+      return;
     }
-
-   public:
-    explicit Iterator(const Range* r) : range(r) {
-      auto s = r->input;
-      auto& p = *r->re.plan;
-      if (s.size() < p.program.min_bytes || s.size() > p.max_width ||
-          (p.chain && p.chain->rejects_prefix(s)) ||
-          (p.ordered && !p.ordered->possible(s)) || !p.required.possible(s, 0))
-        return;
-      current.plan = r->re.plan;
-      if (p.singles && s.size() >= 4096) {
-        std::call_once(p.singles->once,
-                       [&] { p.singles->build(p.program, p.alphabet); });
-        singles = !p.singles->ids.empty();
-      }
-      ascii_words = p.words.ascii_only(s);
-      columns = p.columns && p.columns->project(s, projection);
-      excluded =
-          p.excluded >= 0 && p.program.names.size() == 1 && impl::valid_text(s);
-      tags = !singles && !columns && !p.word_alts && p.tags &&
-             p.tags->eligible(s) && p.tags->prepare(p.program, *p.ordered);
-      if (tags) current.subject = s;
-      next(p.alphabet.mixed ? 0 : utf8::impl::boundary(s, 0));
+    cursor.columns = false;
+  }
+  if (cursor.tags) {
+    if (p.tags->search(p.program, s, pos, current.small[0],
+                       current.offsets.data()))
+      return;
+    cursor.tags = false;
+  }
+  if (p.word_alts) {
+    current.small[0] = p.word_alts->next(p.alphabet, s, pos, current.single);
+    return;
+  }
+  if (cursor.excluded) {
+    auto end = std::min(s.size(), s.find(char(p.excluded), pos));
+    current.small[0] = s.substr(pos, end - pos);
+    return;
+  }
+  if (cursor.singles && pos < s.size()) {
+    auto end = cursor.singles->next(s, pos, cursor.ascii_remaining);
+    if (end != pos) {
+      current.small[0] = s.substr(pos, end - pos);
+      current.deferred = p.program.names.size() > 1;
+      return;
     }
+  }
+  current = run(s, Mode::search, pos, cursor.scratch);
+  // A fallback may use a large capture bank. Subsequent fast hits
+  // must not inherit any slots from it.
+  if (cursor.singles && current) {
+    auto hit = current.view();
+    current.large.clear();
+    current.small[0] = hit;
+    current.deferred = p.program.names.size() > 1;
+  }
+}
 
-    const Match& operator*() const { return current; }
-
-    bool operator==(std::default_sentinel_t) const {
-      return !ascii_remaining && !current;
-    }
-
-    [[gnu::always_inline]] Iterator& operator++() {
-      if (ascii_remaining) {
-        --ascii_remaining;
-        *current.small[0] = View(current.small[0]->data() + 1, 1);
-      } else {
-        refill();
-      }
-      return *this;
-    }
-
-    void operator++(int) { ++*this; }
-
-   private:
-    void refill() {
-      auto s = range->input, v = current.view();
-      auto end = s.empty() ? 0 : std::size_t(v.data() - s.data()) + v.size();
-      if ((v.empty() && end == s.size()) || range->re.plan->anchored)
-        current = {};
-      else
-        next(range->re.plan->alphabet.mixed
-                 ? end + v.empty()
-                 : utf8::impl::boundary(s, end + v.empty()));
-    }
-  };
-
-  [[nodiscard]] size_t count() const {
-    auto& p = *re.plan;
-    if (p.byte_plan) return p.byte_plan->find_all(input).count();
-    size_t total = 0;
-    if (p.words.minimum) {
-      p.words.each(input, 0, [&](size_t, size_t) {
-        ++total;
-        return false;
-      });
-      return total;
-    }
-    auto it = begin();
-    if (!it.singles) {
-      for (; it != end(); ++it) ++total;
-      return total;
-    }
-    // The same scalar classifier drives iteration and counting. Only
-    // uncertain positions need the ordered matcher and its captures.
-    if (!it.current) return 0;
-    auto first = it.current.view();
-    size_t pos =
-        size_t(first.data() - input.data()) + first.size() + it.ascii_remaining;
-    total = 1 + it.ascii_remaining;
-    while ((pos = utf8::impl::boundary(input, pos)) < input.size()) {
-      size_t extra = 0;
-      auto stop = p.singles->next(input, pos, extra);
-      if (stop == pos) {
-        auto m = re.run(input, Mode::search, pos, it.scratch);
-        if (!m) break;
-        auto v = m.view();
-        stop = size_t(v.data() - input.data()) + v.size();
-      }
-      total += 1 + extra;
-      pos = stop + extra;
-    }
+inline std::optional<size_t> Regex::bulk_count(View input) const {
+  const auto& p = *plan;
+  if (p.byte_plan) return p.byte_plan->find_all(input).count();
+  size_t total = 0;
+  if (p.words.minimum) {
+    p.words.each(input, 0, [&](size_t, size_t) {
+      ++total;
+      return false;
+    });
     return total;
   }
-
-  Iterator begin() const { return Iterator(this); }
-
-  std::default_sentinel_t end() const { return {}; }
-};
-
-inline Regex::Range Regex::find_all(View input) const { return {*this, input}; }
+  // The single-scalar classifier guarantees progress and has no assertions.
+  // Consume its entire ASCII batch without materializing individual matches.
+  auto singles = p.single_scanner(input);
+  if (!singles) return {};
+  Scratch scratch;
+  size_t pos = 0;
+  while ((pos = p.start_offset(input, pos)) < input.size()) {
+    size_t extra = 0;
+    auto stop = singles->next(input, pos, extra);
+    if (stop == pos) {
+      auto m = run(input, Mode::search, pos, scratch);
+      if (!m) break;
+      stop = detail::match_end(input, m.view());
+    }
+    total += 1 + extra;
+    pos = stop + extra;
+  }
+  return total;
+}
 
 using Result = detail::CompileResult<Regex>;
 
+[[nodiscard]] inline Result compile(std::string_view pattern) {
+  return detail::compile_pattern<Regex>(pattern);
+}
+
 [[nodiscard]] inline Result compile(std::string_view pattern,
-                                    Backend backend = Backend::automatic) {
-  try {
-    return Result{Regex(pattern, backend)};
-  } catch (Error e) {
-    return Result{e};
-  }
+                                    detail::NoJit opt) {
+  return detail::compile_pattern<Regex>(pattern, opt);
 }
 
 }  // namespace rexc::unicode
 
 namespace rexc {
+
+[[gnu::always_inline]] inline bool detail::RangeCursor<unicode::Regex>::drain(
+    std::optional<unicode::Match>& current) {
+  if (!ascii_remaining) return false;
+  --ascii_remaining;
+  *current->small[0] = View(current->small[0]->data() + 1, 1);
+  return true;
+}
 
 using unicode::Captures;
 using unicode::compile;

@@ -3,7 +3,7 @@
 #endif
 #include <algorithm>
 #include <cassert>
-#include <rexc/detail/bytes_static.hh>
+#include <rexc/detail/api/bytes_static.hh>
 
 using rexc::detail::SpanPlan;
 static_assert(SpanPlan(rexc::detail::program<rexc::Literal{"([ab]*?)+!"}>)
@@ -26,10 +26,10 @@ static_assert(!rexc::bytes::regex<"(a*)(b+)!">.match("ba"));
 static_assert(rexc::bytes::regex<"(a*)(b+)!">.match("aabb!")[1] == "aa");
 
 constexpr auto date = rexc::bytes::regex<R"((?<year>\d{4})-\d{2}-\d{2})">;
-static_assert(rexc::match(date, "2026-12-14").group<"year">() == "2026");
-static_assert(rexc::test(rexc::bytes::regex<"">, ""));
-static_assert(rexc::search(rexc::bytes::regex<"a|bc">, "xbc").view() == "bc");
-static_assert(rexc::prefix(rexc::bytes::regex<"a+">, "aa!").view() == "aa");
+static_assert(date.match("2026-12-14").group<"year">() == "2026");
+static_assert(rexc::bytes::regex<"">.test(""));
+static_assert(rexc::bytes::regex<"a|bc">.search("xbc").view() == "bc");
+static_assert(rexc::bytes::regex<"a+">.prefix("aa!").view() == "aa");
 // Exercise both compact and expanded capture storage.
 constexpr auto many = rexc::bytes::regex<
     "()()()()()()()()()()()()()()()()"
@@ -68,7 +68,7 @@ static_assert(rexc::bytes::regex<generated>.test(generated.view()));
 
 static_assert([] {
   int count = 0;
-  for (auto m : rexc::find_all(rexc::bytes::regex<"[0-9]+">, "a12b34"))
+  for (auto m : rexc::bytes::regex<"[0-9]+">.find_all("a12b34"))
     count += m.view().size();
   return count == 4;
 }());

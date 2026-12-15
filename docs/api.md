@@ -9,11 +9,21 @@ Compile with C++20. Pick the narrowest header that provides the APIs you use.
 | [`<rexc/dynamic.hh>`](../include/rexc/dynamic.hh) | `rexc::compile(pattern)` without static plans |
 | [`<rexc/bytes.hh>`](../include/rexc/bytes.hh) | Both byte APIs without Unicode tables |
 
+**Optional headers** — [diagnostics.hh](../include/rexc/diagnostics.hh)
+reports emitted code size. [experimental/engines.hh](../include/rexc/experimental/engines.hh)
+contains research engines with separate stability guarantees.
+
 **Unicode 16.0 is the default.** Supply UTF-8 in ordinary `char` strings.
 The default headers also expose their byte counterparts under `rexc::bytes`.
 To migrate from the earlier Unicode headers, drop the `unicode::` qualifier
 and include the corresponding default header. For earlier byte semantics,
 add `bytes::` to expression and match types and to pattern creation calls.
+
+For callers migrating from the earlier API, use member calls such as
+`re.search(text, offset)` and `re.find_all(text)` for both kinds of expression.
+Replace `jit_enabled()` with a comparison against `JitStatus::ready`.
+To count participating groups, inspect slots zero through `re.capture_count()`
+and count engaged optionals, including empty captures.
 
 All inputs are `std::string_view` values. Offsets and lengths count bytes.
 
@@ -22,14 +32,18 @@ All inputs are `std::string_view` values. Offsets and lengths count bytes.
 - **Static** — `rexc::regex<"pattern">` is an inline constexpr variable of
   type `rexc::StaticRegex<"pattern">`. Invalid patterns fail during constant
   evaluation. Matching and capture lookup can run at compile time.
-- **Dynamic** — `rexc::compile(pattern, backend)` returns a `rexc::Result`.
+- **Dynamic** — `rexc::compile(pattern)` returns a `rexc::Result`.
   Check it with `if (re)` before using `*re` or `re->`. On failure,
   `re.error()` returns a `rexc::Error` with a byte offset and diagnostic.
-  Copying a compiled `rexc::Regex` shares the compiled program.
-- **Backend** — `rexc::Backend::automatic` is the default. It attempts
-  native code generation when supported. `rexc::Backend::no_jit` skips
-  generation and keeps eligible SIMD scans. `re->jit_enabled()` indicates
-  whether native code exists. `re->code_size()` totals the published instructions
+  Use `compile` to create runtime patterns in either mode. The pattern
+  constructors of `rexc::Regex` and `rexc::bytes::Regex` are private.
+  Copying a compiled regex shares its program.
+- **JIT** — Eligible patterns use native code generation by default.
+  Pass `rexc::no_jit` to opt out for one pattern. Both
+  `rexc::compile(pattern, rexc::no_jit)` and
+  `rexc::bytes::compile(pattern, rexc::no_jit)` retain SIMD scans. Check
+  `re->jit_status() == rexc::JitStatus::ready` for native code. Include
+  `<rexc/diagnostics.hh>` for `rexc::diagnostics::code_size(*re)`, the byte total
   across the full-match verifier, tagged scanner and hot search loops. It may
   grow during searches. Specialized SIMD scans can take precedence over JIT.
 
@@ -42,7 +56,7 @@ continues with the portable backend.
 | Status | Meaning |
 | --- | --- |
 | `ready` | The expression owns executable code. |
-| `disabled` | The caller requested the portable backend. |
+| `disabled` | The caller passed `rexc::no_jit`. |
 | `unsupported` | The build, target or program has no applicable native backend. |
 | `allocation_failed` | A writable code mapping was unavailable. |
 | `emission_failed` | The emitter could not encode the program within its limits. |
@@ -56,7 +70,7 @@ continues with the portable backend.
 
 int main(int argc, char** argv) {
   if (argc != 3) return 2;
-  auto re = rexc::compile(argv[1], rexc::Backend::no_jit);
+  auto re = rexc::compile(argv[1], rexc::no_jit);
   if (!re) {
     auto err = re.error();
     std::cerr << err.offset << ": " << err.detail << '\n';
@@ -84,16 +98,13 @@ result of a successful call to `rexc::compile`.
 | `re.test(s)` or `re(s)` | A Boolean indicating a full match |
 | `re.contains(s)` | A Boolean indicating a match anywhere |
 
-The free functions `rexc::match(re, s)`, `rexc::prefix(re, s)`,
-`rexc::search(re, s)`, `rexc::find_all(re, s)` and `rexc::test(re, s)` accept
-either kind of expression. Both `re.search(s, offset)` and
-`rexc::search(re, s, offset)` default to byte offset zero. An offset past
-the end yields no match.
+A search offset past the end yields no match.
 
-Use `count()` when only the number of matches matters. It starts at the
-beginning of the range and leaves existing iterators untouched. The same
-operation works in both modes. Each call computes the
-count again.
+`find_all` returns a C++20 input range in all four combinations of static
+or dynamic patterns and Unicode or byte input. The range keeps the pattern
+alive and borrows the input. Every call to `begin()` starts a new traversal.
+Use `count()` for the total number of matches. It recomputes the total
+without moving existing iterators.
 
 ```cpp
 #include <rexc/static.hh>
@@ -160,11 +171,7 @@ int main() {
 }
 ```
 
-### Visiting dynamic matches
-
-Use `re.contains(text)` for a boolean substring search in either mode. It returns the same result as `bool(re.search(text))`.
-`re.test(text)` checks the entire input. For example, with pattern `\d+`
-and input `abc123`, `contains` returns true and `test` returns false.
+### Iterating over matches
 
 Use `find_all` for both whole matches and captures. Read `m.view()` for
 the matched text and `m[i]` or `m["name"]` for a group. A reference to
@@ -309,7 +316,7 @@ broad. Validate separately if you need to reject a malformed subject in full.
 
 ## Experimental execution paths
 
-Include [experimental.hh](../include/rexc/experimental.hh) and use
+Include [experimental/engines.hh](../include/rexc/experimental/engines.hh) and use
 `rexc::experimental`. Constructors take a pattern unless otherwise noted.
 They throw `rexc::Error` for unsupported plans. Use the standard API
 when a plan is unavailable. See the [measurements](implementation.md#experiments).
@@ -341,12 +348,8 @@ int main() {
 }
 ```
 
-`rexc::regex<P>` supports `match`, `prefix`, `search`, `contains`,
-`find_all`, `capture_count`, `test` and the predicate call operator.
-A match supports boolean conversion, `view()`, optional lookup by index
-or name, and `group<I>()` or `group<"name">()`. Group zero is the whole
-match. Views refer to the original input. An unmatched optional group
-returns an empty view from `group` and `std::nullopt` from `operator[]`.
+See [Matching](#matching) for the shared operations and
+[Captures and lifetimes](#captures-and-lifetimes) for group access.
 
 The compiler freezes the ordered instruction graph and property intervals.
 Search uses fixed storage with a maximum of 65,536 `size_t` words per
@@ -373,15 +376,6 @@ int main() {
 }
 ```
 
-- `compile` returns a `Result` with boolean conversion, `operator*`,
-  `operator->` and `error()`. A `Regex` offers `test`, `operator()`, `match`,
-  `prefix`, `search`, `contains`, `find_all` and `capture_count`.
-- A `Match` offers boolean conversion, `view()` and optional captures
-  by number or name. `m.participating_count()` returns the number of matched
-  groups including group zero. It counts empty captures, skips groups on
-  untaken branches and returns zero on a failed match. For example, matching
-  `(a)?(b*)` against empty input gives two participating groups, zero and two.
-  Iteration reuses scratch storage.
 - Use `\pL`, `\p{Lu}`, `\p{Letter}`, `\p{Cyrillic}` and `\P{Nd}` for categories,
   scripts and their complements. The tables also include `Alphabetic`,
   `Lowercase`, `Uppercase`, `White_Space`, `Math`, `Extended_Pictographic`
@@ -395,5 +389,5 @@ int main() {
   With these atoms, offsets and empty-match advancement can fall inside a
   scalar. Otherwise `search` skips continuation bytes at its start.
 - The portable scalar matcher may allocate working storage. The generated
-  [tables](../include/rexc/detail/unicode_data.hh) have a separate
-  [Unicode license](../include/rexc/detail/UNICODE-LICENSE.txt).
+  [tables](../include/rexc/detail/unicode/unicode_data.hh) have a separate
+  [Unicode license](../include/rexc/detail/unicode/UNICODE-LICENSE.txt).

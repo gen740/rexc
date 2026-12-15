@@ -4,7 +4,7 @@
 #include <cassert>
 #include <cstdlib>
 #include <random>
-#include <rexc/experimental.hh>
+#include <rexc/experimental/engines.hh>
 
 using namespace rexc::experimental;
 
@@ -13,7 +13,7 @@ int main() {
   for (auto pattern : {"", "a+b*", "a[^!]*!", "(?:a|b|cd)*abcd",
                        R"(^\b[a-z]+\b$)", R"(a[\x80-\xff]*b)"}) {
     LoopDfa loop(pattern);
-    auto ref = rexc::bytes::compile(pattern, rexc::Backend::no_jit);
+    auto ref = rexc::bytes::compile(pattern, rexc::no_jit);
     assert(ref);
 #if (defined(__SSSE3__) || (defined(__aarch64__) && defined(__ARM_NEON) && \
                             defined(__AARCH64EL__))) &&                    \

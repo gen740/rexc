@@ -3,26 +3,44 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build/headers
-for header in static dynamic rexc bytes; do
+
+# Timed adapters must compile against the public API. Only the separate
+# pressure oracle and generated trace builds inspect engine internals.
+for source in bench/*.cc bench/*/*.cc bench/*/*.hh; do
+  [[ $source == bench/pressure/reference.hh ]] && continue
+  if grep -nE 'rexc/detail/|::(detail|impl)::|::(detail|impl);|REXC_DETAIL_' "$source"; then
+    echo "Private engine dependency in $source" >&2
+    exit 1
+  fi
+done
+
+for header in static dynamic rexc bytes diagnostics experimental/engines; do
+  mkdir -p "build/headers/$(dirname "$header")"
   api=rexc
   if [[ $header == bytes ]]; then api=rexc::bytes; fi
   {
     echo "#include <rexc/$header.hh>"
     echo "namespace api = $api;"
-    if [[ $header != *dynamic ]]; then
-      echo 'static_assert(rexc::test(api::regex<"a+">, "aa"));'
-    fi
-    if [[ $header != *static ]]; then
-      echo 'bool check() { auto r = api::compile("a+"); return r && rexc::test(*r, "aa"); }'
+    if [[ $header == diagnostics ]]; then
+      echo 'auto size_of_code(const rexc::Regex& re) { return rexc::diagnostics::code_size(re); }'
+    elif [[ $header == experimental/* ]]; then
+      echo 'using Loop = rexc::experimental::LoopDfa;'
+    else
+      if [[ $header != *dynamic ]]; then
+        echo 'static_assert(api::regex<"a+">.test("aa"));'
+      fi
+      if [[ $header != *static ]]; then
+        echo 'bool check() { auto r = api::compile("a+"); return r && r->test("aa"); }'
+      fi
     fi
   } >"build/headers/$header.cc"
   deps="build/headers/$header.d"
   "${CXX:-c++}" -std=c++20 -Iinclude -fsyntax-only -MMD -MF "$deps" "build/headers/$header.cc"
   test -s "$deps"
   case $header in
-    *static) forbidden='rexc/(dynamic|detail/(compiled|jit[^/ ]*))\.hh' ;;
-    *dynamic) forbidden='rexc/(static|detail/static_plan)\.hh' ;;
-    bytes) forbidden='rexc/(static|dynamic|detail/unicode[^/ ]*)\.hh' ;;
+    *static) forbidden='rexc/(dynamic|detail/(compiler/compiled|jit/[^/ ]*))\.hh' ;;
+    *dynamic) forbidden='rexc/(static|detail/compiler/static_plan)\.hh' ;;
+    bytes) forbidden='rexc/(static|dynamic|detail/unicode/[^/ ]*)\.hh' ;;
     *) continue ;;
   esac
   if grep -E "$forbidden" "$deps"; then

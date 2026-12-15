@@ -1,3 +1,3 @@
 #pragma once
-#include "detail/bytes_dynamic.hh"
-#include "detail/bytes_static.hh"
+#include "detail/api/bytes_dynamic.hh"
+#include "detail/api/bytes_static.hh"

@@ -6,13 +6,20 @@
 
 #include <array>
 #include <chrono>
+#include <cstdint>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <memory>
 #include <optional>
-#include <rexc/detail/grep.hh>
 #include <rexc/dynamic.hh>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "lines.hh"
 
 namespace {
 
@@ -65,19 +72,13 @@ struct Rex {
 
   size_t count(View s) { return re->find_all(s).count(); }
 
-  size_t count_matching_lines(View s) {
-    return rexc::detail::Grep::count(*re, s);
-  }
-
   bool contains(View s) { return re->contains(s); }
 
   template <bool Caps, class F>
   void each(View s, F emit) {
     for (const auto& m : re->find_all(s)) {
       size_t groups = 1;
-      if constexpr (Caps && Unicode)
-        groups = m.participating_count();
-      else if constexpr (Caps)
+      if constexpr (Caps)
         for (size_t i = 1; i <= re->capture_count(); ++i)
           groups += m[i].has_value();
       emit(m.view(), groups);
@@ -253,20 +254,10 @@ size_t scan(T& re, Model model, View text) {
   auto capture = [&](View, size_t groups) { total += groups; };
   if constexpr (requires { re.count(text); })
     if (model == Model::Count) return re.count(text);
-  if constexpr (requires { re.count_matching_lines(text); })
-    if (model == Model::Grep) return re.count_matching_lines(text);
-  if (model == Model::Grep || model == Model::GrepCaptures) {
-    while (!text.empty()) {
-      auto pos = text.find('\n');
-      auto line = text.substr(0, pos);
-      if (pos != View::npos && line.ends_with('\r')) line.remove_suffix(1);
-      if (model == Model::Grep)
-        total += re.contains(line);
-      else
-        re.template each<true>(line, capture);
-      if (pos == View::npos) break;
-      text.remove_prefix(pos + 1);
-    }
+  if (model == Model::Grep) return rebar::matching_lines(re, text);
+  if (model == Model::GrepCaptures) {
+    rebar::lines(text,
+                 [&](View line) { re.template each<true>(line, capture); });
   } else if (model == Model::Captures)
     re.template each<true>(text, capture);
   else if (model == Model::Spans)

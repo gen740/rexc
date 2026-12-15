@@ -1,0 +1,169 @@
+#pragma once
+#include <optional>
+
+#include "scan_cursor.hh"
+#include "../engine/sequence.hh"
+
+namespace rexc::detail {
+
+// Recognize C+literal and H C{0,n} literal T. The literal must be entirely
+// inside C. In the bounded form H and T must be disjoint from C, making
+// the preceding and following boundaries unique.
+struct Suffix {
+  char literal[32]{};
+  int body = -1, head = -1, tail = -1;
+  size_t length = 0, maximum = 0;
+  int marker = -1;
+  Starts delimiters;
+  constexpr Suffix() = default;
+
+  constexpr explicit Suffix(const auto& p) {
+    if (p.names.size() != 1 || p.straight) return;
+    auto n = p.code[p.entry];
+    if (n.op != Op::byte) return;
+    int pc = Candidate::plus(p, p.entry);
+    if (pc >= 0)
+      body = n.a;
+    else {
+      head = n.a;
+      pc = n.b;
+      while (p.code[pc].op == Op::alt) {
+        auto choice = p.code[pc];
+        auto child = p.code[choice.a];
+        if (child.op != Op::byte || child.b != choice.b ||
+            (body >= 0 && body != child.a))
+          return;
+        body = child.a;
+        ++maximum;
+        pc = choice.b;
+      }
+      if (!maximum || !Candidate::disjoint(p.sets[head], p.sets[body])) return;
+    }
+    // H C{0,n} M T with M a single class inside C. A closing delimiter
+    // identifies the only possible M and no earlier start can cross T.
+    if (head >= 0 && p.code[pc].op == Op::byte) {
+      auto m = p.code[pc];
+      auto t = p.code[m.b];
+      if (t.op == Op::byte && !t.b &&
+          Candidate::disjoint(p.sets[t.a], p.sets[body])) {
+        auto outside = p.sets[body];
+        outside.invert();
+        Starts ends(p.sets[t.a]);
+        if (ends.a >= 0 && Candidate::disjoint(outside, p.sets[m.a])) {
+          marker = m.a;
+          delimiters = ends;
+          tail = t.a;
+          length = 1;
+          return;
+        }
+      }
+    }
+    size_t used = 0;
+    while (pc) {
+      auto b = p.code[pc];
+      if (b.op != Op::byte) return;
+      if (head >= 0 && !b.b) {
+        tail = b.a;
+        if (!Candidate::disjoint(p.sets[tail], p.sets[body])) return;
+        break;
+      }
+      Interval r(p.sets[b.a]);
+      if (r.lo != r.hi || !p.sets[body].has(r.lo) || used >= sizeof(literal))
+        return;
+      literal[used++] = char(r.lo);
+      pc = b.b;
+    }
+    if (head < 0 || tail >= 0) length = used;
+  }
+
+  // For C+xyz, the first eligible suffix fixes the left boundary.
+  // Look only inside that run for a later ending.
+  std::optional<View> ending(const auto& p, View s, size_t start,
+                             LiteralCursor& cursor, const auto& classes) const {
+    auto in = [&](size_t pos) {
+      return classes[static_cast<unsigned char>(s[pos])];
+    };
+    if (start >= s.size()) return {};
+    for (size_t pos = start + 1; pos < s.size(); ++pos) {
+      pos = cursor.next(s, pos, literal);
+      if (pos == View::npos) break;
+      if (head >= 0) {
+        if (pos + 3 == s.size() ||
+            !p.sets[tail].has(static_cast<unsigned char>(s[pos + 3])))
+          continue;
+        auto first = pos;
+        while (first > start && pos - first < maximum && in(first - 1)) --first;
+        if (first > start &&
+            p.sets[head].has(static_cast<unsigned char>(s[first - 1])))
+          return s.substr(first - 1, pos + 5 - first);
+        continue;
+      }
+      if (!in(pos - 1)) continue;
+      size_t first = pos - 1;
+      while (first > start && in(first - 1)) --first;
+      size_t end = pos + 3, last = end;
+      while (end < s.size() && in(end)) {
+        if (s[end] == literal[2] && s[end - 1] == literal[1] &&
+            s[end - 2] == literal[0])
+          last = end + 1;
+        ++end;
+      }
+      return s.substr(first, last - first);
+    }
+    return {};
+  }
+
+  constexpr View search(const auto& p, View s, size_t start) const {
+    if (start >= s.size()) return {};
+    const View needle(literal, length);
+    auto in = [&](int set, size_t i) {
+      return p.sets[set].has(static_cast<unsigned char>(s[i]));
+    };
+    if (marker >= 0) {
+      if (s.size() - start < 3) return {};
+      for (size_t i = start + 2; i < s.size(); ++i) {
+        if (!std::is_constant_evaluated()) {
+          i = delimiters.next(s, i);
+          if (i == View::npos) break;
+        } else if (!in(tail, i))
+          continue;
+        if (!in(marker, i - 1)) continue;
+        size_t first = i - 1;
+        while (first > start && i - 1 - first < maximum && in(body, first - 1))
+          --first;
+        if (first > start && in(head, first - 1))
+          return s.substr(first - 1, i + 2 - first);
+      }
+      return {};
+    }
+    // Probe the final byte, then verify the complete literal. The search
+    // window never extends to the left of the caller's starting position.
+    if (s.size() - start < length) return {};
+    for (size_t i = start + length - 1; i < s.size(); ++i) {
+      i = s.find(literal[length - 1], i);
+      if (i == View::npos) break;
+      size_t pos = i + 1 - length;
+      if (!s.substr(pos).starts_with(needle)) continue;
+      if (head >= 0) {
+        if (i + 1 == s.size() || !in(tail, i + 1)) continue;
+        size_t first = pos;
+        while (first > start && pos - first < maximum && in(body, first - 1))
+          --first;
+        if (first > start && in(head, first - 1))
+          return s.substr(first - 1, i + 3 - first);
+      } else {
+        if (pos == start || !in(body, pos - 1)) continue;
+        size_t first = pos - 1;
+        while (first > start && in(body, first - 1)) --first;
+        size_t last = i + 1;
+        while (last < s.size() && in(body, last)) ++last;
+        // The last occurrence in this run wins, including overlapping hits.
+        auto run = s.substr(first, last - first);
+        return run.substr(0, run.rfind(needle) + length);
+      }
+    }
+    return {};
+  }
+};
+
+}  // namespace rexc::detail

@@ -27,10 +27,10 @@ count. All bindings consume single expressions. For the 21 multi-pattern
 definitions they use an ordered alternation of non-capturing groups. This
 changes the task for native set engines, so keep those results separate.
 The remaining 289 cases cover 255 searches, 33 compilations and regex-redux.
-For grep, rexc uses the internal grep helper. Whole-word scans can count
-matching lines directly and mandatory bytes can identify candidate lines.
-The other adapters call each engine’s boolean search on each line. All
-engines count at most one hit per line and exclude LF and CRLF terminators.
+For grep, every adapter runs a boolean search on each line, excluding
+LF and CRLF terminators. The full, static and KLV adapters share [one line splitter](lines.hh) and
+use only public matching APIs. Private counters are collected separately
+by the untimed trace script.
 The timed work includes line handling. Grep with captures stays line based.
 
 The adapter implements count, count-spans, count-captures, grep,
@@ -90,8 +90,8 @@ In the static build view, speedup is CTRE CPU time divided by rexc CPU
 time for each jointly validated workload. Values above one favor rexc. The two example cards show the largest absolute CPU time
 advantage for each engine in that group. Failures have no imputed time.
 
-The [static search adapter](static_search.hh) uses the static byte engine and
-ctre.hpp for byte input. Unicode uses rexc/static.hh with Unicode
+The [static search adapter](static_search.hh) uses `rexc/bytes.hh` and
+`ctre.hpp` for byte input. Unicode uses rexc/static.hh with Unicode
 16.0 tables and ctre-unicode.hpp with UTF-8 input. Both engines compile
 the supplied pattern in the generated translation unit. Use
 `static_time.py --engine static` or `--engine ctre` for an isolated engine
@@ -161,8 +161,8 @@ same 310 measurements. Subset runs are useful for development only.
 The dynamic byte and Unicode adapters use `find_all(text).count()` for
 match counts. Span lengths and capture counts use ordinary `find_all`
 iteration. The published December 15 results used the earlier
-callback adapter available at `8ac3b43`. The Unicode capture adapter
-calls `participating_count()` on each match. It includes group zero and
+callback adapter available at `8ac3b43`. Both rexc adapters
+check each capture with `m[i].has_value()`. Counts include group zero and
 empty groups that participated in the match. Validation warms the compiled
 pattern and lazy tables before measurement.
 

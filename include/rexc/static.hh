@@ -1,5 +1,5 @@
 #pragma once
-#include "detail/scalar_graph.hh"
+#include "detail/unicode/scalar_graph.hh"
 
 namespace rexc::unicode {
 
@@ -117,11 +117,6 @@ class StaticRegex {
   }
   friend struct detail::Range<StaticRegex>;
 
-  constexpr void advance(View s, size_t pos, Match& m,
-                         detail::RangeCursor<StaticRegex>&) const {
-    m = search(s, pos);
-  }
-
  public:
   constexpr Match match(View s) const { return run(s, Mode::full, 0); }
 
@@ -146,12 +141,12 @@ class StaticRegex {
 
 template <Literal P>
 inline constexpr auto regex = [] {
-  constexpr auto path = utf8::impl::range_path(P.view());
-  if constexpr (path == utf8::impl::RangePath::lower)
+  using utf8::impl::CompilePath;
+  // Limit the constant-evaluation work spent on literal alternatives.
+  constexpr auto path = utf8::impl::compile_path(P.view(), 512);
+  if constexpr (path == CompilePath::lower)
     return bytes::regex<utf8::impl::lower<P>()>;
-  else if constexpr (path == utf8::impl::RangePath::ascii ||
-                     (P.view().size() <= 512 &&
-                      utf8::impl::literal_union(P.view())))
+  else if constexpr (path == CompilePath::bytes)
     return rexc::bytes::regex<P>;
   else
     return StaticRegex<P>{};

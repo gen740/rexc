@@ -49,14 +49,7 @@ def unit(c, engine):
     stop = "true" if model == "grep" else "false"
     loop = "  scan(text);"
     if model.startswith("grep"):
-        loop = """  while (!text.empty()) {
-    auto end = text.find('\\n');
-    auto line = text.substr(0, end);
-    if (end != View::npos && line.ends_with('\\r')) line.remove_suffix(1);
-    scan(line);
-    if (end == View::npos) break;
-    text.remove_prefix(end + 1);
-  }"""
+        loop = "  rebar::lines(text, scan);"
     return head + f"""#include "static_search.hh"
 size_t search(View text) {{
   size_t n = 0;

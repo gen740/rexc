@@ -1,6 +1,8 @@
 # Engine and memory use
 
-Unicode matching is the default. The compiler can dispatch nonempty UTF-8
+Unicode matching is the default. Static and dynamic compilers share
+[the same checks](../include/rexc/detail/unicode/utf8_lower.hh) for when a byte
+program preserves Unicode semantics. They can dispatch nonempty UTF-8
 literals to byte search because their encodings are self-synchronizing.
 A simple positive range such as `[0-9]+` can use the same byte program.
 Small non-ASCII ranges such as `[ぁ-ん]+` can expand to sequences of byte
@@ -9,9 +11,9 @@ scalar-aware handling. Explicit `rexc::bytes` calls skip Unicode dispatch.
 
 ## Byte plans
 
-Static and dynamic patterns share [syntax handling](../include/rexc/detail/compiler.hh).
-Both use the same [program representation](../include/rexc/detail/program.hh).
-The [static plan](../include/rexc/detail/static_plan.hh) uses C++20 constant
+Static and dynamic patterns share [syntax handling](../include/rexc/detail/compiler/compiler.hh).
+Both use the same [program representation](../include/rexc/detail/compiler/program.hh).
+The [static plan](../include/rexc/detail/compiler/static_plan.hh) uses C++20 constant
 evaluation to build the program once per pattern in a translation unit.
 A bounded intermediate holds the result after the compiler's temporary vectors
 are destroyed. The compiler writes DFA transitions directly into that storage.
@@ -19,7 +21,7 @@ For patterns without word boundaries, each active byte instruction adds its
 destination only to the classes it accepts. Patterns with word boundaries
 use the runtime compiler's per-class traversal to account for left and right
 context. Only the used entries go into the final arrays. The
-[runtime plan](../include/rexc/detail/compiled.hh) owns the compiled program, search filters and native code.
+[runtime plan](../include/rexc/detail/compiler/compiled.hh) owns the compiled program, search filters and native code.
 
 - **Static fallback.** The compiler limits both the number of eager DFA
   states and the work spent on their character classes and active instructions.
@@ -30,7 +32,7 @@ context. Only the used entries go into the final arrays. The
   the compiler can therefore size the capture banks using the maximum
   overlap of byte classes. Both banks together use four offsets per thread
   per group, including group zero. See [compilation limits](api.md#compilation-limits).
-- **Static search at runtime.** The [static search plans](../include/rexc/detail/static_search.hh)
+- **Static search at runtime.** The [static search plans](../include/rexc/detail/engine/static_search.hh)
   specialize the frozen byte graph. For large alternatives of literals,
   the first byte selects an ordered list of possible branches. A branch
   may have a whole-word capture or a final greedy repeated byte. Alternatives
@@ -40,8 +42,8 @@ context. Only the used entries go into the final arrays. The
 - **Anchors and alternatives.** An end anchor after a leading class loop
   and a fixed suffix allows verification from the end. A fixed anchored
   prefix followed by a greedy class can use a direct literal comparison.
-  Static and dynamic searches share the [branch filters](../include/rexc/detail/branch_filter.hh)
-  and [bounded prefix scanner](../include/rexc/detail/choice_window.hh).
+  Static and dynamic searches share the [branch filters](../include/rexc/detail/scan/branch_filter.hh)
+  and [bounded prefix scanner](../include/rexc/detail/scan/choice_window.hh).
   Constant evaluation can fall back to the ordered program for plans that
   use SIMD or runtime library calls.
 - **Empty alternatives.** When the final choice at the root is an
@@ -75,12 +77,12 @@ context. Only the used entries go into the final arrays. The
   inputs longer than the total number of consuming instructions. For an
   anchored sequence of unrestricted bytes with a single unbounded loop,
   the input length determines every capture boundary. The static and
-  dynamic engines share this [span calculation](../include/rexc/detail/span.hh)
-  and a [field scanner](../include/rexc/detail/chain.hh) for deterministic
+  dynamic engines share this [span calculation](../include/rexc/detail/engine/span.hh)
+  and a [field scanner](../include/rexc/detail/engine/chain.hh) for deterministic
   repetitions. A field may end at a required disjoint delimiter. Ambiguous
   boundaries retain the ordered matching path.
 - **Direct compilation.** For simple dynamic patterns, a bounded
-  [parser](../include/rexc/detail/direct.hh) tracks open groups on the stack
+  [parser](../include/rexc/detail/engine/direct.hh) tracks open groups on the stack
   and skips the syntax tree, NFA and DFA. It accepts fixed sequences of up
   to 64 bytes made of literals, contiguous byte ranges, exact byte repeats,
   optional outer anchors and up to eight captures. It also handles a single
@@ -90,15 +92,15 @@ context. Only the used entries go into the final arrays. The
   balances long dynamic concatenations and alternatives. Raw literals of
   256 bytes or more use a Knuth–Morris–Pratt prefix table. Other dynamic
   patterns above 256 instructions or 2,048 DFA states use the
-  [large-program matcher](../include/rexc/detail/large.hh). It checks
+  [large-program matcher](../include/rexc/detail/engine/large.hh). It checks
   straight paths directly and runs branching paths with an explicit
   worklist. Each instruction enters the closure at most once per position.
 - **JIT.** On macOS and Linux with little-endian
-  [AArch64](../include/rexc/detail/jit_arm64.hh) or
-  [x86-64](../include/rexc/detail/jit_x86.hh), emitters patch local branches
+  [AArch64](../include/rexc/detail/jit/jit_arm64.hh) or
+  [x86-64](../include/rexc/detail/jit/jit_x86.hh), emitters patch local branches
   before publishing an image. Direct plans use stack storage. General DFA
   compilation uses a temporary heap buffer. The
-  [shared code slab](../include/rexc/detail/jit.hh) reserves 16 MiB of
+  [shared code slab](../include/rexc/detail/jit/jit.hh) reserves 16 MiB of
   virtual address space on first use. Each image can use up to 16 KiB.
   Padding in its slot contains trap instructions. The last owner of an
   image returns its slot to the slab. The mapping stays reserved.
@@ -111,8 +113,8 @@ context. Only the used entries go into the final arrays. The
   Other configurations use whole OS pages per allocation and switch each
   slot from writable to executable before publishing it. A live page
   never changes permissions to accommodate another image.
-- **Dispatch.** `re->jit_enabled()` reports whether native code is available.
-  `re->code_size()` reports emitted bytes, or zero without a JIT image.
+- **Dispatch.** `re->jit_status() == rexc::JitStatus::ready` reports whether native code is available.
+  `rexc::diagnostics::code_size(*re)` reports emitted bytes, or zero without a JIT image.
   Fixed-width searches filter candidates before invoking the native check.
   Fixed-width captures use precomputed offsets. For deterministic sequences
   with disjoint loop exits and up to eight captures, a native verifier
@@ -123,14 +125,19 @@ context. Only the used entries go into the final arrays. The
   Specialized scans can take precedence
   over native code. If a mapping is unavailable or the image exceeds capacity,
   matching uses the portable range checks or DFA. Disable code generation with
-  `rexc::compile(pattern, rexc::Backend::no_jit)` per pattern or
+  `rexc::compile(pattern, rexc::no_jit)` per pattern or
   `-DREXC_ENABLE_JIT=OFF` in CMake or the `REXC_DISABLE_JIT` macro.
-- **Search and captures.** The [matching engine](../include/rexc/detail/run.hh)
+- **Search and captures.** The [matching engine](../include/rexc/detail/engine/run.hh)
   uses an ordered Thompson NFA for general patterns. A
-  [sequence scanner](../include/rexc/detail/sequence.hh) recognizes unambiguous
+  [sequence scanner](../include/rexc/detail/engine/sequence.hh) recognizes unambiguous
   byte loops and optional bytes. It records capture offsets directly and can
-  search for a mandatory delimiter after disjoint runs. On ARM64 the
-  delimiter scanner skips empty 128-byte blocks with NEON. It keeps the
+  search for a mandatory delimiter after disjoint runs. For `contains()`,
+  a delimiter of up to eight literal bytes can prove a match by checking
+  its neighbors if the remaining suffix accepts empty input without assertions.
+  When the first byte and the following loop have different predicates,
+  the verifier walks backward through the loop. The loop must exclude the
+  first delimiter byte, so successive candidates inspect disjoint runs.
+  On ARM64 the single-byte delimiter scanner skips empty 128-byte blocks with NEON. It keeps the
   end of a positive block and resumes locally after each candidate.
   If verification exceeds
   its work budget, it retries with the general matcher.
@@ -138,13 +145,13 @@ context. Only the used entries go into the final arrays. The
   highest-priority path reaching each instruction. Lazy quantifiers try the
   exit before the consuming branch. Greedy quantifiers do the reverse. For a fixed pattern, a
   single match or search takes linear time in the input length. Specialized
-  [byte scans](../include/rexc/detail/scan.hh) support fixed-width sequences
-  and [character class runs](../include/rexc/detail/scan_class.hh). Fixed paths can
+  [byte scans](../include/rexc/detail/scan/scan.hh) support fixed-width sequences
+  and [character class runs](../include/rexc/detail/scan/scan_class.hh). Fixed paths can
   skip to a required literal byte. Literal alternatives with a shared final byte search for
   that byte first, then resolve matches by start position and source order.
   Otherwise a shared initial uses a single-byte search. Two branches with
   distinct initials use a vector scan for either byte.
-- **Static byte searches.** The [static search paths](../include/rexc/detail/static_paths.hh)
+- **Static byte searches.** The [static search paths](../include/rexc/detail/engine/static_paths.hh)
   expand small acyclic expressions into ordered branches. The compiler
   counts shared suffixes once per incoming path and limits expansion to
   32 operations. Each branch gets its own capture offsets. Unanchored
@@ -178,10 +185,10 @@ context. Only the used entries go into the final arrays. The
 
 Static and dynamic searches share these optimizations. They preserve source
 order for alternatives and greedy repetition within a match.
-The [SIMD configuration](../include/rexc/detail/simd.hh) selects the
+The [SIMD configuration](../include/rexc/detail/scan/simd.hh) selects the
 available intrinsics for all scanners.
 
-- [Fixed-width filters](../include/rexc/detail/scan_literal.hh) can compare two
+- [Fixed-width filters](../include/rexc/detail/scan/scan_literal.hh) can compare two
   required bytes at a fixed distance. The scanner combines their equality
   masks and verifies surviving windows in order. Long paired scans check 64 candidate
   starts on AVX2 and NEON, or 16 on SSSE3 and Wasm SIMD128. The tail uses
@@ -193,7 +200,7 @@ available intrinsics for all scanners.
   A nearby false hit on two outer bytes can activate a third SIMD
   comparison when the middle byte is also fixed. On x86, isolated
   leading bytes stay on the library byte search until hits cluster.
-- [Capture-free iteration](../include/rexc/detail/compiled.hh) stores up to
+- [Capture-free iteration](../include/rexc/detail/compiler/compiled.hh) stores up to
   64 literal bytes for unanchored direct plans. These literals and standalone
   byte classes from the general compiler can update just the whole-match
   span during iteration. This also works for non-empty runs of a single
@@ -201,7 +208,7 @@ available intrinsics for all scanners.
   AVX2 can retain lane membership across successive nonempty ASCII runs.
   No named group lookup needs the compiled pattern
   in these results. A proven anchored miss skips the expression copy.
-  The [literal cursor](../include/rexc/detail/scan_cursor.hh) retains
+  The [literal cursor](../include/rexc/detail/scan/scan_cursor.hh) retains
   exact three-byte match masks across iterator increments.
   When an unconditional empty alternative wins because the preferred
   branch no longer fits, the dynamic iterator counts down the remaining
@@ -212,17 +219,17 @@ available intrinsics for all scanners.
   For two disjoint runs before a literal and an optional mirror pair of runs
   after it, a 256-byte table distinguishes the classes during verification.
   The table shares storage with the dynamic suffix plan.
-- [Fixed windows](../include/rexc/detail/window.hh) can also handle
+- [Fixed windows](../include/rexc/detail/scan/window.hh) can also handle
   alternatives with identical widths and capture locations. A shared
   literal filter skips candidates and the DFA verifies the complete window.
   A leading start anchor restricts the check to offset zero.
-- [Delimited runs](../include/rexc/detail/delimited.hh) recognize repeated
+- [Delimited runs](../include/rexc/detail/scan/delimited.hh) recognize repeated
   classes around one required byte and a separate shape with a literal
   delimiter, overlapping body classes and optional fields. They require
   unambiguous boundaries and do not handle captures. For `A+ x B+ y B+`,
   a literal `x` outside both classes fixes the split. When `y` belongs to
   `B`, the scanner checks for it in the interior of the maximal body run.
-- [Prefix scanning](../include/rexc/detail/scan_alternatives.hh) handles literal
+- [Prefix scanning](../include/rexc/detail/scan/scan_alternatives.hh) handles literal
   alternatives with or without a shared greedy, non-empty class run. AVX2 and NEON compare
   two eligible prefixes at even and odd offsets in parallel. For three to eight
   branches with different initials and at least two literal bytes each,
@@ -242,7 +249,7 @@ available intrinsics for all scanners.
   plus one per 512 bytes scanned, dense input switches to the aligned
   filter at the next untested position. Both strategies verify the full
   literal before reporting a match.
-- [Suffix scanning](../include/rexc/detail/suffix.hh) handles a class repeated
+- [Suffix scanning](../include/rexc/detail/scan/suffix.hh) handles a class repeated
   one or more times followed by a literal from that class. It finds the
   earliest eligible run and uses its last matching suffix. For eligible
   three-byte suffixes, SIMD checks three streams and the iterator reuses
@@ -252,12 +259,12 @@ available intrinsics for all scanners.
   and walks left no farther than the repeat limit. A single required class
   before the closing delimiter can also use this check when it is a subset
   of the repeated class.
-- [End-anchored runs](../include/rexc/detail/sequence.hh) recognize a fixed
+- [End-anchored runs](../include/rexc/detail/engine/sequence.hh) recognize a fixed
   prefix followed by a captured, repeated choice of two single-byte classes
   and the end anchor. The last prefix byte must be disjoint from the loop.
   This lets the matcher walk backward once to align the prefix. The capture
   holds the last iteration and remains unmatched after zero iterations.
-- [Lazy DFA search](../include/rexc/detail/lazy.hh) builds transitions for
+- [Lazy DFA search](../include/rexc/detail/engine/lazy.hh) builds transitions for
   ordered sets of instructions as new byte classes appear. Each transition
   records the source of every surviving start offset. An accepting path
   suppresses new starts and lower-priority paths while higher-priority
@@ -289,7 +296,7 @@ An unsupported instruction or a frontier wider than 32 instructions
 transfers control to the Thompson runner at that position. If even the
 initial closure cannot fit, search starts at the requested offset.
 
-The [edge scanner](../include/rexc/detail/edge_scan.hh) can avoid repeated
+The [edge scanner](../include/rexc/detail/scan/edge_scan.hh) can avoid repeated
 work across iterator increments for an ordered choice of the form
 `C*D|E`, where each letter stands for a byte class. It records the last
 eligible exit through `D` and the first position beyond the run it inspected.
@@ -298,9 +305,20 @@ The cursor belongs to the iterator, so concurrent searches stay independent.
 
 ### Dynamic planning
 
-The [planner](../include/rexc/detail/planner.hh) separates three decisions.
+Byte and Unicode programs share graph facts, mandatory witnesses and
+selection of keyword, token and ordered engines. The Unicode planner projects
+predicates onto ASCII only where a scalar fallback remains available. Byte
+width and adjacent-byte proofs apply only to byte programs.
 
-1. After lowering, `Analysis` walks the instruction edges once to record
+Capture-free byte scans select one of five families. Literal, class,
+multi-literal, anchored and direct scans retain their specialized kernels.
+The same dispatch handles existence checks, spans and capture results.
+A range keeps its own SIMD cursor so it can consume pending candidates
+without restarting the filter.
+
+The [planner](../include/rexc/detail/compiler/planner.hh) separates three decisions.
+
+1. After byte lowering, `Analysis` walks the instruction edges once to record
    splits, cycles, anchors and mandatory exits. For compact captures it
    can walk unique predecessors through tag saves to prove a final byte
    pair. Acyclic expressions anchored at both ends have a safe upper
@@ -329,7 +347,7 @@ including that byte. Wide windows can check ASCII blocks with SIMD.
 For a run of records such as `(?:[A-Z][a-z]+[ ]*){2,10}`, pairwise
 disjoint fields make each new record start unambiguous.
 
-The [fixed pair scanner](../include/rexc/detail/fixed_pair.hh) visits spans
+The [fixed pair scanner](../include/rexc/detail/scan/fixed_pair.hh) visits spans
 for two equal-width branches without captures. Two-byte branches use
 one bit per alternative in a pair of membership masks. For longer branches,
 four mandatory literal positions on each side select candidate lanes.
@@ -338,7 +356,7 @@ match into the next vector, including when a match crosses a block boundary.
 
 ### Bidirectional span search
 
-The dynamic byte engine can use [two lazy DFAs](../include/rexc/detail/bidirectional.hh)
+The dynamic byte engine can use [two lazy DFAs](../include/rexc/detail/engine/bidirectional.hh)
 on non-empty programs outside the compact graph budget. Compact captured
 programs also qualify when the eager table is absent, a lazy loop is
 present, or the estimated branching cost is high. Two alternatives with
@@ -354,7 +372,7 @@ A once flag publishes the plan to all readers. The cold search pays for
 this setup and for populating any previously unseen transitions.
 
 For large graphs with boundary assertions and a reusable entry closure,
-[frontier filtering](../include/rexc/detail/frontier.hh) can accelerate
+[frontier filtering](../include/rexc/detail/engine/frontier.hh) can accelerate
 iteration. Each iterator owns its transition cache. A state records
 the active program counters and the preceding word or newline context.
 A transition that kills every older path advances the earliest possible
@@ -375,7 +393,7 @@ reader update the tables. Concurrent and reentrant readers can immediately
 use the ordinary matcher. A cache limit also returns control to that matcher
 at the current search offset.
 
-An [internal literal filter](../include/rexc/detail/inner_literal.hh) samples
+An [internal literal filter](../include/rexc/detail/scan/inner_literal.hh) samples
 up to 64 single bytes or fixed-distance pairs on one path. It intersects
 constraints at every choice, ignoring optional loop bodies. Only a proof
 across all paths permits a skip. For example, a scheme may be optional in
@@ -386,7 +404,7 @@ long verification at each false hit.
 
 When every cycle consumes one byte from a known class, the number of
 bytes outside the union of those classes is bounded by the number of byte
-instructions. The [inner literal filter](../include/rexc/detail/inner_literal.hh)
+instructions. The [inner literal filter](../include/rexc/detail/scan/inner_literal.hh)
 uses that bound on either side of a mandatory pair to find candidate windows.
 It merges overlaps before searching so greedy matches and branch priority
 survive. Unbounded runs inside a window can include arbitrary amounts of
@@ -402,6 +420,15 @@ whether the previous byte was a line feed. A repeated class that can
 consume both halves disables this bound.
 
 ### Counting matches
+
+Static and dynamic patterns in both alphabets share one
+[range and iterator](../include/rexc/detail/api/range.hh). Each iterator
+owns its cursor and constructs its first match directly in place. The
+engine can consume a buffered batch before the iterator computes the
+next byte offset from the previous match. An empty match at the end is
+reported once. An earlier empty match advances one byte before the scalar
+engine skips UTF-8 continuation bytes. Byte patterns and mixed patterns
+can start inside a scalar. Only the byte scanners keep a literal cursor.
 
 `find_all(text).count()` can process multiple matches at once. For a
 single byte predicate, the engine tests the 256-bit class bitmap in
@@ -419,6 +446,11 @@ empty matches and the input mode's advancement rules.
 
 ### Extracting captures
 
+Byte and Unicode matches share [capture storage](../include/rexc/detail/api/capture_slots.hh).
+The whole match and up to eight groups fit inline. Larger materialized results
+own their slot array unless the byte matcher borrows a caller's `Captures`
+buffer. Read borrowed groups before reusing the buffer.
+
 The dynamic `find_all` range returns a match for each winning interval.
 The bidirectional scanner, projected Unicode columns and single-scalar
 plan can prove an interval independently of captures. These plans exclude
@@ -428,18 +460,18 @@ Each lookup of another group replays the full matcher on the interval.
 A copied match needs no iterator scratch space or mutable shared cache.
 Paths that require surrounding context compute captures on the original
 input.
-The [one-pass matcher](../include/rexc/detail/one_pass.hh) can use this
+The [one-pass matcher](../include/rexc/detail/engine/one_pass.hh) can use this
 interval or explicit whole-input anchors for up to 32 groups and 256
 instructions. It tests the preferred branch first. A failed speculative
 walk falls back once to the ordered matcher. Empty cycles use the general
 engine. For a lazy delimiter followed by a negated class and a fixed tail,
 the last excluded byte bounds the earliest legal delimiter. Anchored
 chains with disjoint exits and mandatory tags can use the
-[tagged JIT](../include/rexc/detail/tagged.hh) with up to 32 groups.
+[tagged JIT](../include/rexc/detail/jit/tagged.hh) with up to 32 groups.
 Other programs retain ordered capture extraction. These passes preserve
 the linear bound for an individual search with a fixed expression.
 
-The [ordered scan](../include/rexc/detail/ordered_scan.hh) handles
+The [ordered scan](../include/rexc/detail/scan/ordered_scan.hh) handles
 selected nonempty searches with up to 256 instructions and 32 captures.
 It filters starts by the first two bytes, keeps one register bank, and
 records changes to captures only while an alternative is pending. A greedy
@@ -451,7 +483,7 @@ The Unicode variant uses ASCII predicates and falls back when a decision
 needs a non-ASCII scalar.
 
 For nonempty matches with 9–15 user captures, Unicode `find_all`
-can build an [ASCII transition table](../include/rexc/detail/ascii_tags.hh)
+can build an [ASCII transition table](../include/rexc/detail/unicode/ascii_tags.hh)
 on first use. A subject shorter than 255 bytes leaves one byte value free
 to mark unset offsets. Each transition records the capture boundaries
 crossed before consuming its byte. Ordered alternatives share a bounded
@@ -462,7 +494,7 @@ assertions and oversized tables use the ordinary matcher directly.
 
 ### Stress paths
 
-A [fixed history plan](../include/rexc/detail/history.hh) handles a greedy
+A [fixed history plan](../include/rexc/detail/engine/history.hh) handles a greedy
 single-byte class star followed by 6–64 mandatory byte classes without
 captures. A terminal choice between two one-byte classes can share its
 final position because both alternatives accept immediately. The compiler
@@ -479,7 +511,7 @@ possible end of a match in that run. Checking the suffix there rules out
 all later starts in that run on failure. A contiguous class can use SIMD
 to find that boundary. A class missing one byte uses a byte search.
 
-For a Boolean full match, the [DFA runner](../include/rexc/detail/run.hh)
+For a Boolean full match, the [DFA runner](../include/rexc/detail/engine/run.hh)
 can skip repeated bytes as soon as it verifies a uniform 16-byte prefix.
 It still follows each transition until a byte returns the DFA to the
 same state. If that happens inside the prefix, all remaining bytes in
@@ -496,7 +528,7 @@ capture plan below allows this pattern to use the same Boolean check.
 
 ### Deriving captures from a full match
 
-The [span analysis](../include/rexc/detail/span.hh) runs at compile time
+The [span analysis](../include/rexc/detail/engine/span.hh) runs at compile time
 for static expressions and during `compile` for dynamic ones. It follows
 the ordered NFA through each reachable DFA row. At every save it tracks
 two possible coordinates for the boundary, measured from the start and
@@ -556,7 +588,7 @@ frontier when recycling a full transition cache.
 
 ### Native cycles
 
-Dynamic searches can also share [native cycle verifiers](../include/rexc/detail/hot.hh).
+Dynamic searches can also share [native cycle verifiers](../include/rexc/detail/jit/hot.hh).
 Every eighth visit to a state can trigger a check for a repeating cycle
 of one to four byte classes, including multibyte UTF-8 paths. A cycle
 must stay outside accepting paths and preserve inherited start offsets.
@@ -596,16 +628,16 @@ tagged scanning and native search cycles.
 | 1,000 literals, sparse | 17.8 µs | 27.8 µs | Indexed 41.3 / 86.3 µs |
 | 1,000 literals, dense | 10.2 ms | 21.7 ms | Indexed 10.6 / 21.9 ms |
 
-[UTF-8 compilation](../include/rexc/detail/utf8_lower.hh) splits scalar ranges
+[UTF-8 compilation](../include/rexc/detail/unicode/utf8_lower.hh) splits scalar ranges
 at length changes and base-64 carries, producing byte alternatives that cannot begin on continuation
 bytes. Validation excludes overlong encodings, surrogate values and
 out-of-range scalars. This avoids a Unicode database. Scalar dot iteration
 still costs 5.82 / 8.71 ms for 65,536 matches including validation.
 
-The [static Unicode matcher](../include/rexc/detail/scalar_graph.hh) parses a
+The [static Unicode matcher](../include/rexc/detail/unicode/scalar_graph.hh) parses a
 pattern during constant evaluation and stores its graph, capture names,
 ASCII masks and flattened scalar intervals in fixed arrays. The static
-and dynamic paths share the [ordered worklist](../include/rexc/detail/threads.hh).
+and dynamic paths share the [ordered worklist](../include/rexc/detail/engine/threads.hh).
 Two banks carry active captures across input positions. For pure scalar
 patterns, distinct singleton ASCII predicates cannot enqueue together.
 The bank capacity therefore includes the largest multiplicity of one
@@ -629,7 +661,7 @@ The byte matcher has separate paths for whole words, keyword dictionaries
 and fixed literals between word runs. Other Unicode expressions use the
 ordered worklist.
 
-The [runtime Unicode matcher](../include/rexc/detail/scalar_plan.hh) reads interval
+The [runtime Unicode matcher](../include/rexc/detail/unicode/scalar_plan.hh) reads interval
 sets generated by [tools/unicode.cc](../tools/unicode.cc) from ICU 76.1.
 The generator checks the Unicode version. Consumers do not link ICU.
 Each property points to pages of up to 64 intervals. A page stores
@@ -641,7 +673,7 @@ need no case expansion. Consecutive identical subtraction or intersection
 operands can be skipped after verifying the complete operator and operand.
 Scalar and byte matching share an ordered closure. Mixed expressions keep a
 scalar thread in place in priority order while raw threads consume its
-continuation bytes. A [homogeneous repeat](../include/rexc/detail/scalar_run.hh) counts
+continuation bytes. A [homogeneous repeat](../include/rexc/detail/unicode/scalar_run.hh) counts
 scalars using ASCII masks and lazily initialized 256-codepoint bitmaps.
 A rejected ASCII byte at the end of the minimum byte window excludes
 every start in that window. Long bounded runs can also advance by
@@ -654,23 +686,23 @@ When encoded widths and masked bytes are invariant, a SIMD filter tests
 two offsets before checking each candidate against the original sets.
 
 Fixed, capture-free sequences up to 64 scalars can instead use
-[Shift-And](../include/rexc/detail/scalar_mask.hh). A 32-byte ASCII test
+[Shift-And](../include/rexc/detail/unicode/scalar_mask.hh). A 32-byte ASCII test
 allows direct lookup of the position mask for each byte in the block.
 The same active bits survive a switch to scalar decoding. For alternatives
 with a shared distance between UTF-8 continuation bytes, a
-[scalar filter](../include/rexc/detail/scalar_choices.hh) checks those
+[scalar filter](../include/rexc/detail/unicode/scalar_choices.hh) checks those
 bytes together, then verifies the full sequence in branch order.
 For a repeated class on both sides of a literal drawn from that class,
-[interior search](../include/rexc/detail/scalar_interior.hh) chooses a
+[interior search](../include/rexc/detail/unicode/scalar_interior.hh) chooses a
 rare pair inside the literal and expands the hit to its containing run.
 
-A [scalar prefix](../include/rexc/detail/scalar_prefix.hh) can use two
+A [scalar prefix](../include/rexc/detail/unicode/scalar_prefix.hh) can use two
 UTF-8 bytes from an internal literal after disjoint greedy runs. The
 matcher verifies the literal and walks both runs backwards before
 resuming ordered matching. The original input supplies word context.
 
 For alternatives ending in a universal scalar, the
-[single-scalar plan](../include/rexc/detail/scalar_single.hh) records
+[single-scalar plan](../include/rexc/detail/unicode/scalar_single.hh) records
 which second characters could extend a higher-priority match. It checks
 32 ASCII bytes at a time and leaves the last for lookahead. When all
 31 matches are certain, the iterator returns the first and advances
@@ -678,7 +710,7 @@ through the next 30 inline. Uncertain positions go through the regular
 matcher. The iterator resolves captures on demand. A fixed or bounded positive repeat of a single scalar
 predicate can also retain just its bounds without expanding every copy.
 
-Start-anchored [capture chains](../include/rexc/detail/scalar_chain.hh)
+Start-anchored [capture chains](../include/rexc/detail/unicode/scalar_chain.hh)
 can write byte offsets in one forward pass. A greedy loop must end the
 chain or exit into a mandatory disjoint predicate. The matcher tests the
 first 2,048 scalars with bitmaps and uses intervals for higher values.
@@ -693,13 +725,13 @@ can then be read directly. Two adjacent, fully populated bitmap pages
 allow a run of two-byte UTF-8 characters to be checked by lead byte and
 continuation bits alone. Ambiguous exits retain the ordered scalar matcher.
 
-For [padded keywords](../include/rexc/detail/scalar_keywords.hh), the
+For [padded keywords](../include/rexc/detail/unicode/scalar_keywords.hh), the
 dictionary finds a whole ASCII token with Unicode word boundaries.
 If both captured padding classes exclude word characters, the matcher
 can extend the token greedily in both directions without crossing the
 search start or consuming another word.
 
-For [whole Unicode words](../include/rexc/detail/scalar_words.hh) bounded
+For [whole Unicode words](../include/rexc/detail/unicode/scalar_words.hh) bounded
 by two word boundaries, a maximal run supplies both endpoints. The
 minimum length counts scalars. The returned view retains byte offsets.
 If each alternative captures a fixed number of scalars from the same
@@ -707,24 +739,21 @@ subset of the word class, the first branch of each width wins. A scalar
 outside that subset but inside the word class invalidates the whole word.
 For example, a leading digit prevents a Cyrillic-only branch from matching
 the remainder of the same word.
-ASCII-only inputs can use [word bit masks](../include/rexc/detail/word_runs.hh).
+ASCII-only inputs can use [word bit masks](../include/rexc/detail/scan/word_runs.hh).
 For a minimum of at least 16 scalars, the matcher can also process ASCII
 blocks inside mixed input. Only the leading and trailing runs in a 16-byte
 block containing a separator can extend into another block.
 
-The internal grep helper counts each matching line once. A whole word cannot
-cross LF or CR, so the matcher can scan the entire buffer and find the
-next line ending only on a hit. When a required ASCII byte and its guards
-are known, the matcher can locate candidate lines and verify them separately.
-This preserves line-local semantics even for classes that accept newlines.
-Other patterns use ordinary per-line search.
+The Rebar adapters split lines identically for every engine. Each line
+excludes its LF or CRLF terminator. A final bare CR remains part of the input.
+
 Large scalar graphs with at most seven distinct non-ASCII predicates can
-use [projected columns](../include/rexc/detail/scalar_columns.hh). An ASCII
+use [projected columns](../include/rexc/detail/unicode/scalar_columns.hh). An ASCII
 byte maps to itself. Each non-ASCII scalar maps to its exact predicate
 membership mask. An offset map recovers the original byte spans. Unsupported
 graphs and ill-formed input use the ordinary scalar matcher.
 
-Large literal dictionaries use an [ordered trie](../include/rexc/detail/dictionary.hh).
+Large literal dictionaries use an [ordered trie](../include/rexc/detail/scan/dictionary.hh).
 For tries with at least 1,024 nodes and maximum depth 32, dense transitions
 near the root replace failure links. A byte absent from the entire dictionary
 rules out every candidate whose minimum-width window includes that byte.
@@ -732,17 +761,17 @@ The depth cap bounds the verification work per position. Deeper tries use
 Aho-Corasick failure links. For matches ending at one position the longest
 terminal suffix starts first.
 Across positions the earliest start wins, with ties resolved by source order.
-A [two-byte prefilter](../include/rexc/detail/scan_keys.hh) can group up to
+A [two-byte prefilter](../include/rexc/detail/scan/scan_keys.hh) can group up to
 64 distinct keys into eight SIMD buckets. If all entries share a prefix
 of at least four bytes after masking ASCII case, the filter can pair the
 first byte with a later byte of that prefix. The trie verifies all candidates
 against the original bytes. Dense streams of three or more distinct keys
 can disable the filter for the remainder of the search.
-[Whole-word dictionaries](../include/rexc/detail/keywords.hh) check both
+[Whole-word dictionaries](../include/rexc/detail/scan/keywords.hh) check both
 boundaries and record the winning group when a capture covers the token.
 
 For alternatives with one whole-token capture per branch, the
-[token DFA](../include/rexc/detail/token_dfa.hh) uses disjoint byte ranges
+[token DFA](../include/rexc/detail/engine/token_dfa.hh) uses disjoint byte ranges
 in the same column whenever every predicate and word classification
 agrees. The table is limited to 512 states and 128 byte classes plus EOF.
 Transitions store the destination row offset alongside the state ID.
@@ -753,7 +782,7 @@ a lock and published as immutable rows. The first search may build rows
 that subsequent searches reuse. The reverse index of a bidirectional search
 is also deferred until a forward hit needs start recovery.
 
-Large byte programs can cache [entry closures](../include/rexc/detail/entry.hh)
+Large byte programs can cache [entry closures](../include/rexc/detail/scan/entry.hh)
 for both word-boundary contexts. With at most 256 bytes left, a short
 search tries those entries in priority order before allocating the full
 thread banks. The probe records up to 64 deferred alternatives and 64
@@ -763,7 +792,7 @@ fills or the probe reaches 2,048 instruction steps, the ordered matcher
 restarts at the same search offset. The probe publishes no partial match.
 
 For capture-free alternatives with fixed keys, a bounded gap and a fixed
-suffix, the [key verifier](../include/rexc/detail/key_choices.hh) can
+suffix, the [key verifier](../include/rexc/detail/scan/key_choices.hh) can
 handle every operation without building a DFA. Chained optional splits
 and a shared exit normalize to the same greedy run. Each skip in a
 shared run must lead to the same exit. The planner admits up to eight
@@ -773,7 +802,7 @@ the optional run length and one suffix comparison for every possible
 exit. Terminal class loops have no suffix to retry. Full matching tries
 later alternatives when a preferred branch only matches a prefix.
 
-[Branch filters](../include/rexc/detail/branch_filter.hh)
+[Branch filters](../include/rexc/detail/scan/branch_filter.hh)
 derive necessary byte pairs independently for up to four alternatives.
 Search limits lookahead to 2 KiB per block and verifies ties in expression
 order. Only a terminal class loop with no remaining checks can be consumed
@@ -794,14 +823,14 @@ The [lazy DFA](../include/rexc/detail/experimental/loop.hh) builds a 256-bit
 self-loop set for each visited state.
 Two nibble lookups test 16 bytes at once. This is safe for boolean
 acceptance because skipping a loop preserves the state including any word
-boundary context. The hot-state experiment emits scalar machine code on
+boundary context. The original hot-state experiment emitted scalar machine code on
 the eighth loop visit. SIMD won on long runs and the default engine won
 on the 11-byte input, so the experimental full-match loop cache uses SIMD.
 The dynamic search cycle verifier above tracks start offsets separately.
 
-The [tagged compiler](../include/rexc/detail/tagged.hh) writes
+The [tagged compiler](../include/rexc/detail/jit/tagged.hh) writes
 capture positions at deterministic transition boundaries. Its
-[kernels](../include/rexc/detail/jit_kernel.hh) share page
+[kernels](../include/rexc/detail/jit/jit_kernel.hh) share page
 protection and cache flushing with the main JIT. A disjoint delimiter
 proves when to leave a greedy or lazy byte loop. For a lazy loop the
 exit must require a byte outside the loop class. An earlier exit would

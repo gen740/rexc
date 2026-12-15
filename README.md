@@ -97,7 +97,7 @@ capture sequences and recurring search loops. Large dynamic expressions
 fall back to a bounded worklist. See [Unicode properties](docs/api.md#unicode-properties)
 for code point matching and malformed input.
 WebAssembly uses the portable engine with optional SIMD128. For a one-off
-pattern, use `rexc::compile(pattern, rexc::Backend::no_jit)`. For repeated
+pattern, use `rexc::compile(pattern, rexc::no_jit)`. For repeated
 checks, compile once and reuse the result. Use `re->jit_status()` to see
 which backend is available and why native compilation might have fallen back.
 

@@ -3,19 +3,23 @@
 #endif
 #include <cassert>
 #include <random>
-#include <rexc/detail/grep.hh>
 #include <rexc/bytes.hh>
+
+#include "../bench/rebar/lines.hh"
 
 using namespace std::literals;
 using namespace rexc::detail;
 static_assert(rexc::bytes::regex<"[ab]*a[ab]{16}">.test("abbbbbbbbbbbbbbbb"));
 static_assert(!rexc::bytes::regex<"[ab]*a[ab]{16}">.test("bbbbbbbbbbbbbbbbb"));
-static_assert(rexc::bytes::regex<".*a.{15}b">.search("!\naxxxxxxxxxxxxxxxb").view() ==
-              "axxxxxxxxxxxxxxxb");
+static_assert(
+    rexc::bytes::regex<".*a.{15}b">.search("!\naxxxxxxxxxxxxxxxb").view() ==
+    "axxxxxxxxxxxxxxxb");
 
-static_assert(rexc::bytes::regex<"Sher[a-z]+|Hol[a-z]+">.search("Sher!Holmes").view() ==
-              "Holmes");
-static_assert(rexc::bytes::regex<"[ab]+aba">.search("xabababa").view() == "abababa");
+static_assert(
+    rexc::bytes::regex<"Sher[a-z]+|Hol[a-z]+">.search("Sher!Holmes").view() ==
+    "Holmes");
+static_assert(rexc::bytes::regex<"[ab]+aba">.search("xabababa").view() ==
+              "abababa");
 static_assert(rexc::bytes::regex<" [ab]{0,3}ab ">.search(" aaaab ").view() ==
               " aaaab ");
 static_assert(!rexc::bytes::regex<" [ab]{0,3}ab ">.search(" aaaaab "));
@@ -238,8 +242,9 @@ void interval_search() {
     }
     assert(want == got);
   }
-  for (auto backend : {rexc::Backend::automatic, rexc::Backend::no_jit}) {
-    auto anchored = rexc::bytes::compile("^.bc(d|e)", backend);
+  for (bool native : {true, false}) {
+    auto anchored = native ? rexc::bytes::compile("^.bc(d|e)")
+                           : rexc::bytes::compile("^.bc(d|e)", rexc::no_jit);
     for (View s :
          {"abc"sv, "abbc"sv, "xabce"sv, "abce"sv, "abcde"sv, "abcdabcd"sv}) {
       auto match = anchored->search(s);
@@ -311,8 +316,9 @@ void interval_search() {
     parser.parse();
     auto& p = parser.p;
     std::vector<size_t> scratch;
-    for (auto backend : {rexc::Backend::automatic, rexc::Backend::no_jit}) {
-      auto r = rexc::bytes::compile(pat, backend);
+    for (bool native : {true, false}) {
+      auto r = native ? rexc::bytes::compile(pat)
+                      : rexc::bytes::compile(pat, rexc::no_jit);
       assert(r);
       for (int trial = 0; trial < 54; ++trial) {
         std::string text;
@@ -343,7 +349,7 @@ void interval_search() {
           if (end == View::npos) break;
           rest.remove_prefix(end + 1);
         }
-        assert(rexc::detail::Grep::count(*r, text) == lines);
+        assert(rebar::matching_lines(*r, text) == lines);
         size_t pos = 0;
         std::vector<Capture> out(p.names.size());
         auto next = [&]() {
@@ -735,12 +741,45 @@ int main() {
     }
   }
   {
+    // Existence may ignore a nullable suffix, but not a required assertion.
+    // Compare against the unoptimized ordered NFA, including binary bytes.
+    std::mt19937 rng(207);
+    for (View pattern :
+         {R"(([a-zA-Z][a-zA-Z0-9]*)://([^ /]+)(/[^ ]*)?)",
+          R"(([ab][0-9]*?)::(x+)(yz)??)", R"(a[0-9]*:x+)", R"(a[0-9:]*::x+)",
+          R"(([ab]+):::x+$)", R"(a[ab]*::x\b)", R"(a[ab]*::x(?:y|z))",
+          R"(a[ab]*::x(?:y|))", R"(a[ab]*:::::::::x+)", R"(a[ab]*\x00\xffx+)"}) {
+      auto re = rexc::bytes::compile(pattern);
+      assert(re);
+      Compiler parser{pattern, true};
+      parser.parse();
+      auto& p = parser.p;
+      std::vector<size_t> scratch(4 * p.code.size() * p.names.size());
+      auto check = [&](View text) {
+        Capture expected[9]{};
+        execute(p, text, Mode::search, 0, scratch.data(), expected);
+        assert(re->contains(text) == bool(expected[0]));
+      };
+      for (View text : {""sv, "::x"sv, "a::x"sv, "a::xy"sv, "a:::xx!"sv,
+                        "a0::x"sv, "a123:x"sv, "a0:::x"sv, "a:::::::::x"sv,
+                        "a0:///"sv, "00://x a123://z"sv, "ab\0\xffx"sv})
+        check(text);
+      for (int i = 0; i < 300; ++i) {
+        std::string text(rng() % 96, ' ');
+        for (auto& c : text) c = "ab1::://xyz "[rng() % 12];
+        check(text);
+      }
+    }
+  }
+  {
     auto uri = rexc::bytes::compile(R"(([a-z]+)://([^ ]+))");
-    assert(rexc::detail::Grep::count(
-               *uri, "a://\nb://\r\nc://d c://e\n!\nf://g") == 2);
-    assert(rexc::detail::Grep::count(*rexc::bytes::compile("^$"), "\n\r\nabc\n") == 2);
-    assert(rexc::detail::Grep::count(*rexc::bytes::compile(""), "") == 0);
-    assert(rexc::detail::Grep::count(*rexc::bytes::compile("x\\r$"), "x\r\nx\r") == 1);
+    assert(rebar::matching_lines(*uri, "a://\nb://\r\nc://d c://e\n!\nf://g") ==
+           2);
+    assert(rebar::matching_lines(*rexc::bytes::compile("^$"), "\n\r\nabc\n") ==
+           2);
+    assert(rebar::matching_lines(*rexc::bytes::compile(""), "") == 0);
+    assert(rebar::matching_lines(*rexc::bytes::compile("x\\r$"), "x\r\nx\r") ==
+           1);
     auto tokens = rexc::bytes::compile("(a+)|(b)|(c)|(d)|(e)|(f)|(g)|(h)|(i)");
     std::string spans;
     for (const auto& result : tokens->find_all("aab!?ci")) {
@@ -863,8 +902,8 @@ int main() {
     compare_range<"[ab]*[ac]|b">(text);
     compare_range<R"(\b\w{2,}\b)">(text);
   }
-  auto fields =
-      rexc::bytes::compile("^([a-z]+);(a*);(b*);(c*);(d*);(e*);(f*);(g*);(h*);(i*)$");
+  auto fields = rexc::bytes::compile(
+      "^([a-z]+);(a*);(b*);(c*);(d*);(e*);(f*);(g*);(h*);(i*)$");
   rexc::bytes::Captures storage;
   assert(fields->search("abc;a;b;c;d;e;f;g;h;ii", storage)[10] == "ii");
   assert(!fields->search("abc;a;b;c;d;e;f;g;h;!", storage));
@@ -956,7 +995,8 @@ int main() {
     compare_range<R"((?:[0-4][0-9]|[5-9])\.?[0-9]+)">(digits);
     compare_range<R"((?:[0-4][0-9]+|[5-9])\.[0-9]+)">(digits);
   }
-  static_assert(rexc::bytes::regex<"abcd|ab|bc">.search("xabcd").view() == "abcd");
+  static_assert(rexc::bytes::regex<"abcd|ab|bc">.search("xabcd").view() ==
+                "abcd");
   for (size_t lane = 0; lane <= 65; ++lane) {
     std::string pad(lane + 1, '.');
     std::string tail(65 - lane, '!');
@@ -1077,7 +1117,8 @@ int main() {
   }
   static_assert([] {
     size_t hits = 0;
-    for (auto m : rexc::bytes::regex<"^a">.find_all("aa")) hits += m.view().size();
+    for (auto m : rexc::bytes::regex<"^a">.find_all("aa"))
+      hits += m.view().size();
     return hits == 1;
   }());
   for (auto pattern :
@@ -1163,12 +1204,14 @@ int main() {
     assert(hits == 2);
   }
   // Compare offsets and every capture with the unfiltered ordered runner.
-  static_assert(rexc::bytes::regex<"^.bc(d|e)">.search("xbcdZ").group<1>() == "d");
+  static_assert(rexc::bytes::regex<"^.bc(d|e)">.search("xbcdZ").group<1>() ==
+                "d");
   static_assert(!rexc::bytes::regex<"^zbc(d|e)">.search("zbcd", 1));
   static_assert(
       rexc::bytes::regex<"((?:ABCA|ACBA)([01]{2}))">.search("ABBA10ACBA01").group<2>() ==
       "01");
-  static_assert(rexc::bytes::regex<".*.*=.*">.search("x\na=b\nc").view() == "a=b");
+  static_assert(rexc::bytes::regex<".*.*=.*">.search("x\na=b\nc").view() ==
+                "a=b");
   static_assert(rexc::bytes::regex<R"([a-z]+://[a-z]+[a-z/]+(?:\?[0-9]*)?)">.search("x://q x://a/?12!").view()=="x://a/?12");
   for (auto text : {"", "abc", "zbce!", "zbcf", "zbcde", "Xabcde",
                     "x\na=b=c\nzz", "==\nx", "x://q x://a/?12!", "x://zz?#z",

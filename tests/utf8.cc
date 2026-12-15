@@ -3,7 +3,9 @@
 #endif
 #include <cassert>
 #include <cstdlib>
-#include <rexc/detail/utf8.hh>
+#include <rexc/diagnostics.hh>
+
+#include "support/utf8_lowering.hh"
 using namespace std::literals;
 namespace u = rexc::utf8;
 static_assert(u::regex<"[ぁ-ん]+">.match("あん"));
@@ -27,7 +29,7 @@ int main() {
   std::string payload;
   for (int i = 0; i < 5; ++i) payload += "a¢猫🦊";
   auto long_text = "aa" + payload + "猫a" + payload + "x";
-  auto dynamic = u::compile("a(.{20})[x猫]", rexc::Backend::no_jit);
+  auto dynamic = u::compile("a(.{20})[x猫]", rexc::no_jit);
   assert(dynamic);
   for (size_t i = 0; i <= long_text.size() + 1; ++i) {
     auto got = fixed.search(long_text, i);
@@ -77,13 +79,14 @@ int main() {
   for (std::string_view unit : {"x", "é", "あ", "🦊"}) {
     auto loop = u::compile(".+!");
     auto raw = rexc::bytes::compile(u::impl::lower<".+!">().view());
-    auto before = raw->code_size();
+    auto before = rexc::diagnostics::code_size(*raw);
     std::string text = "\n";
     for (int j = 0; j < 1024; ++j) text += unit;
     auto target = text + "!";
     assert(loop->search(target).view() == std::string_view(target).substr(1));
     assert(raw->search(target).view().data() == target.data() + 1);
-    if (std::getenv("REXC_REQUIRE_JIT")) assert(raw->code_size() > before);
+    if (std::getenv("REXC_REQUIRE_JIT"))
+      assert(rexc::diagnostics::code_size(*raw) > before);
     for (size_t i = 0; i < unit.size(); ++i) {
       auto tail = text + std::string(unit.substr(0, i));
       assert(!loop->search(tail));
@@ -97,8 +100,21 @@ int main() {
   assert(u::compile(R"(\xE9+)")->test("éé"));
   auto mixed = u::compile("[~-🦊]+");
   assert(mixed && mixed->search("A~¢猫🦊🦋").view() == "~¢猫🦊");
+  // The lowering adapter reports original byte offsets, including EOF.
+  auto unexpected = u::compile("猫)");
+  auto truncated = u::compile("猫(");
+  assert(!unexpected && unexpected.error().offset == 3);
+  assert(!truncated && truncated.error().offset == 4);
   auto empty = u::compile("");
   assert(empty && empty->find_all(text).count() == 7);
+  assert(empty->find_all({}).count() == 1);
+  auto matches = empty->find_all(text);
+  auto a = matches.begin();
+  auto copy = a;
+  ++a;
+  assert(matches.count() == 7);
+  assert((*copy).view().data() == text.data());
+  assert((*a).view().data() == text.data() + 1);
   size_t offsets[] = {0, 1, 3, 6, 10, 11, 14};
   size_t i = 0;
   for (auto m : empty->find_all(text)) {

@@ -65,7 +65,8 @@ The Intel filenames have an additional `x86-` prefix. Run
   differences can reflect machine or process variation.
 - Each cell checks the constructed hit or miss and consumes a signature
   of all requested capture spans, distinguishing an empty group from an
-  absent one. The unaccelerated ordered NFA independently checks the
+  absent one. Only the separate trace worker includes the [NFA reference](reference.hh).
+  The unaccelerated ordered NFA independently checks the
   expected outcome and supplies the reference signature. A `groups` cell
   agrees on acceptance but has a different signature. Empty repetitions
   can produce different final groups across engines. These times are

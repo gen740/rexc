@@ -3,8 +3,8 @@
 #include <bit>
 #include <string>
 
-#include "../program.hh"
-#include "../simd.hh"
+#include "../compiler/program.hh"
+#include "../scan/simd.hh"
 
 namespace rexc::experimental::impl {
 
@@ -105,7 +105,7 @@ struct Fat {
     return View::npos;
   }
 
-  size_t find(View s, bool adaptive = true) const {
+  size_t find(View s) const {
     int dense = 0;
     size_t pos = 0;
     for (; pos + 18 <= s.size(); pos += 16) {
@@ -124,7 +124,7 @@ struct Fat {
         continue;
       }
       // Repeated nonempty blocks signal saturation. Switch just once.
-      if (adaptive && (++dense >= 3 || (words.size() >= 256 && any(a & b))))
+      if (++dense >= 3 || (words.size() >= 256 && any(a & b)))
         return scalar(s, pos);
       for (int j = 0; j < 16; ++j) {
         unsigned mask = ((const Byte*)&a)[j] + 256 * ((const Byte*)&b)[j];

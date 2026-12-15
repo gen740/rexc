@@ -32,7 +32,7 @@ def main():
         for case, outcome in jobs:
             key = case[1]
             params = [key, str(n), outcome]
-            oracle = subprocess.check_output([args.binary, "oracle", *params], text=True, timeout=2).strip()
+            oracle = subprocess.check_output([args.trace, "oracle", *params], text=True, timeout=2).strip()
             engines = list(ENGINES[:2]) if args.baseline else list(ENGINES)
             rng.shuffle(engines)
             for engine in engines:

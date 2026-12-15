@@ -5,10 +5,11 @@
 #include <cstdlib>
 #include <iostream>
 #include <random>
-#include <rexc/detail/jit_arm64.hh>
-#include <rexc/detail/jit_x86.hh>
-#include <rexc/detail/utf8.hh>
+#include <rexc/detail/jit/jit_arm64.hh>
+#include <rexc/detail/jit/jit_x86.hh>
 #include <string>
+
+#include "support/utf8_lowering.hh"
 
 namespace {
 
@@ -154,7 +155,7 @@ void exercise(std::string pat) {
   }
   if (!result) fail("unexpected rejection");
   ++accepted;
-  jitted += result->jit_enabled();
+  jitted += (result->jit_status() == rexc::JitStatus::ready);
   compare(*result, c.p, "");
   compare(*result, c.p, "aaaababb!123");
   std::string s;
@@ -174,8 +175,7 @@ void utf_case(std::string pat) {
     ++rejected;
     return;
   }
-  b.bytes.push_back(0);
-  Compiler c{{b.bytes.data(), b.bytes.size() - 1}, true};
+  Compiler c{b.view(), true};
   try {
     c.parse();
   } catch (rexc::Error) {

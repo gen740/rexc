@@ -33,23 +33,20 @@ static_assert(!rexc::bytes::regex<"(?<x>a)?b">.match("b")["x"]);
 
 void examples(const auto& re) {
   assert(re.capture_count() == 3);
-  assert(rexc::test(re, input));
-  assert(rexc::prefix(re, "2026-12-14!").view() == input);
   assert(re.match(input)["year"] == "2026");
   assert(!re.match(input)["unknown"]);
   assert(!re.match("bad")["year"]);
   assert(re.search("2026-12-14 2027-01-01", 1)["year"] == "2027");
-  assert(rexc::search(re, "2026-12-14 2027-01-01", 1)["year"] == "2027");
   assert(!re.search(input, input.size() + 1));
   assert(re.test(input) && !re.test("2026-12-1"));
-  assert(rexc::match(re, input).view() == input);
+  assert(re.match(input).view() == input);
   assert(!re.match("2026-12-14!"));
   assert(re.prefix("2026-12-14!").view() == input);
   assert(!re.prefix("a2026-12-14"));
-  assert(rexc::search(re, "a2026-12-14!")[1] == "2026");
+  assert(re.search("a2026-12-14!")[1] == "2026");
   auto text = "2026-12-14 2027-01-01"sv;
   int i = 0;
-  for (auto m : rexc::find_all(re, text)) {
+  for (auto m : re.find_all(text)) {
     assert(m.view().data() == text.data() + 11 * i);
     ++i;
   }
@@ -87,8 +84,10 @@ static_assert(rexc::bytes::regex<"a:a:|a:">.search("xa:a:").view() == "a:a:");
 static_assert(rexc::bytes::regex<"a:|a:a:">.search("xa:a:").view() == "a:");
 static_assert(rexc::bytes::regex<"b:|ab:c:">.search("xab:c:").view() == "ab:c:");
 static_assert(rexc::bytes::regex<"(?:)*">.test(""));
-static_assert(rexc::bytes::regex<"[0-9]X[0-9]">.search("1XX2X3").view() == "2X3");
-static_assert(rexc::bytes::regex<"[A-Z][a-z]*">.test("Abcdefghijklmnopqrstuvwxyz"));
+static_assert(rexc::bytes::regex<"[0-9]X[0-9]">.search("1XX2X3").view() ==
+              "2X3");
+static_assert(
+    rexc::bytes::regex<"[A-Z][a-z]*">.test("Abcdefghijklmnopqrstuvwxyz"));
 
 void check_fast_paths() {
   constexpr auto id = rexc::bytes::regex<"[A-Za-z_][A-Za-z0-9_]*">;
@@ -158,7 +157,7 @@ void check_literals() {
 }
 
 int main() {
-  auto digits = rexc::bytes::compile(R"(\d+)", rexc::Backend::no_jit);
+  auto digits = rexc::bytes::compile(R"(\d+)", rexc::no_jit);
   assert(digits && !digits->test("abc123") && digits->contains("abc123"));
   assert(digits->test("123") && digits->contains("123"));
   static_assert(rexc::bytes::regex<"a*?">.prefix("aaa").view().empty());
@@ -175,22 +174,25 @@ int main() {
   static_assert(rexc::bytes::regex<"a(?i)bC">.test("aBc"));
   static_assert(!rexc::bytes::regex<"a(?i)bC">.test("ABc"));
   static_assert(!rexc::bytes::regex<"(a(?i)b)c">.test("aBC"));
-  for (auto backend : {rexc::Backend::automatic, rexc::Backend::no_jit}) {
-    auto lazy = rexc::bytes::compile("(<.*?>)(.*?)$", backend);
+  for (bool native : {true, false}) {
+    auto build = [native](std::string_view pattern) {
+      return native ? rexc::bytes::compile(pattern)
+                    : rexc::bytes::compile(pattern, rexc::no_jit);
+    };
+    auto lazy = build("(<.*?>)(.*?)$");
     assert(lazy && lazy->match("<a><b>")[1] == "<a>");
     assert(lazy->match("<a><b>")[2] == "<b>");
-    assert(rexc::bytes::compile("a+?", backend)->match("aaa").view() == "aaa");
-    assert(rexc::bytes::compile("a{1,}?", backend)->search("aaa").view() == "a");
-    auto words = rexc::bytes::compile(R"(\b(?i:word)\b)", backend);
+    assert(build("a+?")->match("aaa").view() == "aaa");
+    assert(build("a{1,}?")->search("aaa").view() == "a");
+    auto words = build(R"(\b(?i:word)\b)");
     assert(words && words->test("WORD") && !words->test("word_"));
     assert(!words->search("sword", 1));
     assert(words->search("word2 _word WoRd!").view() == "WoRd");
     assert(words->search("\xffword\0"sv).view() == "word");
-    assert(std::ranges::distance(
-               rexc::bytes::compile(R"(\b)", backend)->find_all("a b")) == 4);
-    auto flags = rexc::bytes::compile("x(?i:ab|cd)y(?i)z", backend);
+    assert(std::ranges::distance(build(R"(\b)")->find_all("a b")) == 4);
+    auto flags = build("x(?i:ab|cd)y(?i)z");
     assert(flags && flags->test("xCDyZ") && !flags->test("xCDYZ"));
-    assert(rexc::bytes::compile(R"([\b])", backend)->test("\b"));
+    assert(build(R"([\b])")->test("\b"));
   }
   for (auto bad : {R"(\b+)", "a*??", "(?i:x", "(?i)*", "(?z:x)"})
     assert(!rexc::bytes::compile(bad));
@@ -198,9 +200,11 @@ int main() {
   check_fast_paths();
   auto [full, y, mo, d] = date.match(input);
   assert(y == "2026" && mo == "12" && d == "14" && full == input);
-  auto re = rexc::bytes::compile(R"((?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2}))");
+  auto re =
+      rexc::bytes::compile(R"((?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2}))");
   assert(re);
-  std::cout << "native DFA " << re->jit_enabled() << std::endl;
+  std::cout << "native DFA " << (re->jit_status() == rexc::JitStatus::ready)
+            << std::endl;
   examples(date);
   examples(*re);
   auto named = rexc::bytes::compile("(?<a>a)?(?<b>b*)")->match("");
@@ -214,7 +218,8 @@ int main() {
   assert(many->search("abcdefghi")[9] == "i");
   assert(std::ranges::distance(rexc::bytes::regex<"">.find_all("abc")) == 4);
   assert(std::ranges::distance(rexc::bytes::regex<"^">.find_all("abc")) == 1);
-  assert(std::ranges::distance(rexc::bytes::compile("a*")->find_all("baa")) == 3);
+  assert(std::ranges::distance(rexc::bytes::compile("a*")->find_all("baa")) ==
+         3);
   assert(rexc::bytes::regex<"$">.search("a").view().empty());
   assert(rexc::bytes::regex<"a|ab">.match("ab").view() == "ab");
   assert(rexc::bytes::regex<"a|ab">.prefix("ab").view() == "a");
@@ -228,12 +233,16 @@ int main() {
     assert(!error && !error.error().detail.empty() &&
            error.error().offset <= std::string_view(bad).size());
   }
-  for (auto backend : {rexc::Backend::no_jit, rexc::Backend::automatic}) {
+  for (bool native : {false, true}) {
+    auto build = [native](std::string_view pattern) {
+      return native ? rexc::bytes::compile(pattern)
+                    : rexc::bytes::compile(pattern, rexc::no_jit);
+    };
     for (unsigned count : {32, 33, 88, 128, 256, 257}) {
       std::string many;
       for (unsigned i = 1; i < count; ++i) many += "(a)";
       many += "(?P<last>b)";
-      auto big = rexc::bytes::compile(many, backend);
+      auto big = build(many);
       if (count > 256) {
         assert(!big);
         continue;
@@ -248,47 +257,47 @@ int main() {
         assert(hit[i] && hit[i]->data() == input.data() + i - 1);
       rexc::bytes::Captures scratch;
       assert(big->search(input, scratch)[count] == "b");
-      auto choice = rexc::bytes::compile("(?:" + many + "|z)+", backend);
+      auto choice = build("(?:" + many + "|z)+");
       assert(choice && !choice->match("z")["last"]);
       assert(choice->prefix(input + "z")["last"] == "b");
     }
-    assert(rexc::bytes::compile("(?s:.)x.", backend)->test("\nxa"));
-    assert(!rexc::bytes::compile("(?s:.)x.", backend)->test("ax\n"));
-    assert(rexc::bytes::compile("(?m)^x$", backend)->search("a\nx\nb").view() == "x");
-    assert(rexc::bytes::compile(R"(\f\v)", backend)->test("\f\v"));
-    auto rep = rexc::bytes::compile("a{256}", backend);
+    assert(build("(?s:.)x.")->test("\nxa"));
+    assert(!build("(?s:.)x.")->test("ax\n"));
+    assert(build("(?m)^x$")->search("a\nx\nb").view() == "x");
+    assert(build(R"(\f\v)")->test("\f\v"));
+    auto rep = build("a{256}");
     std::string a(256, 'a');
-    assert(rep && rep->jit_status() == (backend == rexc::Backend::automatic
-                                            ? rexc::JitStatus::unsupported
-                                            : rexc::JitStatus::disabled));
+    assert(rep && rep->jit_status() == (native ? rexc::JitStatus::unsupported
+                                               : rexc::JitStatus::disabled));
     assert(rep && rep->test(a) && !rep->test(a + "a"));
     assert(rep->search("x" + a).view() == a);
     std::string longword(4096, 'x');
     longword += "b";
-    auto lit = rexc::bytes::compile(longword, backend);
+    auto lit = build(longword);
     assert(lit && lit->test(longword) &&
            lit->search("xx" + longword).view() == longword);
     std::string generated;
     for (int i = 0; i < 1024; ++i) generated += "a|";
     generated += "b";
-    auto choices = rexc::bytes::compile(generated, backend);
+    auto choices = build(generated);
     assert(choices && choices->search("..b").view() == "b");
-    auto embedded = rexc::bytes::compile("(?<key>" + longword + ")=", backend);
+    auto embedded = build("(?<key>" + longword + ")=");
     assert(embedded &&
            embedded->search(".." + longword + "=")["key"] == longword);
     auto huge = std::string(65536, 'z');
-    assert(rexc::bytes::compile(huge, backend)->test(huge));
-    auto quant = rexc::bytes::compile(longword + "+", backend);
+    assert(build(huge)->test(huge));
+    auto quant = build(longword + "+");
     assert(quant && quant->prefix(longword + "bb!").view() == longword + "bb");
-    auto big = rexc::bytes::compile("(?<a>a{256,300}?)(b+|c)", backend);
+    auto big = build("(?<a>a{256,300}?)(b+|c)");
     assert(big && big->search("!" + a + "bb")["a"] == a);
     assert(big->match(a + "bb")[2] == "bb" && !big->test(a));
     assert(rexc::bytes::compile("^a{0,2000}b$")->test("b"));
-    assert(rexc::bytes::compile("(a|b){350}")->match(std::string(350, 'a'))[1] == "a");
+    assert(rexc::bytes::compile("(a|b){350}")->match(std::string(350, 'a'))[1] ==
+           "a");
     assert(!rexc::bytes::compile("a{16384}"));
-    auto crowded = rexc::bytes::compile("(a|b)*a(a|b){12}", backend);
+    auto crowded = build("(a|b)*a(a|b){12}");
     assert(crowded && crowded->test(std::string(13, 'a')));
-    auto captures = rexc::bytes::compile("(a){300}(b)(c)(d)(e)(f)(g)(h)(i)", backend);
+    auto captures = build("(a){300}(b)(c)(d)(e)(f)(g)(h)(i)");
     assert(captures &&
            captures->search(std::string(300, 'a') + "bcdefghi", caps)[9] == "i");
   }

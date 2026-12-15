@@ -10,7 +10,7 @@ from pathlib import Path
 root = Path("build/external")
 trace = root / "trace"
 shutil.copytree("include/rexc", trace / "rexc", dirs_exist_ok=True)
-header = trace / "rexc/detail/run.hh"
+header = trace / "rexc/detail/engine/run.hh"
 src = header.read_text()
 for needle, insert in [
     ("namespace rexc::detail {", "inline size_t visits=0, copies=0, bytes=0;"),
@@ -23,7 +23,7 @@ for needle, insert in [
     else:
         src = src.replace(needle, needle + insert)
 header.write_text(src)
-header = trace / "rexc/detail/lazy.hh"
+header = trace / "rexc/detail/engine/lazy.hh"
 src = header.read_text()
 for needle, insert in [
     (
@@ -58,6 +58,7 @@ subprocess.run(
         "-O2",
         "-std=c++20",
         "-I" + str(trace),
+        "-iquote", "bench/rebar",
         trace / "count.cc",
         "-o",
         trace / "count",

@@ -31,7 +31,8 @@ int main() {
   constexpr auto date = rexc::bytes::regex<pattern>;
   auto dynamic = rexc::bytes::compile(pattern.view());
   if (!dynamic) return 1;
-  std::cout << "native DFA " << dynamic->jit_enabled() << '\n';
+  std::cout << "native DFA " << (dynamic->jit_status() == rexc::JitStatus::ready)
+            << '\n';
   measure("static test", [&](auto s) { return date.test(s); });
   measure("dynamic test", [&](auto s) { return dynamic->test(s); });
   measure("static year", [&](auto s) {

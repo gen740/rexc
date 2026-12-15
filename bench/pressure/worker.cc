@@ -14,6 +14,7 @@
 #include <iostream>
 #include <rexc/bytes.hh>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -84,21 +85,9 @@ Answer run_rexc(const auto& re, View s) {
   return result<K>(s, re.match(s));
 }
 
-template <bool Search, int K>
-Answer reference(View pattern, View s) {
-  using namespace rexc::detail;
-  Compiler c{pattern};
-  c.parse();
-  const auto& p = c.p;
-  if (p.names.size() != K + 1) std::abort();
-  std::vector<size_t> scratch(4 * p.names.size() * p.code.size());
-  Capture out[4]{};
-  execute(p, s, Search ? Mode::search : Mode::full, 0, scratch.data(), out);
-  Answer a{bool(out[0])};
-  if (a.matched)
-    for (int i = 1; i <= K; ++i) a.group(s, out[i].value_or(View{}));
-  return a;
-}
+#ifdef TRACE_PRESSURE
+#include "reference.hh"
+#endif
 
 struct Limit {};
 
@@ -107,10 +96,7 @@ void measure(View s, bool expected, F fn) {
 #ifdef TRACE_PRESSURE
   auto a = fn(s);
   if (a.matched != expected) std::abort();
-  using namespace rexc::detail;
-  std::cout << visits << ',' << copies << ',' << copied << ',' << steps << ','
-            << built << ',' << fallback << ',' << fallback_at << ',' << resume_at
-            << '\n';
+  print_counters();
 #else
   auto answer = fn(s);
   if (answer.matched != expected) {
@@ -138,11 +124,15 @@ void measure(View s, bool expected, F fn) {
 template <rexc::Literal P, int K, bool Search>
 int run(View engine, View s, bool hit) {
   constexpr auto pattern = P.view();
+#ifdef TRACE_PRESSURE
   if (engine == "oracle") {
     auto a = reference<Search, K>(pattern, s);
     if (a.matched != hit) return 3;
     std::cout << a.digest << '\n';
-  } else if (engine == "rexc dynamic") {
+    return 0;
+  }
+#endif
+  if (engine == "rexc dynamic") {
     auto re = rexc::bytes::compile(pattern);
     if (!re) return 4;
     measure(s, hit, [&](View v) { return run_rexc<K, Search>(*re, v); });

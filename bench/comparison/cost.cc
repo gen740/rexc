@@ -70,15 +70,15 @@ double reused(const rexc::bytes::Regex& re, View input) {
 int main() {
   cout << "case,engine,first_ns,median_ns,p25_ns,p75_ns,test_ns\n";
   for (auto c : cases) {
-    for (auto mode : {rexc::Backend::automatic, rexc::Backend::no_jit}) {
-      measure(
-          c, mode == rexc::Backend::automatic ? "rexc JIT" : "rexc portable",
-          [&] { return rexc::bytes::compile(c.pattern, mode); },
-          [&](auto& re) {
-            ensure(re &&
-                   re->jit_enabled() == (mode == rexc::Backend::automatic));
-          });
-      auto re = rexc::bytes::compile(c.pattern, mode);
+    for (bool native : {true, false}) {
+      auto build = [&] {
+        return native ? rexc::bytes::compile(c.pattern)
+                      : rexc::bytes::compile(c.pattern, rexc::no_jit);
+      };
+      measure(c, native ? "rexc JIT" : "rexc portable", build, [&](auto& re) {
+        ensure(re && (re->jit_status() == rexc::JitStatus::ready) == native);
+      });
+      auto re = build();
       cout << ',' << reused(*re, c.good) << '\n';
     }
     string pattern = "^" + string(c.pattern) + "$";

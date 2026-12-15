@@ -5,6 +5,7 @@
 #include <cassert>
 #include <cstdlib>
 #include <rexc/bytes.hh>
+#include <rexc/diagnostics.hh>
 #include <string>
 #include <thread>
 #if defined(__APPLE__) || defined(__linux__)
@@ -20,10 +21,9 @@ void compare(std::string_view pattern, std::string_view value) {
   auto general = rexc::detail::Compiler{pattern}.build();
   auto result = rexc::bytes::compile(pattern);
   assert(result);
-  assert(result->jit_enabled() == (result->code_size() != 0));
-  assert(result->code_size() <= 16384);
-  assert(result->jit_enabled() ==
-         (result->jit_status() == rexc::JitStatus::ready));
+  assert((result->jit_status() == rexc::JitStatus::ready) ==
+         (rexc::diagnostics::code_size(*result) != 0));
+  assert(rexc::diagnostics::code_size(*result) <= 16384);
   assert(result->test(value) == rexc::detail::test(general, value));
   for (auto mode : {rexc::detail::Mode::full, rexc::detail::Mode::search,
                     rexc::detail::Mode::prefix}) {
@@ -88,7 +88,7 @@ void dynamic_paths() {
   compare("(a+)b", std::string(4096, 'a'));
   compare("(a+)b", std::string(4096, 'a') + "!aab");
   auto shared = rexc::bytes::compile("(?:[a-z]+!|[0-9]+#)");
-  auto initial = shared->code_size();
+  auto initial = rexc::diagnostics::code_size(*shared);
   std::string run = ".." + std::string(8192, 'x') + "!";
   std::array<std::thread, 4> threads;
   for (auto& t : threads)
@@ -97,11 +97,12 @@ void dynamic_paths() {
         assert(shared->search(run).view().data() == run.data() + 2);
     });
   for (auto& t : threads) t.join();
-  if (std::getenv("REXC_REQUIRE_JIT")) assert(shared->code_size() > initial);
-  auto warm = shared->code_size();
-  assert(shared->search(run) && shared->code_size() == warm);
-  auto portable = rexc::bytes::compile("(?:[a-z]+!|[0-9]+#)", rexc::Backend::no_jit);
-  assert(portable->search(run) && portable->code_size() == 0);
+  if (std::getenv("REXC_REQUIRE_JIT"))
+    assert(rexc::diagnostics::code_size(*shared) > initial);
+  auto warm = rexc::diagnostics::code_size(*shared);
+  assert(shared->search(run) && rexc::diagnostics::code_size(*shared) == warm);
+  auto portable = rexc::bytes::compile("(?:[a-z]+!|[0-9]+#)", rexc::no_jit);
+  assert(portable->search(run) && rexc::diagnostics::code_size(*portable) == 0);
   compare("(?:[a-z]+!|[0-9]+#)", run);
   // Exceed the lazy state budget after a long dead prefix.
   std::string input(2048, '!');
@@ -125,7 +126,7 @@ void dynamic_paths() {
 int main() {
   dynamic_paths();
   using rexc::JitStatus;
-  assert(rexc::bytes::compile("abc", rexc::Backend::no_jit)->jit_status() ==
+  assert(rexc::bytes::compile("abc", rexc::no_jit)->jit_status() ==
          JitStatus::disabled);
   rexc::detail::Native image;
   auto long_program = rexc::detail::Compiler{"[a-z]{12}z"}.build();
@@ -189,35 +190,41 @@ int main() {
       compare(pat, text);
   }
   compare("a[ab]+c", std::string(1024, 'a'));
-  static_assert(rexc::bytes::regex<"([ab]+) (c+)">.match("ab ccc").group<2>() == "ccc");
+  static_assert(rexc::bytes::regex<"([ab]+) (c+)">.match("ab ccc").group<2>() ==
+                "ccc");
   static_assert(!rexc::bytes::regex<"(a){0}b+">.match("bb")[1]);
-  auto links = rexc::bytes::regex<"ab?://[a-z]+">.find_all("ab:/x a://aab://b ab://c");
+  auto links =
+      rexc::bytes::regex<"ab?://[a-z]+">.find_all("ab:/x a://aab://b ab://c");
   auto it = links.begin();
   assert((*it).view() == "a://aab");
   ++it;
   assert((*it).view() == "ab://c");
   ++it;
   assert(it == std::default_sentinel);
-  auto portable = rexc::bytes::compile("[0-9]{2}", rexc::Backend::no_jit);
-  assert(portable && !portable->jit_enabled() && portable->test("23") &&
-         !portable->test("a2"));
+  auto portable = rexc::bytes::compile("[0-9]{2}", rexc::no_jit);
+  assert(portable && (portable->jit_status() != rexc::JitStatus::ready) &&
+         portable->test("23") && !portable->test("a2"));
   // This DFA has many byte boundaries per state and exceeds the code
   // buffer. The portable table must remain usable.
   auto oversized = rexc::bytes::compile("[acegikmoqsuwy]{120}");
-  assert(oversized && !oversized->jit_enabled() && oversized->code_size() == 0);
+  assert(oversized && (oversized->jit_status() != rexc::JitStatus::ready) &&
+         rexc::diagnostics::code_size(*oversized) == 0);
   assert(oversized->test(std::string(120, 'c')));
   assert(!oversized->test(std::string(120, 'b')));
   auto direct = rexc::bytes::compile("status-ready");
   if (std::getenv("REXC_REQUIRE_JIT")) {
     auto dfa = rexc::bytes::compile("(ab|a)+[0-9]*");
-    assert(direct && direct->jit_enabled() && direct->test("status-ready"));
-    assert(dfa && dfa->jit_enabled() && dfa->test("aba123"));
+    assert(direct && (direct->jit_status() == rexc::JitStatus::ready) &&
+           direct->test("status-ready"));
+    assert(dfa && (dfa->jit_status() == rexc::JitStatus::ready) &&
+           dfa->test("aba123"));
   }
-  if (direct->jit_enabled()) {
-    assert(direct->code_size() < 100);
+  if ((direct->jit_status() == rexc::JitStatus::ready)) {
+    assert(rexc::diagnostics::code_size(*direct) < 100);
   }
 #ifdef REXC_DISABLE_JIT
-  assert(!direct->jit_enabled() && direct->code_size() == 0);
+  assert((direct->jit_status() != rexc::JitStatus::ready) &&
+         rexc::diagnostics::code_size(*direct) == 0);
 #endif
   for (auto pat : {"[a-b]+", "[a-c]*", "b+", "a{0}b+", "(a{0})b+", "[a-b]+$",
                    "[0-9]*", "a+b"}) {
@@ -234,8 +241,8 @@ int main() {
       compare(pat, input);
   }
   compare("a\0b"sv, "xa\0b"sv);
-  auto named =
-      rexc::bytes::compile(std::string("(?<alpha>ab)(?<beta>cd)"))->search("xabcdy");
+  auto named = rexc::bytes::compile(std::string("(?<alpha>ab)(?<beta>cd)"))
+                   ->search("xabcdy");
   assert(named["alpha"] == "ab" && named["beta"] == "cd");
   auto fallback =
       rexc::bytes::compile(

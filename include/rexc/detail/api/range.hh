@@ -1,0 +1,121 @@
+#pragma once
+#include <iterator>
+#include <optional>
+
+#include "../compiler/program.hh"
+
+namespace rexc::detail {
+
+// A successful match borrows its subject. Avoid subtracting null pointers
+// when the subject is a default-constructed string_view.
+constexpr size_t match_end(View text, View hit) {
+  return text.empty() ? 0 : size_t(hit.data() - text.data()) + hit.size();
+}
+
+// Report a terminal empty match once. Otherwise advance at least one byte.
+// The engine rounds the next offset to a scalar boundary when required.
+constexpr size_t next_offset(View text, View hit) {
+  auto end = match_end(text, hit);
+  if (!hit.empty()) return end;
+  return end == text.size() ? View::npos : end + 1;
+}
+
+template <class Regex>
+struct RangeCursor {};
+
+template <class Regex>
+struct Range {
+ private:
+  friend Regex;
+  constexpr Range() = default;
+
+  constexpr Range(const Regex& re, View s) : regex(re), text(s) {}
+
+  // A proven miss needs no copy of the compiled expression.
+  std::optional<Regex> regex;
+  View text;
+
+ public:
+  struct Iterator {
+    using value_type = decltype(regex->match(text));
+    using difference_type = std::ptrdiff_t;
+    using iterator_concept = std::input_iterator_tag;
+
+   private:
+    friend struct Range;
+
+    const Range* range;
+    [[no_unique_address]] RangeCursor<Regex> cursor{};
+    std::optional<value_type> current;
+
+    // Construct the first match in its final storage, even when the
+    // engine needs to initialize a cursor before returning the match.
+    struct First {
+      const Range* range;
+      RangeCursor<Regex>& cursor;
+      constexpr operator value_type() const { return range->first(cursor); }
+    };
+
+    constexpr explicit Iterator(const Range* r) : range(r) {
+      if (r->regex) current.emplace(First{r, cursor});
+    }
+
+   public:
+    constexpr const value_type& operator*() const { return *current; }
+
+    constexpr bool operator==(std::default_sentinel_t) const {
+      return !current || !*current;
+    }
+
+    [[gnu::always_inline]] constexpr Iterator& operator++() {
+      if constexpr (requires { cursor.drain(current); })
+        if (cursor.drain(current)) return *this;
+      auto pos = next_offset(range->text, current->view());
+      if (pos == View::npos)
+        current.reset();
+      else
+        range->advance(*current, pos, cursor);
+      return *this;
+    }
+
+    constexpr void operator++(int) { ++*this; }
+  };
+
+ private:
+  constexpr auto first(RangeCursor<Regex>& cursor) const {
+    if constexpr (requires { regex->first(text, cursor); })
+      return regex->first(text, cursor);
+    else
+      return regex->search(text);
+  }
+
+  constexpr void advance(typename Iterator::value_type& m, size_t start,
+                         RangeCursor<Regex>& cursor) const {
+    if constexpr (requires { regex->advance(text, start, m, cursor); })
+      regex->advance(text, start, m, cursor);
+    else
+      m = regex->search(text, start);
+  }
+
+ public:
+  [[gnu::always_inline]] constexpr Iterator begin() const {
+    return Iterator(this);
+  }
+
+  [[nodiscard]] constexpr size_t count() const {
+    if (!regex) return 0;
+    if constexpr (requires { regex->bulk_count(text); })
+      if (auto n = regex->bulk_count(text)) return *n;
+    size_t total = 0;
+    for (auto it = begin(); it != end(); ++it) {
+      if constexpr (requires { it.cursor.empty_tail; })
+        if (it.cursor.empty_tail) return total + it.cursor.empty_tail;
+      ++total;
+    }
+    return total;
+  }
+
+  constexpr std::default_sentinel_t end() const { return {}; }
+};
+
+}  // namespace rexc::detail

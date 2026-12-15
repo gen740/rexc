@@ -176,7 +176,7 @@ details{border-top:1px solid var(--line)}
 {{PANELS}}
 </details></article>
 <article id="cost"><h2>When does JIT pay off?</h2>
-<p>Use <code>rexc::compile(pattern, rexc::Backend::{{NO_JIT_BACKEND}})</code> for one-off dynamic checks. It avoids native code generation. The default backend generates code when supported. A compile-time pattern avoids runtime compilation entirely.</p>
+<p>Use <code>rexc::compile(pattern, rexc::{{NO_JIT_OPTION}})</code> for one-off dynamic checks. It avoids native code generation. The default backend generates code when supported. A compile-time pattern avoids runtime compilation entirely.</p>
 {{COST}}
 <p>Each engine compiled four patterns 101 times after five warm-up iterations. The first call for each pattern is shown separately for rexc. It is a single sample within a running process. Timings include JIT generation where requested, and exclude object destruction, matching and separate scratch setup. Some engines defer work until the first match.</p>
 <p>Break-even divides the difference in median compile times by the savings on one successful full match, rounded up. Each test time is the median of nine batches of 100,000 calls using one valid input. Actual hit rates and data distributions matter. For the date input, the estimates are {{ARM_DATE}} tests on ARM and {{INTEL_DATE}} on Intel. The identifier input goes through the same SIMD code in both modes. A slower JIT test has no break-even on that input.</p></article>

@@ -1,7 +1,8 @@
 #pragma once
 #include <memory>
 
-#include "../jit_kernel.hh"
+#include "../compiler/compiler.hh"
+#include "../scan/simd.hh"
 
 namespace rexc::experimental::impl {
 
@@ -10,10 +11,8 @@ using namespace rexc::detail;
 struct State {
   Bits raw;
   bool left = false, accept = false, ready = false;
-  unsigned visits = 0;
-  int next[256]{}, count = 0, last = -1;
+  int next[256]{}, count = 0;
   unsigned char member[256]{}, lut[32]{};
-  Kernel native;
 
   size_t skip(View s) const {
     [[maybe_unused]] static constexpr unsigned char bits[16] = {
@@ -96,25 +95,19 @@ struct Lazy {
         s.member[b] = 1;
         s.lut[(b & 15) + (b >> 7) * 16] |= 1 << ((b >> 4) & 7);
         ++s.count;
-        s.last = b;
       }
     }
     s.ready = true;
   }
 
-  enum Mode { scalar, simd, jit };
-
-  bool test(View v, Mode mode) {
+  bool test(View v) {
     int id = 0;
     for (;;) {
       auto& s = *states[id];
       if (!s.ready) expand(id, s);
       if (v.empty() || s.count == 256) return s.accept;
-      if (s.count && mode != scalar && s.member[(unsigned char)v.front()]) {
-        if (mode == jit && s.visits < 8 && ++s.visits == 8)
-          s.native.loop(s.count == 1 ? s.last : -1);
-        size_t n =
-            mode == jit && s.native.image ? s.native(v, s.member) : s.skip(v);
+      if (s.count && s.member[(unsigned char)v.front()]) {
+        size_t n = s.skip(v);
         if (n == v.size()) return s.accept;
         v.remove_prefix(n);
       }

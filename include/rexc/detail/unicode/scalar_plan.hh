@@ -1,0 +1,453 @@
+#pragma once
+#include "ascii_tags.hh"
+#include "../api/bytes_dynamic.hh"
+#include "scalar_chain.hh"
+#include "scalar_choices.hh"
+#include "scalar_columns.hh"
+#include "scalar_interior.hh"
+#include "scalar_keywords.hh"
+#include "scalar_mask.hh"
+#include "scalar_prefix.hh"
+#include "scalar_run.hh"
+#include "scalar_single.hh"
+#include "scalar_words.hh"
+#include "unicode_set.hh"
+
+// Unicode matching over UTF-8. Only bytes.hh omits the property tables.
+namespace rexc::unicode::impl {
+
+struct Cursor {
+  const Alphabet& alphabet;
+  size_t next = 0;
+  int value = -1;
+
+  void read(View text, size_t pos) {
+    next = pos;
+    value = pos == text.size() ? -1 : utf8::impl::scalar(text, next);
+    if (value < 0) next = pos + 1;
+  }
+
+  bool accepts(int id) const { return alphabet.sets[id].has(value); }
+
+  bool boundary(View s, size_t pos) const {
+    int left = -1;
+    if (pos) {
+      size_t start = pos - 1;
+      while (start && pos - start < 4 && (s[start] & 0xc0) == 0x80) --start;
+      left = utf8::impl::scalar(s.substr(0, pos), start);
+      if (start != pos) left = -1;
+    }
+    return word(left) != word(value);
+  }
+};
+
+// Upper bound on adjacent ASCII space/word pairs before the first
+// required digit. A homogeneous loop cannot contribute an internal pair
+// unless its predicate admits both bytes. Unproved cycles disable skipping.
+inline int prefix_bound(const detail::Program& p, const Alphabet& alphabet) {
+  using detail::Op;
+  constexpr int unknown = 10000;
+  std::vector<int> costs(p.code.size());
+  for (int pc = 1; pc < int(p.code.size()); ++pc) {
+    auto n = p.code[pc];
+    int cost = costs[n.b];
+    if (n.op == Op::byte) {
+      auto& x = alphabet.sets[n.a];
+      if (!x.spans.empty() && x.spans.front().lo >= '0' &&
+          x.spans.back().hi <= '9')
+        cost = 0;
+      else
+        cost += x.ascii.has(' ');
+    } else if (n.op == Op::alt || n.op == Op::lazy) {
+      if (n.a < pc)
+        cost = std::max(cost, costs[n.a]);
+      else {
+        auto child = p.code[n.a];
+        if (child.op != Op::byte || child.b != pc)
+          cost = unknown;
+        else if (auto& set = alphabet.sets[child.a].ascii; set.has(' ')) {
+          ++cost;
+          for (int c = 0; c < 128; ++c)
+            if (detail::word(c) && set.has(c)) cost = unknown;
+        }
+      }
+    }
+    costs[pc] = cost;
+  }
+  return costs[p.entry] < 16 ? costs[p.entry] : -1;
+}
+
+struct DigitCursor : Cursor {
+  int pairs;
+  size_t until = 0;
+
+  size_t skip(View s, size_t pos) {
+    if (pos < until) return pos;
+    size_t end = pos;
+    while (end < s.size() && !detail::digit(s[end])) ++end;
+    if (end == s.size()) return View::npos;
+    until = end + 1;
+    int remaining = pairs;
+    for (size_t i = end; i > pos; --i)
+      if (s[i - 1] == ' ' && detail::word(s[i]) && !remaining--) return i;
+    return pos;
+  }
+};
+
+struct MixedCursor : Cursor {
+  unsigned char byte = 0;
+  size_t remaining = 0;
+
+  void read(View s, size_t pos) {
+    Cursor::read(s, pos);
+    if (pos < s.size()) byte = static_cast<unsigned char>(s[pos]);
+    remaining = next - pos - 1;
+    next = pos + 1;
+  }
+
+  bool accepts(int id) const {
+    auto& set = alphabet.sets[id];
+    return set.raw ? set.ascii.has(byte) : set.has(value);
+  }
+
+  size_t delay(int id) const { return alphabet.sets[id].raw ? 0 : remaining; }
+};
+
+inline bool valid_text(View s) {
+  for (size_t pos = 0; pos < s.size();) {
+    if (s.size() - pos >= 32 && detail::FixedMask::ascii_block(s.data() + pos)) {
+      pos += 32;
+      continue;
+    }
+    size_t until = pos + std::min<size_t>(32, s.size() - pos);
+    do {
+      if (utf8::impl::scalar(s, pos) < 0) return false;
+    } while (pos < until);
+  }
+  return true;
+}
+
+struct Plan {
+  std::string source;
+  detail::Program program;
+  Alphabet alphabet;
+  bool allow_jit;
+  std::optional<bytes::Regex> byte_plan;
+  detail::SearchEngine engine;
+
+  bool possible(View text) const {
+    auto ordered = engine.get<detail::OrderedScan>();
+    return text.size() >= program.min_bytes && text.size() <= max_width &&
+           (!ordered || ordered->possible(text));
+  }
+
+  std::unique_ptr<Interior> interior;
+  std::unique_ptr<ScalarMask> mask;
+  std::unique_ptr<ScalarChoices> choices;
+  std::unique_ptr<detail::AsciiTags> tags;
+  bool anchored = false;
+  std::unique_ptr<ScalarChain> chain;
+  int pairs = -1;
+  detail::Prefilter prefilter;
+  size_t max_width = View::npos;
+  ScalarRun run;
+  ScalarWords words;
+  std::unique_ptr<WordAlternatives> word_alts;
+  PaddedKeywords padded;
+  std::unique_ptr<ScalarPrefix> prefix;
+  std::unique_ptr<ScalarSingle> singles;
+  std::unique_ptr<ScalarColumns> columns;
+  int last_ascii = -1;
+  int excluded = -1;
+  bool non_ascii_tail = false;
+  detail::Filter pair;
+  size_t pair_width = 0;
+
+  // If every scalar at a position uses the same UTF-8 width, its last
+  // byte has a fixed offset. A bit shared by all simple case variants
+  // can be masked in both SIMD comparisons. Always verify the scalars.
+  void select_pair() {
+    size_t offset = 0;
+    detail::Filter f;
+    for (int pc = program.entry; pc; pc = program.code[pc].b) {
+      auto& values = alphabet.sets[program.code[pc].a].spans;
+      int n = 0, last = -1;
+      for (auto range : values) {
+        if (range.hi - range.lo > 2) return;
+        for (int c = range.lo; c <= range.hi; ++c) {
+          int width = 1 + (c >= 128) + (c >= 2048) + (c >= 65536);
+          if (n && width != n) return;
+          n = width;
+          int byte = (n == 1 ? c : 0x80 | (c & 63)) | 32;
+          if (last != -1 && byte != last) return;
+          last = byte;
+        }
+      }
+      if (!n) return;
+      offset += n;
+      f.add(last, offset - 1);
+      if (f.gap) {
+        f.fold = true;
+        pair = f;
+        pair_width = offset;
+      }
+    }
+  }
+
+  detail::Capture fixed(View s, size_t pos) const {
+    if (s.size() - pos < pair_width) return {};
+    auto last = s.size() - pair_width;
+    while (pos <= last) {
+      pos = pair.next(s, pos, last);
+      if (pos == View::npos) break;
+      auto next = pos;
+      int pc = program.entry;
+      while (pc && next < s.size() &&
+             alphabet.sets[program.code[pc].a].has(utf8::impl::scalar(s, next)))
+        pc = program.code[pc].b;
+      if (!pc) return s.substr(pos, next - pos);
+      ++pos;
+    }
+    return {};
+  }
+
+  void analyze(const Compiler& c) {
+    if (alphabet.mixed) return;
+    if (program.names.size() > 1) {
+      run.choices(c, alphabet);
+      return;
+    }
+    auto root = c.tree[c.root];
+    if (root.op == detail::Op::repeat && root.c > 0 &&
+        c.tree[root.a].op == detail::Op::byte) {
+      run.set = c.tree[root.a].a;
+      run.minimum = root.b;
+      run.maximum = root.c;
+      return;
+    }
+    if (program.run_set >= 0) {
+      run.set = program.run_set;
+      run.minimum = program.minimum;
+      run.maximum = View::npos;
+      return;
+    }
+    // A fixed scalar sequence is emitted in reverse order. Either count
+    // one homogeneous run or anchor at a selective final ASCII byte.
+    if (!program.straight || !program.length ||
+        program.length + 1 != program.code.size())
+      return;
+    int id = program.code[1].a;
+    bool same = true;
+    for (size_t i = 1; i < program.code.size(); ++i) {
+      auto n = program.code[i];
+      if (n.op != detail::Op::byte || size_t(n.b) != i - 1) return;
+      same &= n.a == id;
+    }
+    if (same) {
+      run.set = id;
+      run.minimum = run.maximum = program.length;
+    } else if (program.length <= 128) {
+      select_pair();
+      auto& set = alphabet.sets[id];
+      for (int i = 0; i < 128; ++i)
+        if (set.ascii.has(i)) {
+          if (last_ascii >= 0) {
+            last_ascii = -1;
+            return;
+          }
+          last_ascii = i;
+        }
+      non_ascii_tail = !set.spans.empty() && set.spans.back().hi >= 128;
+    }
+  }
+
+  detail::Capture suffix(View s, size_t pos) const {
+    for (size_t i = pos + program.length - 1; i < s.size(); ++i) {
+      if (!non_ascii_tail) {
+        i = s.find(char(last_ascii), i);
+        if (i == View::npos) break;
+      } else if (static_cast<unsigned char>(s[i]) < 128 && s[i] != last_ascii)
+        continue;
+      size_t end = i;
+      if (!alphabet.sets[program.code[1].a].has(utf8::impl::scalar(s, end)))
+        continue;
+      size_t start = i, pc = 2;
+      for (; pc <= program.length && start > pos; ++pc) {
+        auto prev = start - 1;
+        while (prev > pos && start - prev < 4 && (s[prev] & 0xc0) == 0x80)
+          --prev;
+        auto k = prev;
+        int c = utf8::impl::scalar(s, k);
+        if (k != start || !alphabet.sets[program.code[pc].a].has(c)) break;
+        start = prev;
+      }
+      if (pc > program.length) return s.substr(start, end - start);
+    }
+    return {};
+  }
+
+  const ScalarSingle* single_scanner(View s) const {
+    if (!singles || s.size() < 4096) return nullptr;
+    std::call_once(singles->once, [&] { singles->build(program, alphabet); });
+    return singles->ids.empty() ? nullptr : singles.get();
+  }
+
+  size_t start_offset(View s, size_t pos) const {
+    return alphabet.mixed ? pos : utf8::impl::boundary(s, pos);
+  }
+
+  bool try_byte_plan(View pattern) {
+    using utf8::impl::CompilePath;
+    auto path = utf8::impl::compile_path(pattern);
+    if (path == CompilePath::scalar) return false;
+
+    utf8::impl::Lower lowered{pattern};
+    if (path == CompilePath::lower) {
+      lowered.build();
+      pattern = lowered.view();
+    }
+    auto result =
+        allow_jit ? bytes::compile(pattern) : bytes::compile(pattern, no_jit);
+    if (!result) return false;
+    byte_plan = *result;
+    return true;
+  }
+
+  explicit Plan(View pattern, bool allow_jit = true)
+      : source(pattern), allow_jit(allow_jit) {
+    if (try_byte_plan(pattern)) return;
+    Compiler c{source, true};
+    c.parse_tree(&alphabet);
+    auto root = c.tree[c.root];
+    if (!alphabet.mixed && root.op == detail::Op::repeat && root.b > 0 &&
+        root.c >= 32 && c.tree[root.a].op == detail::Op::byte) {
+      // A counted scalar needs one predicate and two counters. Keep the
+      // same expansion limit and avoid materializing a chain of copies.
+      c.check(size_t(2 * root.c - root.b) < Compiler::dynamic_limit,
+              "expanded program too large");
+      program = std::move(c.p);
+      program.min_bytes = root.b;
+      run.minimum = root.b;
+      run.maximum = root.c;
+      run.set = c.tree[root.a].a;
+      run.prepare(alphabet.sets[run.set]);
+      return;
+    }
+    c.lower_tree();
+    program = std::move(c.p);
+    const detail::Analysis facts(program, alphabet.sets.size());
+    const detail::Planner planner{facts};
+    auto& required = prefilter.required;
+    auto build_required = [&] {
+      prefilter.witness(
+          program,
+          [&](int id) {
+            auto& v = alphabet.sets[id].spans;
+            return v.empty() ? Interval{-1, -1}
+                             : Interval{v.front().lo, v.back().hi};
+          },
+          [&](int id) { return alphabet.sets[id].ascii; });
+    };
+    if (ScalarChain::supports(program, alphabet)) {
+      // Reject lines missing a mandatory literal before constructing a match.
+      // Spaces are common delimiters and rarely filter a line.
+      build_required();
+      if (required.byte == ' ') required = {};
+
+      anchored = true;
+      chain = std::make_unique<ScalarChain>(program, alphabet);
+      return;
+    }
+    if (ScalarSingle::supports(program, alphabet))
+      singles = std::make_unique<ScalarSingle>();
+    if (c.has_boundary && padded.build(program, alphabet)) return;
+    if (c.has_boundary) words.build(program, alphabet);
+    if (words.minimum) return;
+    if (c.has_boundary && program.names.size() > 1) {
+      auto alt = std::make_unique<WordAlternatives>();
+      if (alt->build(program, alphabet)) word_alts = std::move(alt);
+    }
+    if (!alphabet.mixed && !program.straight && !facts.captured &&
+        program.run_set < 0 && facts.compact) {
+      if (facts.alternatives()) {
+        ScalarChoices candidates;
+        if (candidates.collect(program, alphabet, program.entry))
+          choices = std::make_unique<ScalarChoices>(std::move(candidates));
+      }
+      ScalarPrefix candidate;
+      if (candidate.build(program, alphabet))
+        prefix = std::make_unique<ScalarPrefix>(std::move(candidate));
+      Interior scan;
+      if (scan.collect(program, alphabet, program.entry))
+        interior = std::make_unique<Interior>(std::move(scan));
+    }
+    analyze(c);
+    if (run.set >= 0) {
+      auto& set = alphabet.sets[run.set];
+      if (!set.spans.empty()) {
+        auto lo = set.spans.front().lo;
+        auto width = 1 + (lo >= 128) + (lo >= 2048) + (lo >= 65536);
+        program.min_bytes = std::max(program.min_bytes, run.minimum * width);
+      }
+      run.prepare(set);
+      if (!run.minimum && run.maximum == View::npos && set.spans.size() == 2) {
+        auto x = set.spans[0], y = set.spans[1];
+        if (!x.lo && x.hi < 127 && x.hi + 2 == y.lo && y.hi == 0x10ffff)
+          excluded = x.hi + 1;
+      }
+      return;
+    }
+    if (!alphabet.mixed)
+      planner.select(
+          engine, program, c.has_boundary,
+          [&](int id) {
+            const auto& set = alphabet.sets[id];
+            if (!set.spans.empty() && set.spans.back().hi >= 128)
+              return detail::Bits{};
+            return set.ascii;
+          },
+          [&] {
+            std::vector<detail::Bits> bytes;
+            bytes.reserve(facts.columns);
+            for (auto& x : alphabet.sets) bytes.push_back(x.ascii);
+            return bytes;
+          },
+          true);
+    if (engine.empty() && !alphabet.mixed && !facts.compact &&
+        !program.straight && program.min_bytes) {
+      auto table = std::make_unique<ScalarColumns>();
+      if (table->build(program, alphabet)) columns = std::move(table);
+    }
+    if (!engine.get<detail::Keywords>() && !alphabet.mixed) build_required();
+    if (required.byte == detail::Required::digits)
+      pairs = prefix_bound(program, alphabet);
+    if (!alphabet.mixed && program.straight && !pair_width && last_ascii < 0 &&
+        program.names.size() == 1 && program.length <= 64) {
+      auto m = std::make_unique<ScalarMask>();
+      if (m->build(
+              program, [&](int id) { return alphabet.sets[id].ascii; }, 128))
+        mask = std::move(m);
+    }
+    anchored = facts.anchored;
+    if (!alphabet.mixed && engine.empty() && !choices && !mask && !interior &&
+        (facts.captured || anchored))
+      planner.ordered(engine, program,
+                      [&](int id) { return alphabet.sets[id].ascii; });
+    if (engine.get<detail::OrderedScan>() && program.names.size() > 9 &&
+        program.names.size() <= 16)
+      tags = std::make_unique<detail::AsciiTags>();
+    int pc = program.entry;
+    if (program.code[pc].op == detail::Op::begin && !c.line_anchors) {
+      size_t width = 0;
+      pc = program.code[pc].b;
+      while (program.code[pc].op == detail::Op::byte) {
+        width += 4;
+        pc = program.code[pc].b;
+      }
+      if (program.code[pc].op == detail::Op::end && !program.code[pc].b)
+        max_width = width;
+    }
+  }
+};
+
+}  // namespace rexc::unicode::impl

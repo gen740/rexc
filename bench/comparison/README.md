@@ -63,7 +63,7 @@ The identifier loop uses two NEON `tbl.16b` instructions to check 16 bytes.
 The fixed-width search and shared-suffix search call `memchr` through
 `string_view::find`. The date predicate lowers contiguous byte ranges to
 unsigned comparisons. Dynamic code is emitted at runtime by the
-[AArch64 JIT](../../include/rexc/detail/jit.hh).
+[AArch64 JIT](../../include/rexc/detail/jit/jit.hh).
 
 The [matching baseline](../../docs/benchmarks/before.csv) predates the
 scan and JIT optimizations. The [current run](../../docs/benchmarks/results.csv)

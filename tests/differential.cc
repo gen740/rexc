@@ -14,7 +14,7 @@ unsigned pressure(std::mt19937& rng) {
   compiler.parse();
   auto& p = compiler.p;
   auto re = rexc::bytes::compile(P.view());
-  auto portable = rexc::bytes::compile(P.view(), rexc::Backend::no_jit);
+  auto portable = rexc::bytes::compile(P.view(), rexc::no_jit);
   if (!re || !portable) std::abort();
   std::vector<size_t> scratch(4 * p.names.size() * p.code.size());
   constexpr auto fixed = rexc::bytes::regex<P>;
@@ -42,6 +42,15 @@ unsigned pressure(std::mt19937& rng) {
           }
         ++checks;
       };
+      if (mode == Mode::search && !pos) {
+        rexc::bytes::Captures caps;
+        auto reused = re->search(s, caps);
+        if (re->contains(s) != bool(expected[0])) std::abort();
+        for (size_t i = 0; i < p.names.size(); ++i)
+          if (reused[i] != expected[i] ||
+              (expected[i] && reused[i]->data() != expected[i]->data()))
+            std::abort();
+      }
       check(*re);
       check(*portable);
       check(fixed);
@@ -102,7 +111,7 @@ unsigned spans() {
   c.parse();
   const auto& p = c.p;
   auto native = rexc::bytes::compile(P.view());
-  auto portable = rexc::bytes::compile(P.view(), rexc::Backend::no_jit);
+  auto portable = rexc::bytes::compile(P.view(), rexc::no_jit);
   if (!native || !portable) std::abort();
   std::vector<size_t> scratch(4 * p.names.size() * p.code.size());
   unsigned checks = 0;
@@ -219,7 +228,7 @@ int main() {
       if (atom != "(c){0}") pat += quant[rng() % 6];
     }
     auto native = rexc::bytes::compile(pat);
-    auto re = rexc::bytes::compile(pat, rexc::Backend::no_jit);
+    auto re = rexc::bytes::compile(pat, rexc::no_jit);
     if (!re || !native) {
       std::cerr << "Failed to compile generated pattern " << pat << '\n';
       return 1;

@@ -1,6 +1,7 @@
 #pragma once
 #include <string_view>
 #include <utility>
+#include "lines.hh"
 #if CTRE_ENGINE
 #if SCALARS
 #include <ctre-unicode.hpp>
@@ -10,7 +11,7 @@
 #elif SCALARS
 #include <rexc/static.hh>
 #else
-#include <rexc/detail/bytes_static.hh>
+#include <rexc/bytes.hh>
 #endif
 
 using View = std::string_view;

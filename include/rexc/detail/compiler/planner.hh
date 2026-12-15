@@ -1,0 +1,264 @@
+#pragma once
+#include <algorithm>
+#include <cassert>
+#include <memory>
+#include <mutex>
+#include <variant>
+
+#include "../engine/bidirectional.hh"
+#include "../scan/branch_filter.hh"
+#include "../scan/choice_window.hh"
+#include "../scan/delimited.hh"
+#include "../scan/fixed_mask.hh"
+#include "../scan/key_choices.hh"
+#include "../scan/keywords.hh"
+#include "../scan/ordered_scan.hh"
+#include "../scan/required.hh"
+#include "../engine/token_dfa.hh"
+
+namespace rexc::detail {
+
+// A prefix can advance the start. An interior witness can only reject.
+// Both are independent of how a surviving candidate is executed.
+struct Prefilter {
+  std::unique_ptr<SharedPrefix> prefix;
+  Required required;
+  int first = -1, second = -1;
+
+  void build(const Program& p) {
+    auto op = p.code[p.entry].op;
+    if (p.code.size() <= limit && (op == Op::alt || op == Op::byte)) {
+      SharedPrefix plan;
+      if (plan.collect(p, p.entry)) {
+        for (size_t i = 0; i < plan.length; ++i)
+          plan.filter.add(static_cast<unsigned char>(plan.text[i]), i);
+        prefix = std::make_unique<SharedPrefix>(plan);
+        return;
+      }
+    }
+    witness(
+        p, [&](int id) { return Interval(p.sets[id]); },
+        [&](int id) { return p.sets[id]; });
+  }
+
+  void witness(const Program& p, auto interval, auto ascii) {
+    required.build(p, interval, ascii);
+  }
+
+  size_t next_candidate(View s, size_t start) const {
+    if (start > s.size()) return View::npos;
+    if (prefix) return prefix->next(s, start);
+    return required.possible(s, start) ? start : View::npos;
+  }
+
+  bool possible_suffix(View s, size_t start, int byte) const {
+    if (byte >= 0 && s.find(char(byte), start) == View::npos) return false;
+    return first < 0 || (s.size() >= 2 && start <= s.size() - 2 &&
+                         scan_pair<false>(s, start, s.size() - 2, first, second,
+                                          1) != View::npos);
+  }
+};
+
+struct Bounds {
+  size_t maximum_width = View::npos;
+  bool whole_search = false, line_search = false;
+  Interval final_range{Bits{}};
+};
+
+// Facts are computed before determinization. No references survive the
+// move of the lowered program into its final storage.
+struct Analysis {
+  Node head;
+  bool compact, captured, anchored, lazy = false, cyclic = false;
+  size_t splits = 0;
+  size_t columns;
+  Bounds bounds;
+  int first = -1, second = -1;
+  int entry;
+
+  bool alternatives() const { return !captured && head.op == Op::alt; }
+
+  // The lowered graph has the same shape in both alphabets. Width and
+  // byte-pair proofs below require byte predicates, never scalar set IDs.
+  Analysis(const Program& p, size_t predicates)
+      : head(p.code[p.entry]),
+        compact(p.code.size() <= limit),
+        captured(p.names.size() > 1),
+        anchored(head.op == Op::begin && !head.a),
+        columns(predicates),
+        entry(p.entry) {
+    while (p.code[entry].op == Op::save && !(p.code[entry].a & 1))
+      entry = p.code[entry].b;
+  }
+
+  explicit Analysis(const Program& p) : Analysis(p, p.sets.size()) {
+    if (p.straight && !anchored) return;
+    bool final_anchor = anchored, mandatory_last = true;
+    int prev[limit];
+    const bool track = compact && captured && !p.straight;
+    if (track) std::fill_n(prev, p.code.size(), 0);
+    for (int pc = 1; pc < int(p.code.size()); ++pc) {
+      auto n = p.code[pc];
+      auto edge = [&](int dst) {
+        if (track) prev[dst] = prev[dst] ? -1 : pc;
+        cyclic |= dst >= pc;
+        if (!dst) {
+          mandatory_last &= pc == 1;
+          final_anchor &= n.op == Op::end && !n.a;
+        }
+      };
+      edge(n.b);
+      if (n.op == Op::alt || n.op == Op::lazy) {
+        ++splits;
+        lazy |= n.op == Op::lazy;
+        edge(n.a);
+      }
+    }
+    if (final_anchor && !cyclic) bounds.maximum_width = p.length;
+    bounds.whole_search = final_anchor && !captured && !p.straight;
+    if (head.op == Op::begin && head.a && !captured) {
+      auto id = Delimited::star(p, head.b);
+      auto end = p.code[p.code[head.b].b];
+      if (id >= 0 && end.op == Op::end && end.a && !end.b) {
+        Bits dot;
+        dot.set(10);
+        dot.invert();
+        bounds.line_search = p.sets[id] == dot;
+      }
+    }
+    if (compact && mandatory_last && p.min_bytes && p.code[1].op == Op::byte) {
+      Interval r(p.sets[p.code[1].a]);
+      if (r.hi > r.lo && r.hi - r.lo < 32) bounds.final_range = r;
+    }
+    if (!track) return;
+    auto incoming = [&](int pc) {
+      while (pc != p.entry && prev[pc] > 0) {
+        pc = prev[pc];
+        auto n = p.code[pc];
+        if (n.op != Op::save) return n.op == Op::byte ? pc : -1;
+      }
+      return -1;
+    };
+    int b = incoming(0);
+    if (b <= 0) return;
+    int a = incoming(b);
+    if (a <= 0) return;
+    Interval x(p.sets[p.code[a].a]), y(p.sets[p.code[b].a]);
+    if (x.lo >= 0 && x.lo == x.hi && y.lo >= 0 && y.lo == y.hi) {
+      first = x.lo;
+      second = y.lo;
+    }
+  }
+};
+
+// The search engine is exclusive. Full-match tables, tag extraction and
+// the fallback program may still be needed by other operations.
+class SearchEngine {
+  struct Deferred {
+    std::once_flag ready;
+    std::unique_ptr<Bidirectional> plan;
+  };
+
+  std::variant<std::monostate, std::unique_ptr<FixedMask>,
+               std::unique_ptr<KeyChoices>, std::unique_ptr<ChoiceWindow>,
+               std::unique_ptr<BranchFilter>, std::unique_ptr<TokenDfa>,
+               std::unique_ptr<Keywords>, std::unique_ptr<OrderedScan>,
+               std::unique_ptr<Bidirectional>, std::unique_ptr<Deferred>>
+      value;
+
+ public:
+  template <class T>
+  T* get() const {
+    auto slot = std::get_if<std::unique_ptr<T>>(&value);
+    return slot ? slot->get() : nullptr;
+  }
+
+  template <class T>
+  void set(std::unique_ptr<T> plan) {
+    assert(empty());
+    if (plan) value = std::move(plan);
+  }
+
+  bool empty() const { return value.index() == 0; }
+
+  void defer() { set(std::make_unique<Deferred>()); }
+
+  bool needs_entry() const {
+    return !get<TokenDfa>() && !get<Bidirectional>() && !get<Deferred>();
+  }
+
+  Bidirectional* scanner(const Program& p) const {
+    auto deferred = get<Deferred>();
+    if (!deferred) return get<Bidirectional>();
+    std::call_once(deferred->ready, [&] {
+      auto plan = std::make_unique<Bidirectional>();
+      if (plan->build(p)) deferred->plan = std::move(plan);
+    });
+    return deferred->plan.get();
+  }
+};
+
+// Policy only. A split followed by a long suffix can exhaust the subset
+// cache even with two predicates. Include the observed result of finish()
+// when selecting a searcher. Keep small loops eligible for tagged JIT.
+struct Planner {
+  const Analysis& facts;
+
+  // Keyword and token engines are exclusive. A scalar projection may
+  // reject non-ASCII input and defer it to the original scalar graph.
+  void select(SearchEngine& engine, const Program& p, bool boundary,
+              auto keyword_set, auto&& predicates, bool scalar) const {
+    if (!engine.empty()) return;
+    if (boundary) engine.set(Keywords::build(p, keyword_set));
+    if (!engine.empty() || !facts.captured || p.names.size() <= 9 ||
+        (scalar && p.code.size() > 4096))
+      return;
+    TokenDfa plan;
+    if (plan.build(p, predicates(), scalar))
+      engine.set(std::make_unique<TokenDfa>(std::move(plan)));
+  }
+
+  void ordered(SearchEngine& engine, const Program& p, auto ascii) const {
+    OrderedScan plan;
+    if (plan.build(p, ascii))
+      engine.set(std::make_unique<OrderedScan>(std::move(plan)));
+  }
+
+  bool prefer_ordered(bool boundary) const {
+    return facts.alternatives() && facts.compact && facts.lazy &&
+           facts.columns >= 20 && !boundary;
+  }
+
+  bool prefer_tagged(const Program& p) const {
+    if (!facts.captured || !facts.compact || p.straight) return false;
+    bool branching = facts.splits * (facts.columns + p.names.size()) >= 64;
+    if (facts.head.op == Op::begin) return branching;
+    return (branching || (!facts.cyclic && facts.splits > 1)) &&
+           facts.columns >= 5 && p.names.size() > 2 && p.names.size() <= 9 &&
+           p.min_bytes;
+  }
+
+  enum class Ordered { skip, first, fallback };
+
+  Ordered extraction(const Program& p, const Prefilter& filter) const {
+    if (p.straight || !facts.captured || p.names.size() > 9 || !facts.compact)
+      return Ordered::skip;
+    // A mandatory byte and a deterministic tagged scan can handle
+    // rejection and extraction without a second automaton.
+    if (!facts.lazy && p.rows.empty() && filter.required.byte >= 0)
+      return Ordered::first;
+    if (facts.head.op == Op::begin || facts.head.op == Op::boundary ||
+        filter.prefix || (facts.splits && filter.required.byte >= 0))
+      return Ordered::fallback;
+    return Ordered::skip;
+  }
+
+  bool bidirectional(const Program& p) const {
+    if (!facts.compact) return true;
+    if (!facts.captured) return false;
+    return p.rows.empty() || (facts.cyclic && facts.lazy) ||
+           facts.splits * facts.columns >= 64;
+  }
+};
+
+}  // namespace rexc::detail

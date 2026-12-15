@@ -2,12 +2,22 @@
 #undef NDEBUG
 #endif
 #include <cassert>
-#include <rexc/detail/grep.hh>
+#include <ranges>
+#include <rexc/diagnostics.hh>
 #include <rexc/dynamic.hh>
 #include <rexc/static.hh>
+#include <type_traits>
+
+#include "../bench/rebar/lines.hh"
 
 using namespace std::literals;
 namespace u = rexc;
+
+static_assert(std::ranges::input_range<u::Regex::Range>);
+static_assert(
+    std::same_as<std::ranges::range_value_t<u::Regex::Range>, u::Match>);
+static_assert(!std::is_constructible_v<u::Regex, std::string_view>);
+static_assert(!std::is_constructible_v<u::bytes::Regex, std::string_view>);
 
 constexpr auto letters = u::regex<R"(\b(?<word>\pL+)\b)">;
 static_assert(letters.search("!猫β").group<"word">() == "猫β");
@@ -25,7 +35,6 @@ void check_range(const u::Regex& re, std::string_view text) {
     auto expected = re.search(text, pos);
     assert(expected && expected.view() == m.view() &&
            expected.view().data() == m.view().data());
-    assert(m.participating_count() == expected.participating_count());
     for (size_t i = 1; i <= re.capture_count(); ++i) {
       assert(m[i] == expected[i]);
       if (m[i]) assert(m[i]->data() == expected[i]->data());
@@ -69,6 +78,10 @@ void compare_static() {
 static_assert(u::regex<R"(^\pL{8}$)">.match("δδδδδδδδ"));
 static_assert(!u::regex<R"(^\pL{8}$)">.match("δδδδδδδδδ"));
 
+static_assert(rexc::regex<"">.find_all({}).count() == 1);
+static_assert(rexc::bytes::regex<"">.find_all({}).count() == 1);
+static_assert(rexc::regex<"a|">.find_all("a猫").count() == 3);
+static_assert(rexc::bytes::regex<"a|">.find_all("a猫").count() == 5);
 static_assert(rexc::regex<".">.test("猫"));
 static_assert(!rexc::bytes::regex<".">.test("猫"));
 static_assert(rexc::regex<R"(\w+)">.contains("!猫!"));
@@ -78,17 +91,56 @@ static_assert(!rexc::regex<"[0-9]+">.test("１２"));
 static_assert(rexc::regex<"[ぁ-ん]+">.search("!かな").view() == "かな");
 static_assert(rexc::regex<"[ぁ-ん]+">.search("かな", 1).view() == "な");
 
+template <class Compile, class Buffer>
+void check_capture_storage(Compile compile, Buffer caps) {
+  auto keywords = compile("(alpha)|beta|(gamma)");
+  assert(keywords);
+  auto plain = keywords->search("beta");
+  assert(plain && !plain[1] && !plain[2] && !plain[std::string_view::npos]);
+  auto tagged = keywords->search("gamma");
+  assert(tagged[2] == "gamma" && !tagged[3] && !tagged[std::string_view::npos]);
+  for (size_t n : {8, 9, 32, 33}) {
+    std::string pattern = "^(?<first>a)?";
+    for (size_t i = 2; i < n; ++i) pattern += "()";
+    auto re = compile(pattern + "(?<last>b+)$");
+    assert(re);
+    auto owned = re->match("abbb");
+    auto copy = owned;
+    assert(re->search("abbb", caps)[n] == "bbb");
+    assert(!re->search("!", caps));
+    auto hit = re->search("b", caps);
+    assert(hit && hit[0] == "b" && !hit["first"] && !hit[1]);
+    assert(hit[n - 1] == "" && hit[n] == "b" && !hit[n + 1]);
+    assert(copy["first"] == "a" && copy["last"] == "bbb");
+  }
+}
+
 int main() {
+  check_capture_storage([](auto s) { return u::compile(s); }, u::Captures{});
+  check_capture_storage([](auto s) { return u::bytes::compile(s); },
+                        u::bytes::Captures{});
   // Reusing scratch storage must not change the first valid start offset.
   auto start_re = rexc::compile("");
+  assert(start_re->find_all({}).count() == 1);
+  assert(rexc::bytes::compile("")->find_all({}).count() == 1);
   rexc::Captures caps;
   auto malformed = "\x80!猫"sv;
-  assert(start_re->search(malformed, caps).view().data() == malformed.data() + 1);
+  assert(start_re->search(malformed, caps).view().data() ==
+         malformed.data() + 1);
   assert(start_re->search(malformed).view().data() == malformed.data() + 1);
   auto [whole, token] = letters.search("!猫β");
   assert(whole == "猫β" && token == whole);
-  auto kana = rexc::compile("[ぁ-ん]+", rexc::Backend::no_jit);
+  auto kana = rexc::compile("[ぁ-ん]+", rexc::no_jit);
   assert(kana && kana->jit_status() == rexc::JitStatus::disabled);
+  for (auto pattern : {"abc", "[0-9]+", R"(\p{L}+)"}) {
+    auto re = rexc::compile(pattern, rexc::no_jit);
+    assert(re && re->jit_status() == rexc::JitStatus::disabled);
+    assert(re->contains("abc123猫"));
+    assert((re->jit_status() != rexc::JitStatus::ready) &&
+           rexc::diagnostics::code_size(*re) == 0);
+  }
+  auto bad = rexc::compile("[", rexc::no_jit);
+  assert(!bad && bad.error().offset == rexc::compile("[").error().offset);
   assert(kana->search("かな", 1).view() == "な");
   assert(kana->find_all("あ!い!う").count() == 3);
   assert(!kana->contains("\xed\xa0\x80"));
@@ -124,7 +176,7 @@ int main() {
       auto text = std::string(i, ' ') + "猫" + std::string(15, 'a') + " " +
                   std::string(17, 'b') + "\r\n" + std::string(15, 'c') + "\n" +
                   std::string(15, 'd') + "δ";
-      assert(rexc::detail::Grep::count(*words, text) == 2);
+      assert(rebar::matching_lines(*words, text) == 2);
       assert(words->search(text).view() ==
              std::string("猫") + std::string(15, 'a'));
       assert(words->search(text, i + 3).view() == std::string(17, 'b'));
@@ -175,15 +227,13 @@ int main() {
       for (const auto& m : re->find_all(text)) {
         auto expected = re->search(text, pos);
         assert(expected);
-        size_t count = 0;
         for (size_t i = 0; i <= re->capture_count(); ++i) {
           assert(m[i] == expected[i]);
           if (m[i]) {
             assert(m[i]->data() == expected[i]->data());
-            ++count;
           }
         }
-        assert(count == m.participating_count());
+        assert(m[0]);
         pos = m.view().data() - text.data() + m.view().size() + m.view().empty();
       }
       assert(pos > text.size() || !re->search(text, pos));
@@ -224,6 +274,25 @@ int main() {
     check_range(*re, text);
   }
 
+  // Calling count first must not consume an iterator or leave a cursor
+  // shared by later traversals. Exercise both sides of the ASCII batch cutoff.
+  for (size_t n : {4095, 4096, 4097}) {
+    std::string input(n, 'x');
+    input.replace(31, 2, "ab");
+    auto range = u::compile(R"((ab)|(x)|\p{Any})")->find_all(input);
+    assert(range.count() == n - 1);
+    auto first = range.begin();
+    auto other = first;
+    for (int i = 0; i < 31; ++i) ++first;
+    assert((*first)[1] == "ab" && (*first).view().data() == input.data() + 31);
+    assert(range.count() == n - 1);
+    assert((*other)[2] == "x" && (*other).view().data() == input.data());
+    assert(std::ranges::distance(range) == std::ptrdiff_t(n - 1));
+  }
+  check_range(*u::compile("^"), "猫");
+  check_range(*u::compile(R"(^ *(\w+) +(\w+) +(\w+))"), "  один два три");
+  check_range(*u::compile(R"(\p{L}*?)"), "猫☀β");
+
   // A copied result owns its capture metadata even after the range dies.
   {
     std::string text = "ab" + std::string(4096, 'x') + "猫";
@@ -244,8 +313,7 @@ int main() {
       assert(!(*it)[1] && (*it)[2] == "x");
       return first;
     }();
-    assert(saved["pair"] == "ab" && !saved[2] &&
-           saved.participating_count() == 2);
+    assert(saved["pair"] == "ab" && !saved[2] && saved[0] == "ab");
   }
   // Compare every slot, including empty captures and byte offsets, against
   // the unfiltered scalar machine on valid and malformed subjects.

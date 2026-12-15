@@ -7,6 +7,11 @@ reports failed validation and timeouts alongside the timings. The
 [original 50](benchmarks/full.html#latest) filters select subsets of the same results. See the
 [reproduction instructions](../bench/rebar/README.md).
 
+The checked-in timings predate the public API migration. The current
+runtime adapter uses the same line splitter for all four engines. It calls
+`contains(line)` for grep and reads the optional capture slots of each
+match for capture counts. Rerun all engines together for new comparisons.
+
 The report compares the same 310 workloads on each CPU in four views.
 [Compile time](benchmarks/full.html#compile) and [search time](benchmarks/full.html#scan)
 compare the four runtime engines. [Static compile time](benchmarks/full.html#build)
@@ -94,7 +99,7 @@ compare rexc with CTRE, PCRE2-JIT, RE2, Vectorscan, Rust regex and
 `std::regex`. The [assembly analysis](benchmarks/assembly.md) connects
 the measurements with compiler output and operation counts.
 
-For one-off runtime patterns, try `rexc::Backend::no_jit`. For repeated
+For one-off runtime patterns, try `rexc::no_jit`. For repeated
 checks, compile once and reuse the result. The [cost comparison](benchmarks/index.html#cost)
 estimates how many successful tests recover the cost of code generation.
 

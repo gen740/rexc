@@ -347,7 +347,7 @@ void compare() {
       double ns = time(e) / (data.size() * e.loops);
       cout << names[T] << ',' << e.name << ',' << round << ','
            << setprecision(10) << ns << ',' << data.size() << ',' << e.loops
-           << ',' << dyn->jit_enabled() << ','
+           << ',' << (dyn->jit_status() == rexc::JitStatus::ready) << ','
            << quoted(string(pattern), '"', '"') << '\n';
     }
   }

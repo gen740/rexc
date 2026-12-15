@@ -32,7 +32,7 @@ measurements. Micro was not paired.
 
 ## What the original path paid per transition
 
-[Runner::visit](../../include/rexc/detail/run.hh) checks a per-position
+[Runner::visit](../../include/rexc/detail/engine/run.hh) checks a per-position
 visited stamp, fetches an instruction and follows priority branches. When
 a byte matches, it computes the address of the next thread's register bank
 and copies offsets. Apple Clang generated the following instructions in the

@@ -5,6 +5,7 @@
 #include <iostream>
 #include <new>
 #include <rexc/bytes.hh>
+#include <rexc/diagnostics.hh>
 
 namespace {
 
@@ -53,7 +54,7 @@ int main() {
       auto elapsed = Clock::now() - begin;
       alloc = calls - before;
       if (!re || !re->test(c.good) || re->test("")) return 1;
-      bytes = re->code_size();
+      bytes = rexc::diagnostics::code_size(*re);
       if (i >= 0)
         times[i] = std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed)
                        .count();

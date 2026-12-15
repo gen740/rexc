@@ -79,6 +79,10 @@ def main():
         check(tmp, "count-captures", "(a)(b)?", b"aa ab", 7)
         check(tmp, "grep", "^a$", b"a\r\na\nx\na", 3)
         check(tmp, "grep-captures", "^(a)(b)?", b"aa\r\nab\nx", 5)
+        # Missing groups do not participate. Empty groups and group zero do.
+        for unicode in (False, True):
+            check(tmp, "grep-captures", "^(a)?(b*)$", b"\r\na\nbb\nx\n", 7, unicode=unicode)
+            check(tmp, "grep", "^$", b"\n\r\nx\n", 2, unicode=unicode)
         check(tmp, "compile", "aa", b"aaaa", 2)
         check(tmp, "search:compile", "aa", b"aaaa", 2)
         check(tmp, "search:compile", "aa", b"aaaa", 1, code=3)
