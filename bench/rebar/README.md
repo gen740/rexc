@@ -9,16 +9,28 @@ No benchmark in this revision requires a backreference. The inventory
 checks for common backreference syntax so an upstream change requires
 review. Regular expressions in `opt/backtrack` stay in the comparison.
 
-Prepare the checkout and dependency paths as below, then run these commands
-from the repository root with Python 3.11 or newer.
+See the [benchmark guide](../README.md#full-rebar-comparison) for dependencies
+and individual phases. Run from the repository root.
 
 ```sh
+JOBS=4 bash bench/run.sh rebar
+```
+
+The runner prepares inputs, validates adapters and writes the three files
+below to `build/full/results/`. For a custom run, the same steps are:
+
+```sh
+set -e
+export CXX=clang++
+python3 -B bench/rebar/suite.py
 python3 -B bench/rebar/full.py prepare
+mkdir -p build/comparison build/full/results
+nix build --impure --no-link --print-out-paths -f bench/comparison/deps.nix > build/comparison/paths
 bash bench/rebar/build.sh full
 python3 -B bench/rebar/check_full.py
-python3 -B bench/rebar/full.py run > build/full/latest.csv
-python3 -B bench/rebar/full.py run --complement > build/full/complement.csv
-JOBS=4 python3 -B bench/rebar/static_time.py > build/full/static-time.csv
+python3 -B bench/rebar/full.py run > build/full/results/latest.csv
+python3 -B bench/rebar/full.py run --complement > build/full/results/complement.csv
+JOBS=4 python3 -B bench/rebar/static_time.py > build/full/results/static-time.csv
 ```
 
 The [manifest](../../docs/benchmarks/full-cases.csv) records SHA-256 digests of
@@ -121,8 +133,7 @@ The pinned definitions supply several expected counts for three workloads
 on the complete Unicode scalar range. For `unicode/codepoints/letters-one`,
 `unicode/codepoints/letters-alt` and `wild/grapheme/codepoints`, the manifest
 uses Rebar's Unicode 16.0 counts for Rust regex as the reference for rexc.
-The other engines retain their upstream expectations. These rows are visible
-and excluded from the four-way ranking because the expectations differ.
+The other engines retain their upstream expectations. Only validated engines with the same expected count as rexc compete on these rows.
 
 To check the byte offset and length of every match with ICU 76.1, run the
 following after preparing the inputs and building the full benchmark.
@@ -156,8 +167,8 @@ Ordinary report builds verify every pattern digest without the input corpora.
 The generator checks 1,240 original, 1,244 complementary and 620 static
 records per CPU, including failures. The page links to all six result files.
 
-The [challenge set](gaps-cases.txt) and original 50 are filters on the
-same 310 measurements. Subset runs are useful for development only.
+The [challenge set](gaps-cases.txt) and original 50 are development subsets.
+The report always ranks all 310 workloads.
 The dynamic byte and Unicode adapters use `find_all(text).count()` for
 match counts. Span lengths and capture counts use ordinary `find_all`
 iteration. The published December 15 results used the earlier
@@ -174,7 +185,7 @@ The patterns, haystacks and aggregate expectations come from upstream.
 This project selects the subset and supplies the C++ adapters and timing loop.
 The comparisons are local runs. They are independent of upstream scores.
 
-## Run from the repository root
+## Run the original 50 byte workloads
 
 Use Python 3.11+, Git, Nix and a C++20 compiler. On Linux set `CXX=g++`.
 The comparison uses the same pinned dependencies as the microbenchmarks.

@@ -1,0 +1,64 @@
+# Run the benchmarks
+
+Run commands from the repository root. Start with the local benchmarks
+to check a change, then use Rebar for comparisons with other engines.
+
+## Local checks
+
+Use Bash, CMake 3.20+ and a C++20 compiler with Make or Ninja.
+
+```sh
+bash bench/run.sh quick
+bash bench/run.sh planner
+```
+
+| Output in `build/bench-local/` | What to read |
+| --- | --- |
+| `match.txt` | Nanoseconds per full match or year extraction, excluding compilation |
+| `compile.csv` | Runtime compile latency, C++ allocations and native code size |
+| `planner.csv` | Timing changes across adjacent bounds, alternatives and input lengths |
+
+The planner warns on changes of 2× or more. Repeat on an idle host before
+attributing a jump to the engine. Timing warnings do not fail the run.
+
+## Full Rebar comparison
+
+Use macOS or Linux with Git, Python 3.11+, Nix with `nix-command` enabled
+and a C++20 compiler. The first run downloads the pinned Rebar checkout
+and engine dependencies. Allow time and memory for hundreds of C++ builds.
+
+```sh
+export CXX=clang++  # Use g++ on the Linux reference host.
+bash bench/run.sh check
+JOBS=4 bash bench/run.sh rebar
+```
+
+`check` prepares 310 workloads, checks the original 50 inputs and tests
+the four runtime adapters. It is optional. `rebar` runs those checks,
+then measures both phases on the current CPU. Lower `JOBS` if parallel
+static builds exhaust memory. Run the suites sequentially.
+
+| Run separately | Output in `build/full/results/` | Engines |
+| --- | --- | --- |
+| `bash bench/run.sh dynamic` | `latest.csv`, `complement.csv` | rexc, Rust regex, RE2, PCRE2-JIT |
+| `bash bench/run.sh static` | `static-time.csv` | rexc static, CTRE |
+
+The dynamic files contain the upstream operation and its complementary
+phase. The static file contains both compiler CPU time and search time.
+Check `status` and `detail` before comparing timings. A completed run can
+include rejections, mismatches and timeouts.
+
+Rerunning a suite replaces its local result files. Published snapshots stay
+unchanged. To update the [report](https://gen740.github.io/rexc/benchmarks/),
+run the same revision on both CPUs and follow the
+[rendering instructions](rebar/README.md#rendering-the-latest-results).
+
+## Directory guide
+
+| Directory | Purpose |
+| --- | --- |
+| [local/](local/) | Standalone matching, compilation and planner checks |
+| [rebar/](rebar/README.md) | Full comparison, selected byte workloads and report generation |
+| [comparison/](comparison/README.md) | Synthetic microbenchmarks, JIT costs and shared Nix dependencies |
+| [pressure/](pressure/README.md) | Repetition, state growth and capture stress tests |
+| [research/](research/README.md) | Experimental engines and archived measurements |

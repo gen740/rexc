@@ -81,13 +81,6 @@ def static_times(file, cases):
     }
 
 
-def group(c):
-    if c["model"] == "regex-redux":
-        return "Regex redux"
-    kind = "Compile" if c["model"] == "compile" else "Search"
-    return kind if c["patterns"] == "1" else kind + " · sets"
-
-
 def selection(name, cases):
     selected = (HERE / (name + "-cases.txt")).read_text().splitlines()
     assert len(selected) == len(set(selected)) and set(selected) <= cases.keys()
@@ -152,11 +145,10 @@ def render(refresh=False):
     expressions, redux, indices = patterns(rows, refresh)
     dataset = []
     for name, c in cases.items():
-        dataset.append(dict(name=name, pattern=indices[c["pattern"]], group=group(c), model=c["model"],
+        dataset.append(dict(name=name, pattern=indices[c["pattern"]], model=c["model"],
                             note=pattern_note(expressions[indices[c["pattern"]]], c),
                             size=int(c["size"]), patterns=int(c["patterns"]),
                             unicode=int(c["unicode"]), fold=int(c["fold"]),
-                            original=name in legacy, challenge=name in gaps,
                             expected=[int(c[e]) for e in ENGINES]))
     for arch, prefix in [("arm", ""), ("intel", "x86-")]:
         timings = measurements(prefix, cases)

@@ -79,7 +79,7 @@ libraries. Run it on an AArch64 host with the same compiler and flags as the
 matching harness.
 
 ```sh
-clang++ -O3 -DNDEBUG -mcpu=native -std=c++20 -Iinclude bench/compile.cc -o build/compile
+clang++ -O3 -DNDEBUG -mcpu=native -std=c++20 -Iinclude bench/local/compile.cc -o build/compile
 build/compile
 ```
 

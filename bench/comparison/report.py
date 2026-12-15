@@ -196,7 +196,7 @@ changes = ""
 for k, (label, size, title, _) in cases.items():
     if (k,engines[0]) not in previous:
         continue
-    changes += f'<tr><th scope="row"><a href="index.html#{k}">{label} · {size}</a></th>'
+    changes += f'<tr><th scope="row">{label} · {size}</th>'
     for e in engines[:2]:
         old, new = sample_median(previous[k, e]), median(k, e)
         changes += f'<td>{duration(old)}</td><td>{duration(new)}</td><td><b>{num(old/new)}×</b></td>'
@@ -238,7 +238,7 @@ if latest:
                         '<h2>Rebar workloads</h2><a href="full.html">Explore all 310 workloads →</a>')
     sys.path.insert(0, str(here.parent))
     from pressure.report import ROOT, render as render_pressure
-    page = page.replace("These measurements use", "The original benchmarks outside the new stress matrix use")
+    page = page.replace("These byte-mode tests use", "Except for the stress matrix, these tests use")
     page = page.replace("<h2>Backtracking stress test</h2>", "<h3>Original backtracking test · 2987a6c</h3>")
 for key, value in {
     "PRESSURE": render_pressure(read, hosts) if latest else "",
@@ -248,7 +248,6 @@ for key, value in {
     "REPORT_LABEL": "v0.1.0" if release else "Rebar 2987a6c · Stress b1b879d",
     "REVISION": "v0.1.0" if release else "2987a6c",
     "REF": "v0.1.0" if release else "2987a6c5186efad8b36b9568c73d59a11fb78654",
-    "PREVIOUS": "" if release else ' <a href="https://gen740.github.io/rexc/benchmarks/assembly.html#assembly">Compare with 41a4425 →</a>',
     "SWITCH": ('<a href="index.html">View optimized build →</a>' if release else
                '<a href="v0.1.0.html">View v0.1.0 release →</a>'),
     "THEME": (here.parents[1] / "tools/theme.css").read_text(),

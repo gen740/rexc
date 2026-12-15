@@ -1,0 +1,143 @@
+# Compilation and memory
+
+Static and dynamic patterns share [syntax handling](../../include/rexc/detail/compiler/compiler.hh).
+Both use the same [program representation](../../include/rexc/detail/compiler/program.hh).
+The [static plan](../../include/rexc/detail/compiler/static_plan.hh) uses C++20 constant
+evaluation to build the program once per pattern in a translation unit.
+A bounded intermediate holds the result after the compiler's temporary vectors
+are destroyed. The compiler writes DFA transitions directly into that storage.
+For patterns without word boundaries, each active byte instruction adds its
+destination only to the classes it accepts. Patterns with word boundaries
+use the runtime compiler's per-class traversal to account for left and right
+context. Only the used entries go into the final arrays. The
+[runtime plan](../../include/rexc/detail/compiler/compiled.hh) owns the compiled program, search filters and native code.
+
+## Allocation
+
+Static byte matching needs no heap allocation. Dynamic matches hold up to
+eight user groups inline. Larger capture sets can require heap storage.
+For repeated byte searches, declare `rexc::bytes::Captures caps;` outside
+the loop and call `re->search(text, caps)`. Consume each borrowed result
+before reusing or destroying `caps`.
+
+The dynamic Thompson runner keeps 512 words of capture scratch on the stack
+(4 KiB on 64-bit systems). Larger banks and large-program worklists use
+heap storage. Apple Clang on ARM64 at `-O3 -fstack-usage` reported 4,576
+bytes for the simulation wrapper and 4,272 bytes for the separate execution
+frame. The old combined frame used 78,016 bytes. These figures exclude
+other callees such as the lazy cache.
+
+## Byte plans
+
+- **Static fallback.** The compiler limits both the number of eager DFA
+  states and the work spent on their character classes and active instructions.
+  When either budget runs out, the ordered Thompson program remains available.
+  The same path handles multiline anchors and programs above 256 instructions
+  or 32 captures. Each consuming instruction enqueues at most once at a
+  given position. All threads see the same input byte. For large programs
+  the compiler can therefore size the capture banks using the maximum
+  overlap of byte classes. Both banks together use four offsets per thread
+  per group, including group zero. See [compilation limits](../api.md#compilation-limits).
+- **Static search at runtime.** The [static search plans](../../include/rexc/detail/engine/static_search.hh)
+  specialize the frozen byte graph. For large alternatives of literals,
+  the first byte selects an ordered list of possible branches. A branch
+  may have a whole-word capture or a final greedy repeated byte. Alternatives
+  of fixed runs over the same class use a table from available length to
+  the first eligible branch. Both plans preserve source priority even when
+  a shorter branch precedes a longer one.
+- **Anchors and alternatives.** An end anchor after a leading class loop
+  and a fixed suffix allows verification from the end. A fixed anchored
+  prefix followed by a greedy class can use a direct literal comparison.
+  Static and dynamic searches share the [branch filters](../../include/rexc/detail/scan/branch_filter.hh)
+  and [bounded prefix scanner](../../include/rexc/detail/scan/choice_window.hh).
+  Constant evaluation can fall back to the ordered program for plans that
+  use SIMD or runtime library calls.
+- **Empty alternatives.** When the final choice at the root is an
+  unconditional empty branch and the preferred branch needs more bytes
+  than remain, search and prefix return the empty match immediately.
+  The minimum width is derived during lowering. Full matches retain
+  their end-of-input requirement.
+- **Static suffix search.** In an acyclic graph the compiler counts bytes
+  outside `0x80..0xbf` on each path. When all paths have the same count,
+  start with such a byte and end with a narrow set of such bytes, a reverse
+  scan from each candidate identifies its only possible start. Ordered
+  threads still verify every selected start and produce the captures.
+  A singleton suffix uses a byte search. The graph size bounds the reverse
+  scan even on malformed input. For a fixed pattern this keeps the work
+  linear in input length.
+- **Static UTF-8 lowering.** A fixed buffer holds the expanded byte expression
+  during constant evaluation. This avoids expanding the pattern twice.
+  Only the runtime adapter builds a map back to source offsets.
+
+## Full matches
+
+- **Full-match tests.** `test` uses a DFA with a transition table compressed
+  by character class. For word boundaries the DFA remembers whether the
+  previous byte was a word character. It resolves assertions using that bit
+  and the next byte, treating both input edges as non-word context. For short, fixed-width static patterns, the compiler
+  precomputes byte tests and capture positions. Straight-line patterns
+  consuming 1–32 bytes use the direct verifier for every operation and
+  omit the unused DFA table. For a leading byte class
+  followed by a repeated ASCII class, NEON, SSSE3 and Wasm SIMD128 paths validate 16
+  bytes at a time with two nibble lookups. Define `REXC_DISABLE_SIMD` to
+  disable this specialization.
+- **Anchored static captures.** A required start anchor rules out any
+  second result. Acyclic programs that require the end anchor can reject
+  inputs longer than the total number of consuming instructions. For an
+  anchored sequence of unrestricted bytes with a single unbounded loop,
+  the input length determines every capture boundary. The static and
+  dynamic engines share this [span calculation](../../include/rexc/detail/engine/span.hh)
+  and a [field scanner](../../include/rexc/detail/engine/chain.hh) for deterministic
+  repetitions. A field may end at a required disjoint delimiter. Ambiguous
+  boundaries retain the ordered matching path.
+
+## Runtime compilation
+
+- **Direct compilation.** For simple dynamic patterns, a bounded
+  [parser](../../include/rexc/detail/engine/direct.hh) tracks open groups on the stack
+  and skips the syntax tree, NFA and DFA. It accepts fixed sequences of up
+  to 64 bytes made of literals, contiguous byte ranges, exact byte repeats,
+  optional outer anchors and up to eight captures. It also handles a single
+  contiguous class with `+` or `*`. The source limit for this optimization
+  is 120 bytes. Other patterns use the general compiler.
+- **Large programs.** The parser groups long runs of literal bytes and
+  balances long dynamic concatenations and alternatives. Raw literals of
+  256 bytes or more use a Knuth–Morris–Pratt prefix table. Other dynamic
+  patterns above 256 instructions or 2,048 DFA states use the
+  [large-program matcher](../../include/rexc/detail/engine/large.hh). It checks
+  straight paths directly and runs branching paths with an explicit
+  worklist. Each instruction enters the closure at most once per position.
+
+## Dynamic planning
+
+Byte and Unicode programs share graph facts, mandatory witnesses and
+selection of keyword, token and ordered engines. The Unicode planner projects
+predicates onto ASCII only where a scalar fallback remains available. Byte
+width and adjacent-byte proofs apply only to byte programs.
+
+Capture-free byte scans select one of five families. Literal, class,
+multi-literal, anchored and direct scans retain their specialized kernels.
+The same dispatch handles existence checks, spans and capture results.
+A range keeps its own SIMD cursor so it can consume pending candidates
+without restarting the filter.
+
+The [planner](../../include/rexc/detail/compiler/planner.hh) separates three decisions.
+
+1. After byte lowering, `Analysis` walks the instruction edges once to record
+   splits, cycles, anchors and mandatory exits. For compact captures it
+   can walk unique predecessors through tag saves to prove a final byte
+   pair. Acyclic expressions anchored at both ends have a safe upper
+   bound given by the total number of byte instructions.
+2. A shared prefix can advance the candidate position. A mandatory
+   interior byte or suffix can reject a subject, but cannot generally
+   establish a start position. The prefilter preserves that distinction.
+3. `SearchEngine` holds one active search strategy in a variant.
+   The planner considers which operations a verifier covers, branching
+   cost and whether determinization produced a table. Full-match code,
+   capture extraction and the fallback program can coexist with a
+   search strategy. A failed speculative plan leaves the fallback available.
+
+Direct predicates and literal lists can finish before lowering. Compact
+literal lists and the dictionary trie share a strict syntax check.
+A compact list can verify the whole input directly, trying later branches
+if a shorter prefix wins the search. Pairs retain a separate batch scan.

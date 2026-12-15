@@ -6,7 +6,7 @@ mkdir -p build/headers
 
 # Timed adapters must compile against the public API. Only the separate
 # pressure oracle and generated trace builds inspect engine internals.
-for source in bench/*.cc bench/*/*.cc bench/*/*.hh; do
+for source in bench/*/*.cc bench/*/*.hh; do
   [[ $source == bench/pressure/reference.hh ]] && continue
   if grep -nE 'rexc/detail/|::(detail|impl)::|::(detail|impl);|REXC_DETAIL_' "$source"; then
     echo "Private engine dependency in $source" >&2

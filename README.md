@@ -3,11 +3,12 @@
 A header-only C++20 regex library for UTF-8 text and raw bytes. Compile a fixed pattern
 at build time or load one at runtime. Both APIs return views into the input.
 Unicode 16.0 is the default. Use [byte mode](docs/api.md#byte-mode) for binary data.
-See the [experimental engines](docs/implementation.md#experiments) for
+See the [experimental engines](docs/engine/jit.md#experiments) for
 specialized full matches and dictionary search.
 
 [Documentation](https://gen740.github.io/rexc/) · [API reference](docs/api.md) ·
 [Benchmarks](https://gen740.github.io/rexc/benchmarks/) ·
+[Run locally](bench/README.md) ·
 [CI](https://github.com/gen740/rexc/actions/workflows/ci.yml)
 
 ## Quick start
@@ -103,7 +104,6 @@ which backend is available and why native compilation might have fallen back.
 
 - [Engine and memory use](docs/implementation.md)
 - [Build, test and benchmark](docs/testing.md)
-- [Assembly analysis](docs/benchmarks/assembly.md)
 
 ## License
 

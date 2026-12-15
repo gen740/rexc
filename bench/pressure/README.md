@@ -25,7 +25,7 @@ HEADERS=build/pressure/current/include bash bench/pressure/run.sh
 Use the same driver from the current checkout for both builds.
 The December 15, 2026 matrix uses `b1b879d`. The December 14 baseline
 uses `4605b8a`. The comparison includes run skipping, capture prechecks,
-suffix scans and [capture boundary analysis](../../docs/implementation.md#deriving-captures-from-a-full-match).
+suffix scans and [capture boundary analysis](../../docs/engine/captures.md#deriving-captures-from-a-full-match).
 To publish both builds, copy
 `build/pressure/pressure.csv` and `build/pressure/baseline.csv` to
 `docs/benchmarks/pressure.csv` and `docs/benchmarks/pressure-before.csv`.
@@ -99,8 +99,8 @@ to detect replay after the transfer.
 
 ## Short captured matches at b1b879d
 
-Open the [ARM64 result](https://gen740.github.io/rexc/benchmarks/?case=split_tags&outcome=hit&n=24&cpu=arm64#stress)
-or the [Intel result](https://gen740.github.io/rexc/benchmarks/?case=split_tags&outcome=hit&n=24&cpu=x86-64#stress).
+Open `docs/benchmarks/index.html` locally. Under **Stress**, select
+`split_tags`, **Match** and size 24, then switch CPUs to compare results.
 For `split_tags` (`((a+?)(a+))+b`), the input at n = 24 is 25 copies
 of `a` followed by `b`. The three groups occupy byte ranges `[0,25)`,
 `[0,1)` and `[1,25)`. All seven engines returned equivalent results.
