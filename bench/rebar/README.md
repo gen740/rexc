@@ -1,5 +1,147 @@
 # External regex workloads
 
+## All 310 workloads
+
+The [complete report](../../docs/benchmarks/full.html) uses every non-test
+definition in the pinned tree. There are 360 definitions in total. The 50
+diagnostics under `test/` are separate from the original 50-case selection.
+No benchmark in this revision requires a backreference. The inventory
+checks for common backreference syntax so an upstream change requires
+review. Regular expressions in `opt/backtrack` stay in the comparison.
+
+Prepare the checkout and dependency paths as below, then run these commands
+from the repository root with Python 3.11 or newer.
+
+```sh
+python3 -B bench/rebar/full.py prepare
+bash bench/rebar/build.sh full
+python3 -B bench/rebar/check_full.py
+python3 -B bench/rebar/full.py run > build/full/latest.csv
+JOBS=4 python3 -B bench/rebar/static_time.py > build/full/static-time.csv
+```
+
+The [manifest](../../docs/benchmarks/full-cases.csv) records SHA-256 digests of
+the transformed expression and input, options and each engine's expected
+count. All bindings consume single expressions. For the 21 multi-pattern
+definitions they use an ordered alternation of non-capturing groups. This
+changes the task for native set engines, so keep those results separate.
+The remaining 289 cases cover 255 searches, 33 compilations and regex-redux.
+The adapter implements count, count-spans, count-captures, grep,
+grep-captures, compile and regex-redux. All four engines are attempted even
+where upstream publishes counts only for a subset.
+
+Each engine/case runs in a fresh process, with a fixed shuffle seed and a
+30-second wall limit for the entire process. A timed search sample is a
+batch average. The first batch doubles in length until at least one
+millisecond elapses. A compile sample measures construction, including JIT
+where enabled. Validation, scratch preparation and teardown are outside the
+compile timer. Each successful row has seven samples. The report uses their
+median. A wrong result, unsupported pattern, timeout or error removes only
+the affected engine. Each row compares valid results with rexc's reference
+count. A sole valid engine wins by default. The report separates these
+wins from head-to-head wins. Rows without a winner still count toward
+the denominator. Speedup divides the fastest eligible competitor time by the rexc
+time. It requires a valid result from both sides. The 2× card counts
+workloads where rexc takes at most half the fastest competitor time. Select a row for error details.
+These results come from local C++ bindings, not the upstream runner.
+
+### Static builds and searches
+
+[static_time.py](static_time.py) attempts all 310 cases separately for
+rexc static and CTRE. It requires CTRE in the comparison paths and a
+Unix-like host with Python's child CPU accounting. Use the same CXX and
+architecture flags as the dynamic run. Run timing suites sequentially.
+
+Each distinct generated C++20 translation unit is compiled to an object
+once at `-O3`. The build time is the compiler process tree's combined user
+and system CPU time. It includes header parsing, instantiation and code
+generation. Linking the common driver is separate. Workers build in
+parallel. This single observation per translation unit is sensitive to
+system load. Identical units share a SHA-256 identifier and build cost.
+The build timeout is 60 seconds of wall time per unit. The published Apple
+run used six workers. The Intel run used five workers with
+`ulimit -v 3500000` (KiB per process) for the static adapter. Diagnostics go to
+`build/full/templates/<unit>.log`. The CSV retains successful build costs
+even when validation disqualifies the result from both rankings.
+In the static build view, speedup is CTRE CPU time divided by rexc CPU
+time for each jointly validated workload. Values above one favor rexc. The two example cards show the largest absolute CPU time
+advantage for each engine in that group. Failures have no imputed time.
+
+The [static search adapter](static_search.hh) uses rexc/static.hh and
+ctre.hpp for byte input. Unicode uses rexc/unicode_static.hh with Unicode
+16.0 tables and ctre-unicode.hpp with UTF-8 input. Both engines compile
+the supplied pattern in the generated translation unit. Use
+`static_time.py --engine static` or `--engine ctre` for an isolated engine
+run. Filtering happens after shuffling to preserve the same relative order.
+The report labels large rejected patterns by input size or rule count.
+These labels describe the workload. Actual limits depend on the engine
+and compiler. Open a row to see any recorded diagnostic.
+
+A compiling expression can have different semantics. CTRE's default dot
+matches newlines. For patterns containing a dot with no caret, dollar or
+explicit dot-all flag the adapter uses its multiline option. Case folding
+uses the same inline flag on both sides. The 21 sets use the same ordered
+alternations as the dynamic run. [Regex-redux](static_redux.hh) builds
+the entire pipeline in one translation unit.
+
+After building, run both engines serially in shuffled order. The
+[driver](static_driver.cc) checks each workload's reference count, then
+checks all seven timed samples. The first batch doubles until it takes
+at least one millisecond. For compile-model rows, static search times
+measure the validation search on the supplied input. Static build times,
+static search times, runtime construction and runtime search have distinct
+units of work. Compare engines within one view.
+
+### Checking Unicode versions
+
+The pinned definitions supply several expected counts for three workloads
+on the complete Unicode scalar range. For `unicode/codepoints/letters-one`,
+`unicode/codepoints/letters-alt` and `wild/grapheme/codepoints`, the manifest
+uses Rebar's Unicode 16.0 counts for Rust regex as the reference for rexc.
+The other engines retain their upstream expectations. These rows are visible
+and excluded from the four-way ranking because the expectations differ.
+
+To check the byte offset and length of every match with ICU 76.1, run the
+following after preparing the inputs and building the full benchmark.
+
+```sh
+c++ -std=c++20 -O2 -Iinclude bench/rebar/check_unicode.cc \
+  $(pkg-config --cflags --libs icu-i18n) -o build/full/icu
+python3 -B bench/rebar/check_full.py --icu build/full/icu
+```
+
+For `letters-alt` the ICU oracle combines the five single-scalar alternatives
+into one class before repeating it 100 times. This avoids enumerating
+overlapping alternatives on an incomplete final run. rexc receives the
+original expression. The checker rejects other Unicode data versions.
+
+### Rendering the latest results
+
+Run the complete suite on each CPU from the same source tree. Confirm
+both machines produced the same `build/full/cases.csv` and copy it to
+`docs/benchmarks/full-cases.csv`. In that directory, save the full ARM64
+output as `latest.csv` and the full x86-64 output as `x86-latest.csv`.
+Save the two static runs alongside them as `static-time.csv` and
+`x86-static-time.csv`. Run `python3 -B bench/rebar/full_report.py` to
+generate `full.html`. Each workload dialog includes the exact regex from
+the manifest, with case folding shown separately. Sets use the combined
+ordered alternation. Regex-redux shows each step of the pipeline.
+When updating the manifest, run `python3 -B bench/rebar/full_report.py --refresh-patterns`
+after preparation and commit `patterns.json.gz` alongside the manifest.
+Ordinary report builds verify every pattern digest without the input corpora.
+The generator requires all 1,240 dynamic and 620 static records per CPU,
+including failures. The page links to all four input files.
+
+The [challenge set](gaps-cases.txt) and original 50 are filters on the
+same 310 measurements. Subset runs are useful for development only.
+The byte adapter uses `for_each_span` for whole matches and `for_each_match`
+with reusable storage for capture extraction. The Unicode capture adapter
+calls `participating_count()` on each match. It includes group zero and
+empty groups that participated in the match. Validation warms the compiled
+pattern and lazy tables before measurement.
+
+## Original byte-mode subset
+
 The [manifest](../../docs/benchmarks/external-cases.csv) lists 50 byte-mode
 definitions from [rebar at 463d00f](https://github.com/BurntSushi/rebar/tree/463d00f31887e84c38467805b9e3122c314b9521/benchmarks/definitions).
 The patterns, haystacks and aggregate expectations come from upstream.
@@ -87,9 +229,10 @@ build/rexc-klv < build/external/name-whitespace.klv
 - The selection in [suite.py](suite.py) is explicit. It emphasizes supported
   byte syntax. The selection excludes word boundaries and lazy quantifiers,
   which rexc now supports, as well as unsupported Unicode properties. Related variants have equal
-  weight. The 17 precompiled cases use identical syntax for CTRE and rexc.
-  The Mariomka email character class failed to compile with CTRE 3.11.0 and
-  remains in the dynamic group only. No static cases contribute to the
+  weight. The original chart uses 17 preselected
+  byte-mode cases with identical syntax. This list is fixed in `suite.py`.
+  The full report independently attempts every workload on each engine,
+  including Mariomka email, which CTRE 3.11.0 rejected on Apple Clang. No static cases contribute to the
   dynamic score. Vectorscan and std::regex remain in the microbenchmarks.
 - Every measured process checks the upstream aggregate, then times whole
   passes in batches of 1, 2, 4 and so on. The first batch lasting at least

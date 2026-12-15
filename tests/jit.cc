@@ -112,11 +112,9 @@ void dynamic_paths() {
   auto p = Compiler{pattern}.build();
   LazySearch::Resume resume;
   Capture hit;
-  assert(!LazySearch::search(p, input, 0, &hit, static_cast<HotLoops*>(nullptr),
-                             &resume));
-  assert(!hit && resume.pos > 2048 && resume.pos < input.size());
-  std::vector<size_t> scratch(4 * p.code.size());
-  execute(p, input, Mode::search, 0, scratch.data(), &hit, {}, &resume);
+  assert(LazySearch::search(p, input, 0, &hit, static_cast<HotLoops*>(nullptr),
+                            &resume));
+  assert(resume.pos == View::npos);
   assert(hit && hit->data() == input.data() + 2048 &&
          hit->size() == input.size() - 2048);
   compare(pattern, input);
@@ -249,10 +247,18 @@ int main() {
   // Interleave page publication and reuse while a previously returned
   // regex is executing on other threads.
   auto keep = rexc::compile("keep-alive");
+  auto shared = rexc::compile("([ab]{1,80}://[a-z]+)");
+  assert(shared);
   std::array<std::thread, 4> threads;
   for (auto& t : threads)
     t = std::thread([&] {
       for (int i = 0; i < 200; ++i) {
+        int count = 0;
+        shared->for_each_span("a://b bb://ac", [&](auto v) {
+          assert(v == (count++ ? "bb://ac" : "a://b"));
+          assert(shared->search(" b://a")[1] == "b://a");
+        });
+        assert(count == 2);
         auto s = std::to_string(i) + "-status";
         auto r = rexc::compile(s);
         assert(r && r->test(s) && !r->test("keep-alive"));

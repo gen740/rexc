@@ -11,7 +11,10 @@ def insert(file, *changes):
     path = root / "detail" / file
     code = path.read_text()
     for needle, replacement in changes:
-        assert code.count(needle) == 1, (file, needle)
+        # Mixed byte/scalar programs also copy delayed scalar threads.
+        expected = 2 if (file == "large.hh" and "cursor.delay" in code
+                         and needle.startswith("std::copy_n")) else 1
+        assert code.count(needle) == expected, (file, needle)
         code = code.replace(needle, replacement)
     path.write_text(code)
 

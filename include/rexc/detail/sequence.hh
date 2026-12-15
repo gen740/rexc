@@ -79,6 +79,59 @@ struct Candidate {
   }
 };
 
+// A nonempty run on each side of a singleton delimiter. The left
+// predicate excludes that delimiter so no earlier start can cross it.
+struct Separator {
+  int byte = -1;
+  Bits left, right;
+
+  void build(const Program& p) {
+    int pc = p.entry;
+    auto skip = [&] {
+      while (p.code[pc].op == Op::save) pc = p.code[pc].b;
+    };
+    auto run = [&](Bits& set) {
+      skip();
+      auto end = Candidate::plus(p, pc);
+      if (end < 0) return false;
+      set = p.sets[p.code[pc].a];
+      pc = end;
+      skip();
+      return true;
+    };
+    if (!run(left)) return;
+    auto n = p.code[pc];
+    if (n.op != Op::byte) return;
+    Interval r(p.sets[n.a]);
+    if (r.lo != r.hi || left.has(r.lo)) return;
+    pc = n.b;
+    if (run(right) && !pc) byte = r.lo;
+  }
+
+  template <bool Exists, class F>
+  bool each(View s, F emit) const {
+    size_t start = 0;
+    for (size_t i = 1; i < s.size();) {
+      i = sparse_byte(s, i, char(byte));
+      if (i == View::npos || i + 1 == s.size()) break;
+      if (i > start && left.has(static_cast<unsigned char>(s[i - 1])) &&
+          right.has(static_cast<unsigned char>(s[i + 1]))) {
+        if constexpr (Exists) return true;
+        auto first = i - 1;
+        while (first > start &&
+               left.has(static_cast<unsigned char>(s[first - 1])))
+          --first;
+        i += 2;
+        while (i < s.size() && right.has(static_cast<unsigned char>(s[i]))) ++i;
+        emit(s.substr(first, i - first));
+        start = i;
+      } else
+        ++i;
+    }
+    return false;
+  }
+};
+
 // A fixed prefix followed by a repeated, captured byte and an end anchor.
 // When the last prefix byte cannot be in the loop, the maximal trailing
 // run determines a unique alignment, even for an unanchored search.

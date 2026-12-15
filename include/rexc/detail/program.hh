@@ -73,20 +73,31 @@ struct Row {
 // Group zero always names the whole input. The parser checks the bound
 // before appending both in the direct and general paths.
 struct Names {
-  std::array<Name, 33> entries{};
+  static constexpr size_t compact = 33;
+  static constexpr size_t capacity = 257;
+  std::array<Name, compact> entries{};
+  std::vector<Name> extra{};
   size_t count = 1;
 
   constexpr size_t size() const { return count; }
 
   constexpr const Name* begin() const { return entries.data(); }
 
-  constexpr const Name* end() const { return begin() + count; }
+  constexpr Name& operator[](size_t i) {
+    return i < compact ? entries[i] : extra[i - compact];
+  }
 
-  constexpr Name operator[](size_t i) const { return entries[i]; }
+  constexpr Name operator[](size_t i) const {
+    return i < compact ? entries[i] : extra[i - compact];
+  }
 
   constexpr void push_back(Name name) {
-    if (count >= entries.size()) throw Error{0, "capture limit exceeded"};
-    entries[count++] = name;
+    if (count >= capacity) throw Error{0, "capture limit exceeded"};
+    if (count < compact)
+      entries[count] = name;
+    else
+      extra.push_back(name);
+    ++count;
   }
 };
 
@@ -97,6 +108,7 @@ struct Program {
   int entry = 0;
   bool straight = true;
   int run_set = -1;
+  size_t min_bytes = 0;
   size_t minimum = 0;
   size_t length = 0;
   std::array<unsigned char, 256> classes{};
@@ -112,6 +124,25 @@ constexpr bool letter(int c) {
 }
 
 constexpr bool word(int c) { return digit(c) || letter(c); }
+
+// Refine the byte partition with each predicate. Two distinct ranges
+// share a column when every instruction and word boundary agrees.
+constexpr int partition_bytes(auto& classes, const auto& sets, int alphabet,
+                              bool boundary, int capacity) {
+  for (int i = 0; i < alphabet; ++i) classes[i] = boundary && word(i);
+  int count = 1 + int(boundary);
+  for (auto& set : sets) {
+    int ids[512]{};
+    count = 0;
+    for (int i = 0; i < alphabet; ++i) {
+      auto& id = ids[2 * classes[i] + set.has(i)];
+      if (!id) id = ++count;
+      classes[i] = static_cast<unsigned char>(id - 1);
+    }
+    if (count > capacity) return 0;
+  }
+  return count;
+}
 
 }  // namespace detail
 }  // namespace rexc

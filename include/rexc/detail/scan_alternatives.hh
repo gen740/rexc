@@ -1,4 +1,6 @@
 #pragma once
+#include <cstring>
+
 #include "scan_class.hh"
 
 namespace rexc::detail {
@@ -18,16 +20,18 @@ struct Alternatives {
   Bits trailing{};
   bool extended = false;
 
-  constexpr bool collect(const auto& p, int pc) {
+  constexpr bool collect(const auto& p, int pc, bool captured) {
     auto n = p.code[pc];
     // A backward edge in the lowered graph is a repetition. Following it
     // here could revisit this split without consuming a byte.
     if (n.op == Op::alt)
-      return n.a < pc && n.b < pc && collect(p, n.a) && collect(p, n.b);
+      return n.a < pc && n.b < pc && collect(p, n.a, captured) &&
+             collect(p, n.b, captured);
     auto first = used;
     bool has_tail = false;
     while (pc) {
       n = p.code[pc];
+      if (captured && n.op == Op::save && n.a == 3 && !n.b) break;
       if (n.op != Op::byte || used >= std::size(bytes)) return false;
       auto branch = p.code[n.b];
       if (branch.op == Op::alt && branch.b == 0) {
@@ -44,6 +48,7 @@ struct Alternatives {
       bytes[used++] = static_cast<char>(range.lo);
       pc = n.b;
     }
+    if (captured && !pc) return false;
     if (size_t(count) >= std::size(lengths) || used - first > UINT8_MAX ||
         used == first || (count && extended != has_tail))
       return false;
@@ -63,9 +68,24 @@ struct Alternatives {
     std::uint8_t initial[16]{};
     int base = -1;
     bool ready = false, capitals = false;
+    size_t offset = 0, gap = 1;
 
     constexpr void build(const Alternatives& a) {
       if (size_t(a.count) > std::size(offsets)) return;
+      // If every branch starts with two scalars of the same UTF-8
+      // width, their final bytes discriminate better than lead bytes.
+      size_t step = 0;
+      for (int i = 0; i < a.count; ++i) {
+        auto x = static_cast<unsigned char>(a.bytes[step]);
+        size_t w = x >= 224 && x < 240 ? 3 : x >= 194 && x < 224 ? 2 : 0;
+        if (!w || (i && w != gap) || a.lengths[i] < 2 * w) {
+          gap = 1;
+          break;
+        }
+        gap = w;
+        step += a.lengths[i];
+      }
+      this->offset = gap - 1;
       capitals = true;
       int offset = 0;
       for (int i = 0; i < a.count; ++i) {
@@ -73,7 +93,8 @@ struct Alternatives {
         capitals &= a.bytes[offset] >= 'A' && a.bytes[offset] <= 'Z';
         offsets[i] = offset;
         for (int j = 0; j < 2; ++j) {
-          auto b = static_cast<unsigned char>(a.bytes[offset + j]);
+          auto b = static_cast<unsigned char>(
+              a.bytes[offset + this->offset + j * gap]);
           low[j][b & 15] |= 1u << i;
           high[j][b >> 4] |= 1u << i;
         }
@@ -165,10 +186,10 @@ struct Alternatives {
     }
 
     // Both loads are in bounds when there are at least width + 1 bytes.
-    auto candidates(const char* p, std::uint8_t* bits) const {
+    auto candidates(const char* p, std::uint8_t* bits, size_t gap = 1) const {
 #ifdef REXC_DETAIL_NEON
       auto lookup = [&](int j) {
-        auto x = vld1q_u8(reinterpret_cast<const std::uint8_t*>(p + j));
+        auto x = vld1q_u8(reinterpret_cast<const std::uint8_t*>(p + j * gap));
         auto l = vqtbl1q_u8(vld1q_u8(low[j]), vandq_u8(x, vdupq_n_u8(15)));
         auto h = vqtbl1q_u8(vld1q_u8(high[j]), vshrq_n_u8(x, 4));
         return vandq_u8(l, h);
@@ -183,7 +204,7 @@ struct Alternatives {
       if (mask) vst1q_u8(bits, hits);
 #elif defined(REXC_DETAIL_WASM)
       auto lookup = [&](int j) {
-        auto x = wasm_v128_load(p + j);
+        auto x = wasm_v128_load(p + j * gap);
         auto l = wasm_i8x16_swizzle(wasm_v128_load(low[j]),
                                     wasm_v128_and(x, wasm_i8x16_splat(15)));
         auto h =
@@ -200,7 +221,8 @@ struct Alternatives {
             _mm_loadu_si128(reinterpret_cast<const __m128i*>(t)));
       };
       auto lookup = [&](int j) {
-        auto x = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p + j));
+        auto x =
+            _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p + j * gap));
         auto m = _mm256_set1_epi8(15);
         auto l = _mm256_shuffle_epi8(table(low[j]), _mm256_and_si256(x, m));
         auto h = _mm256_shuffle_epi8(
@@ -213,7 +235,7 @@ struct Alternatives {
       if (mask) _mm256_storeu_si256(reinterpret_cast<__m256i*>(bits), hits);
 #else
       auto lookup = [&](int j) {
-        auto x = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + j));
+        auto x = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + j * gap));
         auto m = _mm_set1_epi8(15);
         auto l = _mm_shuffle_epi8(
             _mm_loadu_si128(reinterpret_cast<const __m128i*>(low[j])),
@@ -259,11 +281,16 @@ struct Alternatives {
   Alternatives() = default;
 
   constexpr explicit Alternatives(const auto& p) {
-    if (p.names.size() != 1 || p.code[p.entry].op != Op::alt ||
-        !collect(p, p.entry))
-      count = 0;
+    if (p.names.size() == 1) build(p, p.entry, false);
+  }
+
+  constexpr void build(const auto& p, int entry, bool captured) {
+    if (p.code[entry].op != Op::alt || !collect(p, entry, captured)) count = 0;
     if (count && !common) {
       starts = Starts(first_bytes);
+      if (static_cast<unsigned char>(bytes[0]) >= 194 && count >= 3 &&
+          count <= 8)
+        starts = Starts{};
       // A single common initial or just two branches need no tables.
       if (starts.b >= 0 && count > 2) starts = Starts{};
       if (starts.a < 0) filter.build(*this);
@@ -330,11 +357,45 @@ struct Alternatives {
   }
 #endif
 
+#ifdef REXC_DETAIL_NEON
+  View two_prefixes(View text, size_t start) const {
+    auto pair = [](const char* p) {
+      std::uint16_t x;
+      std::memcpy(&x, p, 2);
+      return vdupq_n_u16(x);
+    };
+    auto a = pair(bytes), b = pair(bytes + lengths[0]);
+    auto candidates = [&](const std::uint8_t* p) {
+      auto x = vreinterpretq_u16_u8(vld1q_u8(p));
+      return vorrq_u16(vceqq_u16(x, a), vceqq_u16(x, b));
+    };
+    for (; text.size() - start > 32; start += 32) {
+      auto p = reinterpret_cast<const std::uint8_t*>(text.data() + start);
+      auto e = candidates(p), o = candidates(p + 1), u = candidates(p + 16),
+           v = candidates(p + 17);
+      if (!vmaxvq_u16(vorrq_u16(vorrq_u16(e, o), vorrq_u16(u, v)))) continue;
+      auto lanes = [](uint16x8_t x, uint16x8_t y) {
+        auto z = vbslq_u16(vdupq_n_u16(255), x, y);
+        return vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(z, 4)), 0);
+      };
+      for (int half = 0; half < 2; ++half) {
+        auto bits = (half ? lanes(u, v) : lanes(e, o)) & 0x1111111111111111ULL;
+        for (; bits; bits &= bits - 1) {
+          size_t pos = start + half * 16 + std::countr_zero(bits) / 4;
+          int rank = text[pos] != bytes[0];
+          auto hit = verify(text.substr(pos), rank, rank ? lengths[0] : 0);
+          if (!hit.empty()) return hit;
+        }
+      }
+    }
+    return by_first(text, start);
+  }
+#endif
   constexpr View search(View text, size_t start) const {
     if (!common) {
       if (start >= text.size()) return {};
       if (!std::is_constant_evaluated() && starts.a >= 0) {
-#if defined(REXC_DETAIL_AVX2)
+#if defined(REXC_DETAIL_AVX2) || defined(REXC_DETAIL_NEON)
         if (starts.b >= 0 && lengths[0] >= 2 && lengths[1] >= 2 &&
             text.size() - start > 64)
           return two_prefixes(text, start);
@@ -356,13 +417,15 @@ struct Alternatives {
       if (!std::is_constant_evaluated() && filter.ready) {
         constexpr auto width = PrefixFilter::width;
         if (filter.capitals) start = filter.skip_lower(text, start);
-        for (; text.size() - start > width; start += width) {
+        for (; text.size() - start >= width + filter.offset + filter.gap;
+             start += width) {
           if (filter.base >= 0) {
             start = filter.skip_pairs(text, start);
             if (text.size() - start <= width) break;
           }
           std::uint8_t bits[width]{};
-          auto mask = filter.candidates(text.data() + start, bits);
+          auto mask = filter.candidates(text.data() + start + filter.offset,
+                                        bits, filter.gap);
           while (mask) {
             auto lane = std::countr_zero(mask);
 #ifdef REXC_DETAIL_NEON

@@ -78,7 +78,26 @@ struct LiteralCursor {
           return i;
       }
       start = std::max(start, resume);
-      if (start > last || last - start < 63) return s.find(word, start);
+      if (start > last) return View::npos;
+      if (last - start < 63) {
+        if (last - start >= 31) {
+          auto eq = [&](size_t k) {
+            return _mm256_cmpeq_epi8(
+                _mm256_loadu_si256(
+                    reinterpret_cast<const __m256i*>(s.data() + start + k)),
+                _mm256_set1_epi8(word[k]));
+          };
+          auto candidates =
+              unsigned(_mm256_movemask_epi8(_mm256_and_si256(eq(0), eq(gap))));
+          for (; candidates; candidates &= candidates - 1) {
+            auto at = start + std::countr_zero(candidates);
+            if (s.substr(at, word.size()) == word) return at;
+          }
+          start += 32;
+          if (start > last) return View::npos;
+        }
+        return s.find(word, start);
+      }
       auto mask = [&](const char* p) {
         auto eq = [&](size_t i) {
           return _mm256_cmpeq_epi8(
@@ -102,6 +121,7 @@ struct LiteralCursor {
   }
 #endif
 
+  template <bool Fold = false>
   size_t next(View s, size_t start, const char* word) {
 #if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_AVX2)
 #ifdef REXC_DETAIL_NEON
@@ -122,7 +142,9 @@ struct LiteralCursor {
 #ifdef REXC_DETAIL_NEON
       auto ptr = reinterpret_cast<const std::uint8_t*>(s.data() + start);
       auto eq = [&](int j) {
-        return vceqq_u8(vld1q_u8(ptr + j), vdupq_n_u8(word[j]));
+        auto v = vld1q_u8(ptr + j);
+        if constexpr (Fold) v = vorrq_u8(v, vdupq_n_u8(32));
+        return vceqq_u8(v, vdupq_n_u8(word[j]));
       };
       auto matches = vandq_u8(vandq_u8(eq(0), eq(1)), eq(2));
       bits =
@@ -132,10 +154,10 @@ struct LiteralCursor {
           0x1111111111111111ULL;
 #else
       auto eq = [&](int j) {
-        return _mm256_cmpeq_epi8(
-            _mm256_loadu_si256(
-                reinterpret_cast<const __m256i*>(s.data() + start + j)),
-            _mm256_set1_epi8(word[j]));
+        auto v = _mm256_loadu_si256(
+            reinterpret_cast<const __m256i*>(s.data() + start + j));
+        if constexpr (Fold) v = _mm256_or_si256(v, _mm256_set1_epi8(32));
+        return _mm256_cmpeq_epi8(v, _mm256_set1_epi8(word[j]));
       };
       auto matches = _mm256_and_si256(_mm256_and_si256(eq(0), eq(1)), eq(2));
       bits = unsigned(_mm256_movemask_epi8(matches));
@@ -143,6 +165,13 @@ struct LiteralCursor {
       resume = start + width;
     }
 #endif
+    if constexpr (Fold) {
+      for (; s.size() - start >= 3; ++start)
+        if ((s[start] | 32) == word[0] && (s[start + 1] | 32) == word[1] &&
+            (s[start + 2] | 32) == word[2])
+          return start;
+      return View::npos;
+    }
     return s.find(View(word, 3), start);
   }
 };

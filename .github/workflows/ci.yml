@@ -19,6 +19,10 @@ jobs:
         with:
           python-version: "3.12"
       - run: python3 tests/fowler.py
+      - name: Check standalone public headers
+        env:
+          CXX: ${{ matrix.cxx }}
+        run: bash tests/headers.sh
       - name: Configure
         env:
           CXX: ${{ matrix.cxx }}
@@ -64,7 +68,8 @@ jobs:
       - name: Validate benchmark snapshots
         run: |
           python3 -B bench/comparison/report.py
-          git diff --exit-code -- docs/benchmarks/index.html docs/benchmarks/v0.1.0.html
+          python3 -B bench/rebar/full_report.py
+          git diff --exit-code -- docs/benchmarks/index.html docs/benchmarks/v0.1.0.html docs/benchmarks/full.html docs/benchmarks/latest.csv docs/benchmarks/x86-latest.csv
       - name: Render documentation, check links and run the C++ examples
         run: |
           python3 -m pip install -r tools/requirements.txt

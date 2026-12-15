@@ -1,9 +1,20 @@
 # API reference
 
-Compile with C++20. Include [`<rexc/rexc.hh>`](../include/rexc/rexc.hh)
-for both static and dynamic patterns. If you only use fixed patterns,
-[`<rexc/static.hh>`](../include/rexc/static.hh) skips the runtime compiler
-wrapper and JIT headers. Both headers provide the same static API.
+Compile with C++20. Pick the narrowest header that provides the APIs you use.
+
+| Patterns | Byte strings | Lightweight UTF-8 |
+| --- | --- | --- |
+| Fixed at build time | [`<rexc/static.hh>`](../include/rexc/static.hh) | [`<rexc/utf8_static.hh>`](../include/rexc/utf8_static.hh) |
+| Supplied at runtime | [`<rexc/dynamic.hh>`](../include/rexc/dynamic.hh) | [`<rexc/utf8_dynamic.hh>`](../include/rexc/utf8_dynamic.hh) |
+| Both | [`<rexc/rexc.hh>`](../include/rexc/rexc.hh) | [`<rexc/utf8.hh>`](../include/rexc/utf8.hh) |
+
+Unicode 16.0 properties and case folding are available separately in
+[`<rexc/unicode_static.hh>`](../include/rexc/unicode_static.hh) for fixed patterns
+and [`<rexc/unicode.hh>`](../include/rexc/unicode.hh) for runtime patterns.
+
+Static headers skip the runtime compiler wrapper and JIT. Dynamic headers
+skip the frozen static plan and template API. Both share the parser,
+matching primitives and free functions.
 
 All inputs are `std::string_view` values. Offsets and lengths count bytes.
 
@@ -42,7 +53,7 @@ continues with the portable backend.
 
 ```cpp
 #include <iostream>
-#include <rexc/rexc.hh>
+#include <rexc/dynamic.hh>
 
 int main(int argc, char** argv) {
   if (argc != 3) return 2;
@@ -96,7 +107,7 @@ either kind of expression. A search offset past the end yields no match.
 A successful empty capture and a missing capture are distinct.
 
 ```cpp
-#include <rexc/rexc.hh>
+#include <rexc/static.hh>
 
 int main() {
   constexpr auto fields = rexc::regex<"(?<first>a)?(?<second>b*)">;
@@ -117,7 +128,7 @@ when you reuse or destroy `caps`. Each concurrent search needs its own
 scratch object.
 
 ```cpp
-#include <rexc/rexc.hh>
+#include <rexc/dynamic.hh>
 
 int main() {
   auto re = rexc::compile("(a)(b)(c)(d)(e)(f)(g)(h)(?<tail>i+)");
@@ -127,6 +138,38 @@ int main() {
     auto m = re->search(text, caps);
     if (!m || !m["tail"]) return 1;
   }
+}
+```
+
+### Visiting dynamic matches
+
+Use `re.contains(text)` for a boolean substring search with either
+`rexc::Regex` or `rexc::unicode::Regex`. It returns the same result as `bool(re.search(text))`.
+`re.test(text)` checks the entire input.
+
+The byte-mode `rexc::Regex` also offers two callbacks. Both return `void`
+and visit the same non-overlapping matches as `find_all`.
+
+- `re.for_each_span(text, emit)` calls `emit(std::string_view)` once per
+  whole match. Use this for counting or collecting views. Eligible search
+  plans can skip capture tracking. A saved view borrows the input.
+- `re.for_each_match(text, caps, emit)` passes a match to `emit` and can
+  reuse a `rexc::Captures` buffer across inputs. Consume the groups inside
+  the callback. Save individual string views if needed later. Use a
+  separate buffer for nested or concurrent calls.
+
+```cpp
+#include <rexc/dynamic.hh>
+
+int main() {
+  auto re = rexc::compile(R"((\w+)=(\d+))");
+  if (!re) return 1;
+  std::size_t bytes = 0;
+  re->for_each_span("x=3 y=12", [&](auto v) { bytes += v.size(); });
+  rexc::Captures caps;
+  std::string_view last;
+  re->for_each_match("x=3 y=12", caps, [&](const auto& m) { last = *m[2]; });
+  return bytes == 7 && last == "12" ? 0 : 1;
 }
 ```
 
@@ -150,6 +193,9 @@ Use `a|b` for alternation and `ab` for concatenation.
 
 | Syntax | Meaning |
 | --- | --- |
+| `(?s)` | Let dot match LF |
+| `(?m)` | Also match line boundaries at LF |
+| `(?x)` | Ignore whitespace and `#` comments between terms |
 | `(?i)` | Ignore ASCII case from this point to the end of the enclosing group or pattern |
 | `(?i:...)` | Ignore ASCII case inside this non-capturing group |
 | `\b` | Word boundary between a `\w` byte and a non-word byte or input edge. Inside a class it matches backspace. |
@@ -163,7 +209,7 @@ Use `a|b` for alternation and `ab` for concatenation.
 | `\n`, `\r`, `\t`, `\0` | LF, CR, tab, and NUL |
 | `\.`, `\*` | Examples of escaped punctuation |
 | `ab` | Concatenation |
-| `(...)`, `(?:...)`, `(?<name>...)` | Capturing, non-capturing, and named groups |
+| `(...)`, `(?:...)`, `(?<name>...)`, `(?P<name>...)` | Capturing, non-capturing, and named groups |
 | `*`, `+`, `?`, `{n}`, `{n,}`, `{n,m}` | Greedy repetition |
 | `*?`, `+?`, `??`, `{n,}?`, `{n,m}?` | Lazy repetition |
 
@@ -172,19 +218,34 @@ For example, `a(?i:b)c` matches `aBc` and rejects `aBC`. The unscoped
 boundaries against the original input, so `\bword` cannot match inside
 `sword` even if the search starts at offset 1.
 
-Backreferences, lookahead, lookbehind, and Unicode character
-properties are unsupported.
+Backreferences, lookahead and lookbehind are unsupported. The byte and
+lightweight UTF-8 APIs use ASCII classes. The [Unicode API](#unicode-properties)
+adds property tables for dynamic expressions.
 
 ### Compilation limits
 
-A pattern can have up to 32 capture groups and 63 levels of nested parentheses.
+Both compilers allow up to 63 levels of nested parentheses.
 
 | Resource | Static | Dynamic |
 | --- | ---: | ---: |
-| Syntax nodes | 256 | 32,768 |
-| Instructions including accept | 256 | 16,384 |
-| DFA states | 512 | 2,048 before fallback |
+| Capture groups, excluding group zero | 256 | 256 |
+| Syntax nodes | 4,096 | 32,768 |
+| Instructions including accept | 2,048 | 16,384 |
+| Eager DFA states | 512 before fallback | 2,048 before fallback |
 | Lowering steps | 4,095 | 65,535 |
+
+For static programs above 256 instructions or 32 captures, the compiler
+bounds the number of simultaneous threads by counting byte instructions
+that can match the same byte. The maximum count times `captures + 1`
+must fit in 8,448 entries. A pattern can hit this storage limit before
+reaching either individual limit.
+
+Multiline anchors, larger programs and DFA budget exhaustion can use the
+ordered instruction stream built at compile time. C++ constant evaluation
+limits apply separately to pattern construction and to each constexpr
+match. For instance, 256 adjacent empty captures followed by `a+` can
+exceed Clang's default call depth during a constexpr match even when
+the pattern compiles and matches at runtime.
 
 For both APIs, a greedy byte-class star followed by 6–64 mandatory byte
 classes without captures uses a fixed-size history plan. This avoids
@@ -192,10 +253,18 @@ DFA state expansion for patterns such as `[ab]*a[ab]{16}`.
 
 Dynamic patterns such as `a{256}` use the large-program matcher when they
 outgrow the compact instruction graph. Reaching the dynamic DFA state limit
-also selects this matcher. Long raw byte literals without regex syntax
+also selects this matcher. Eligible searches can build a separate lazy
+cache of up to 8,191 states per direction. Copies of the compiled pattern
+share that cache. [Bidirectional search](implementation.md#bidirectional-span-search)
+describes allocation and fallback behavior.
+
+Long raw byte literals without regex syntax
 bypass both limits and use a linear substring index. For example, a 64 KiB
 literal is valid. Repetitions and embedded literals still count toward the
-expanded instruction budget.
+expanded instruction budget. Large alternations of nonempty plain
+literals can instead use an ordered trie for patterns up to 8 MiB.
+More than 32 groups select the dynamic worklist matcher. Its scratch
+space grows with the product of instruction and capture counts.
 
 For dynamic patterns, `error().offset` gives the byte offset of a syntax or
 resource-limit error and `error().detail` explains the cause. Static patterns
@@ -234,7 +303,8 @@ int main() {
   subject once per traversal, yielding no matches on malformed input.
 - `\xHH` denotes U+0000 through U+00FF. Word boundaries and shorthand
   classes use ASCII rules. No Unicode properties, normalization, grapheme
-  clusters, inline folding, named classes or set escapes inside brackets.
+  clusters, inline folding or named classes. Shorthand sets work inside
+  brackets. Both scoped and unscoped `s` and `m` flags are supported.
   The expansion is capped at 16 KiB and 256 intervals per class. The
   ordinary compiler's instruction and state limits still apply.
 
@@ -258,3 +328,78 @@ when a plan is unavailable. See the [measurements](implementation.md#experiments
   of at least three bytes each. `find(text)` returns the earliest byte
   offset or `std::string_view::npos`. Both Dictionary and ChunkDfa
   require little-endian AArch64 NEON or SSSE3 enabled at compile time.
+
+## Unicode properties
+
+### Fixed patterns
+
+```cpp
+#include <rexc/unicode_static.hh>
+
+int main() {
+  constexpr auto word = rexc::unicode::regex<R"(\b(?<token>\pL+)\b)">;
+  static_assert(word.search("!猫β").group<"token">() == "猫β");
+}
+```
+
+`rexc::unicode::regex<P>` supports `match`, `prefix`, `search`, `search_from`,
+`find_all`, `capture_count`, `test` and the predicate call operator.
+A match supports boolean conversion, `view()`, optional lookup by index
+or name, and `group<I>()` or `group<"name">()`. Group zero is the whole
+match. Views refer to the original input. An unmatched optional group
+returns an empty view from `group` and `std::nullopt` from `operator[]`.
+
+The compiler freezes the ordered instruction graph and property intervals.
+Search uses fixed storage with a maximum of 65,536 `size_t` words per
+call. Larger scratch requirements produce a compile error. The compiler's
+constant evaluation budget can also limit large expressions. Byte and
+lightweight UTF-8 headers do not load the Unicode database.
+Use the lightweight UTF-8 API when you require whole-subject validation.
+The property matcher skips malformed bytes during scalar search. An
+explicit raw byte class can consume them.
+
+### Runtime patterns
+
+Include [unicode.hh](../include/rexc/unicode.hh) for dynamic UTF-8 matching
+with Unicode 16.0 properties. Matching returns byte spans into the original
+input. Keep that input alive while reading a match.
+
+```cpp
+#include <cassert>
+#include <rexc/unicode.hh>
+
+int main() {
+  auto re = rexc::unicode::compile(R"((?<name>\p{Greek}+)\s+(\d+))");
+  assert(re);
+  auto m = re->search("ID αβ １２");
+  assert(m && m["name"] == "αβ" && m[2] == "１２");
+}
+```
+
+- `compile` returns a `Result` with boolean conversion, `operator*`,
+  `operator->` and `error()`. A `Regex` offers `test`, `operator()`, `match`,
+  `prefix`, `search`, `contains`, `search_from`, `find_all` and `capture_count`.
+- `for_each_span(text, emit)` passes each matching `std::string_view` to
+  `emit`. `for_each_match(text, emit)` passes a match with captures. Both
+  follow `find_all` order and return `void`.
+  A `Match` offers boolean conversion, `view()` and optional captures
+  by number or name. `m.participating_count()` returns the number of matched
+  groups including group zero. It counts empty captures, skips groups on
+  untaken branches and returns zero on a failed match. For example, matching
+  `(a)?(b*)` against empty input gives two participating groups, zero and two.
+  Iteration reuses scratch storage.
+- Use `\pL`, `\p{Lu}`, `\p{Letter}`, `\p{Cyrillic}` and `\P{Nd}` for categories,
+  scripts and their complements. The tables also include `Alphabetic`,
+  `Lowercase`, `Uppercase`, `White_Space`, `Math`, `Extended_Pictographic`
+  and grapheme break values such as `gcb=Extend`. Class expressions support
+  intersection (`&&`) and subtraction (`--`).
+- Dot and ranges operate on scalar values. `\w`, `\d`, `\s` and `\b` use
+  Unicode membership. `(?i)` uses simple case folding. Normalization,
+  multi-scalar case folding and automatic grapheme segmentation are absent.
+- Invalid bytes cannot satisfy a scalar class. Search can resume after them.
+  Use `(?-u:[\x80-\xFF])` or `(?-u:.)` for one raw byte class or dot.
+  With these atoms, offsets and empty-match advancement can fall inside a
+  scalar. Otherwise `search_from` skips continuation bytes at its start.
+- The portable scalar matcher may allocate working storage. The generated
+  [tables](../include/rexc/detail/unicode_data.hh) have a separate
+  [Unicode license](../include/rexc/detail/UNICODE-LICENSE.txt).

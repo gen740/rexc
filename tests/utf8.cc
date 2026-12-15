@@ -12,7 +12,33 @@ static_assert(u::regex<".">.test("🦊"));
 static_assert(u::regex<"狐+">.match("狐狐"));
 static_assert(u::regex<"(?<a>.)">.search("猫").group<"a">() == "猫");
 
+static_assert(u::regex<"(?s:.).">.test("\n狐"));
+static_assert(!u::regex<"(?s:.).">.test("狐\n"));
+static_assert(u::regex<"(?m)^.$">.search("xx\n猫\ny").view() == "猫");
+static_assert(u::regex<R"([\d狐]+)">.test("2狐"));
+static_assert(u::regex<R"([^\W]+)">.test("abc"));
+static_assert(!u::regex<R"([^\W]+)">.test("狐"));
+
 int main() {
+  // Variable byte width with a fixed number of scalar values. A later
+  // candidate can overlap a failed earlier attempt or a previous suffix.
+  constexpr auto fixed = u::regex<"a(.{20})[x猫]">;
+  std::string payload;
+  for (int i = 0; i < 5; ++i) payload += "a¢猫🦊";
+  auto long_text = "aa" + payload + "猫a" + payload + "x";
+  auto dynamic = u::compile("a(.{20})[x猫]", rexc::Backend::portable);
+  assert(dynamic);
+  for (size_t i = 0; i <= long_text.size() + 1; ++i) {
+    auto got = fixed.search_from(long_text, i);
+    auto expected = dynamic->search_from(long_text, i);
+    assert(got[0] == expected[0] && got[1] == expected[1]);
+    if (got) {
+      assert(got.view().data() == expected.view().data());
+      assert(got[1]->data() == expected[1]->data());
+    }
+  }
+  assert(fixed.search(long_text).view().data() == long_text.data() + 1);
+  assert(fixed.search(long_text)[1] == payload);
   auto dot = u::compile(".");
   assert(dot);
   auto text = "A¢あ🦊\n猫"sv;

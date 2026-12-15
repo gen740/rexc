@@ -13,7 +13,9 @@ specialized full matches and dictionary search.
 ## Quick start
 
 Add `include/` to your compiler's include path. The library needs no third-party
-dependencies. Save the following program as `example.cc`.
+dependencies. Include `<rexc/static.hh>` for compile-time patterns,
+`<rexc/dynamic.hh>` for runtime patterns, or `<rexc/rexc.hh>` for both.
+Save the following program as `example.cc`.
 
 ```cpp
 #include <iostream>
@@ -72,8 +74,10 @@ Keep the input alive and unchanged while using matches and ranges.
 
 Patterns use byte semantics with ASCII character classes. The engine supports
 lazy repetition (`.*?`), word boundaries (`\b`) and case-insensitive groups
-(`(?i:...)`). Backreferences,
-lookaround and Unicode properties are unsupported. See the
+(`(?i:...)`). Backreferences and lookaround are unsupported.
+For Unicode properties and simple case folding, use
+[`rexc::unicode::regex<P>`](include/rexc/unicode_static.hh) for fixed
+patterns or [`rexc::unicode::compile`](include/rexc/unicode.hh) for runtime patterns. See the
 [syntax and limits](docs/api.md#pattern-syntax) before porting patterns.
 
 The optional native JIT targets ARM64 and x86-64 on macOS and Linux.

@@ -150,7 +150,8 @@ constexpr void scan_run(const auto& p, View text, Mode mode, size_t start,
 
 // Ordered Thompson simulation. The first path reaching an instruction
 // dominates all later paths there, including starts at later offsets.
-template <class P>
+template <class P, size_t Capacity = limit, size_t Groups = Names::compact,
+          size_t Bank = 0>
 struct Runner {
   const P& p;
   View text;
@@ -159,10 +160,12 @@ struct Runner {
   Capture* output;
   size_t stride;
   size_t pos;
-  int pending[2][limit];
-  size_t visited[limit];
+  int pending[2][Capacity];
+  size_t visited[Capacity];
   int bank = 0, count = 0;
   bool found = false;
+
+  constexpr size_t bank_size() const { return Bank ? Bank : p.code.size(); }
 
   // pending is write-before-read. Only the live PCs need a visit stamp.
   constexpr Runner(const P& program, View input, Mode operation, size_t* scratch,
@@ -195,9 +198,10 @@ struct Runner {
         }
         return true;
       case Op::begin:
-        return pos == 0 && visit(n.b, regs);
+        return (pos == 0 || (n.a && text[pos - 1] == '\n')) && visit(n.b, regs);
       case Op::end:
-        return pos == text.size() && visit(n.b, regs);
+        return (pos == text.size() || (n.a && text[pos] == '\n')) &&
+               visit(n.b, regs);
       case Op::boundary: {
         bool left = pos && word(static_cast<unsigned char>(text[pos - 1]));
         bool right =
@@ -219,10 +223,10 @@ struct Runner {
       case Op::byte:
         if (pos < text.size() &&
             p.sets[n.a].has(static_cast<unsigned char>(text[pos]))) {
-          if (size_t(count) >= p.code.size())
+          if (size_t(count) >= bank_size())
             throw Error{0, "pending thread limit exceeded"};
           std::copy_n(regs, stride,
-                      banks + ((1 - bank) * p.code.size() + count) * stride);
+                      banks + ((1 - bank) * bank_size() + count) * stride);
           pending[1 - bank][count++] = n.b;
         }
         return false;
@@ -299,14 +303,27 @@ struct Runner {
     std::copy_n(dst, count * stride, phase.tags);
   }
 
-  template <bool Jump = false>
-  constexpr void run(Candidate candidate) {
+  template <bool Jump = false, class Filter = Candidate>
+  constexpr void run(Filter candidate) {
+    constexpr bool scheduled = !std::is_same_v<Filter, Candidate>;
+    static_assert(!scheduled || !Jump);
+    size_t next_start = pos;
     [[maybe_unused]] Drift drift;
     [[maybe_unused]] Phase phase;
-    size_t initial[66];
+    size_t initial[2 * Groups];
     std::fill_n(initial, stride, View::npos);
     for (;; ++pos) {
-      if (!count && !found && mode == Mode::search) {
+      if constexpr (scheduled) {
+        // Earlier threads retain priority. Schedule each subsequent
+        // candidate once, even while those threads are still consuming.
+        if (!found && mode == Mode::search) {
+          if (pos >= next_start) next_start = candidate.next(p, text, pos);
+          if (!count) {
+            if (next_start == View::npos) return;
+            pos = next_start;
+          }
+        }
+      } else if (!count && !found && mode == Mode::search) {
         pos = candidate.next(p, text, pos);
         if (pos == View::npos) return;
       }
@@ -315,9 +332,10 @@ struct Runner {
       // A candidate suppresses new starts while higher priority paths
       // continue (e.g. the consuming arm of a greedy repetition).
       for (int i = 0; i < active; ++i)
-        if (visit(pending[bank][i], banks + (bank * p.code.size() + i) * stride))
+        if (visit(pending[bank][i], banks + (bank * bank_size() + i) * stride))
           break;
-      if (!found && (mode == Mode::search || pos == 0)) {
+      if (!found && (mode == Mode::search ? (!scheduled || pos == next_start)
+                                          : pos == 0)) {
         initial[0] = pos;
         visit(p.entry, initial);
       }
@@ -392,6 +410,9 @@ constexpr size_t lookup(View pattern, const auto& names, View name) {
 }
 
 template <class Regex>
+struct RangeCursor : LiteralCursor {};
+
+template <class Regex>
 struct Range {
   // A proven miss needs no copy of the compiled expression.
   std::optional<Regex> regex;
@@ -403,7 +424,7 @@ struct Range {
     using iterator_concept = std::input_iterator_tag;
     const Range* range;
     std::optional<value_type> current;
-    LiteralCursor cursor{};
+    RangeCursor<Regex> cursor{};
 
     constexpr const value_type& operator*() const { return *current; }
 
@@ -426,7 +447,7 @@ struct Range {
 
  private:
   constexpr void advance(typename Iterator::value_type& m, size_t start,
-                         LiteralCursor& cursor) const {
+                         RangeCursor<Regex>& cursor) const {
     regex->advance(text, start, m, cursor);
   }
 

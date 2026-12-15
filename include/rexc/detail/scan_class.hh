@@ -105,6 +105,37 @@ struct ClassRun {
 #else
   static constexpr bool simd = false;
 #endif
+  template <class F>
+  void each(const Program& p, View text, F& emit) const {
+    // A class consumes exactly one byte. Visit every matching lane
+    // without constructing a Match or reloading a dense block.
+    size_t start = 0;
+#if defined(REXC_DETAIL_AVX2)
+    if (starts.b >= 0 && text.size() >= 32) {
+      auto a = _mm256_set1_epi8(char(starts.a)),
+           b = _mm256_set1_epi8(char(starts.b));
+      while (start < text.size()) {
+        size_t base = std::min(start, text.size() - 32);
+        auto bytes = _mm256_loadu_si256(
+            reinterpret_cast<const __m256i*>(text.data() + base));
+        unsigned mask = _mm256_movemask_epi8(_mm256_or_si256(
+            _mm256_cmpeq_epi8(bytes, a), _mm256_cmpeq_epi8(bytes, b)));
+        mask &= ~0u << (start - base);
+        for (; mask; mask &= mask - 1)
+          emit(text.substr(base + std::countr_zero(mask), 1));
+        start = base + 32;
+      }
+      return;
+    }
+#endif
+    while (start < text.size()) {
+      auto at = locate(p, text, start);
+      if (at == View::npos) break;
+      emit(text.substr(at, 1));
+      start = at + 1;
+    }
+  }
+
   constexpr size_t locate(const auto& p, View s, size_t start) const {
     if (!std::is_constant_evaluated() && starts.a >= 0)
       return starts.next(s, start);

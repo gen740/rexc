@@ -1,0 +1,11 @@
+curated/01-literal/sherlock-casei-ru
+curated/09-aws-keys/quick
+curated/09-aws-keys/compile-quick
+folly/awyer-inn-busted
+hyperscan/literal-casei-russian-nosom
+hyperscan/literal-casei-russian-som
+imported/leipzig/awyer-inn
+imported/sherlock/line-boundary-sherlock-holmes
+opt/prefilter/literal-casei-russian
+opt/prefilter/rust-functions
+wild/dot-star-capture/rust-src-tools

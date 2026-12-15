@@ -1,5 +1,26 @@
 # Testing and benchmarks
 
+The [full Rebar comparison](benchmarks/full.html) covers 310 upstream
+workloads, including compilation, Unicode and multi-pattern inputs. It
+reports failed validation and timeouts alongside the timings. The
+[challenge set](benchmarks/full.html#guard) and
+[original 50](benchmarks/full.html#latest) filters select subsets of the same results. See the
+[reproduction instructions](../bench/rebar/README.md).
+
+The full report attempts 310 workloads on each CPU in both static and
+dynamic modes. The first view counts the fastest valid engine on every
+row. A mismatch or timeout disqualifies that engine alone. Sole passes
+are listed separately and included in the score. Rows with no winner
+stay in the denominator. Select a workload for expected counts and errors.
+
+Static compile time measures compiler CPU time for one object build per
+distinct translation unit. Static search, runtime compilation and runtime
+search show medians of seven samples. Validation warms DFA caches, so the
+first search may take longer. The static UTF-8 API lacks the runtime
+Unicode property tables. In particular, its ASCII word classes and
+boundaries can give different results on non-ASCII text. The [ICU check](../bench/rebar/README.md#checking-unicode-versions)
+compares individual byte spans on three version-dependent inputs.
+
 ## Build and test
 
 Add `include/` to your include path. With CMake, you can also use

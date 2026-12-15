@@ -239,6 +239,10 @@ int main() {
   n += pressure<R"(^a{4,}\bb?$)">(rng);
   n += pressure<"(?:a{7,}|b+)c">(rng);
   n += pressure<"^(a{1,4})+b$">(rng);
+  // Equal lead counts with different byte lengths and overlapping starts.
+  n += pressure<R"(a((?:[ab]|\xc2[\x80-\xbf]){18})([ab]))">(rng);
+  n += pressure<R"(a((?:[ab]|\xc2[\x80-\xbf]){18})b)">(rng);
+  n += pressure<"a([ab]{0,40})([ab]{0,44})b">(rng);
   n += spans<"(a*?)+b">();
   n += spans<"([ab]*?)+!">();
   n += spans<"^(a+?)(a+)$">();

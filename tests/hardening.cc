@@ -66,6 +66,9 @@ void bad_patches() {
   E slots;
   slots.save(inline_tags);
   assert(slots.failed);
+  E expanded;
+  expanded.save(2 * Names::compact, 2 * Names::compact);
+  assert(expanded.failed);
   E large;
   large.patch(0, View::npos);
   assert(large.failed);
@@ -93,7 +96,7 @@ void bounds() {
     if (n.op == Op::save) n.a = 18;
   assert(!Tagged{}.build(p));
   Names names;
-  names.count = names.entries.size();
+  names.count = Names::capacity;
   try {
     names.push_back({});
     std::abort();
@@ -116,15 +119,15 @@ void compare(const R& re, const Program& p, View s, bool utf = false) {
   for (auto mode : {Mode::full, Mode::prefix, Mode::search}) {
     size_t start = mode == Mode::search ? rng() % (s.size() + 1) : 0;
     size_t pos = utf ? rexc::utf8::impl::boundary(s, start) : start;
-    Capture out[33]{};
-    if (p.code.size() <= limit)
+    Capture out[Names::capacity]{};
+    if (p.code.size() <= limit && p.names.size() <= Names::compact)
       execute(p, s, mode, pos, scratch.data(), out);
     else
       LargePlan(p).run(p, s, mode, pos, out, scratch);
     if (utf && out[0]) {
       auto end = size_t(out[0]->data() - s.data()) + out[0]->size();
       if (!rexc::utf8::impl::valid(s.substr(0, end)))
-        std::fill_n(out, 33, Capture{});
+        std::fill_n(out, p.names.size(), Capture{});
     }
     if (mode == Mode::full && re.test(s) != bool(out[0])) fail("test", s);
     auto m = mode == Mode::full     ? re.match(s)

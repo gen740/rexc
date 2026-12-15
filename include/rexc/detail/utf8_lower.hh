@@ -1,5 +1,5 @@
 #pragma once
-#include "../rexc.hh"
+#include "compiler.hh"
 
 namespace rexc::utf8::impl {
 
@@ -36,18 +36,26 @@ constexpr size_t boundary(View s, size_t i) {
   return i;
 }
 
-struct Lower {
-  View source;
-  size_t pos = 0;
+struct DynamicBytes {
   std::vector<char> bytes{};
   std::vector<size_t> offsets{};
-  size_t origin = 0;
 
-  constexpr void put(char c) {
+  constexpr void append(char c, size_t origin) {
     if (bytes.size() >= 16384) throw Error{origin, "UTF-8 expansion too large"};
     bytes.push_back(c);
     offsets.push_back(origin);
   }
+};
+
+template <class Output = DynamicBytes>
+struct Lower : Output {
+  constexpr explicit Lower(View input) : source(input) {}
+
+  View source;
+  size_t pos = 0;
+  size_t origin = 0;
+
+  constexpr void put(char c) { this->append(c, origin); }
 
   constexpr void emit(View s) {
     for (char c : s) put(c);
@@ -143,6 +151,28 @@ struct Lower {
     while (pos < source.size() && (ranges.empty() || source[pos] != ']')) {
       if (source.substr(pos, 2) == "[:")
         throw Error{pos, "unsupported UTF-8 named class"};
+      if (pos + 1 < source.size() && source[pos] == '\\' &&
+          View("dDsSwW").find(source[pos + 1]) != View::npos) {
+        detail::Compiler c{source};
+        c.pos = pos;
+        detail::Bits bits;
+        c.character(bits);
+        pos = c.pos;
+        if (source.substr(pos, 1) == "-" && source.substr(pos, 2) != "-]")
+          throw Error{pos, "set as range endpoint"};
+        for (int i = 0; i < 128;) {
+          if (!bits.has(i)) {
+            ++i;
+            continue;
+          }
+          int start = i++;
+          while (i < 128 && bits.has(i)) ++i;
+          ranges.emplace_back(start, i - 1);
+        }
+        if (bits.has(128)) ranges.emplace_back(128, 0x10ffff);
+        if (ranges.size() > 256) throw Error{origin, "too many UTF-8 ranges"};
+        continue;
+      }
       int a = character(), b = a;
       if (pos + 1 < source.size() && source[pos] == '-' &&
           source[pos + 1] != ']') {
@@ -169,11 +199,28 @@ struct Lower {
   }
 
   constexpr void build() {
+    bool dot_all = false;
+    std::vector<unsigned char> scopes;
     while (pos < source.size()) {
       origin = pos;
       unsigned char c = source[pos];
-      if (c == '(' && source.substr(pos, 3) == "(?i")
-        throw Error{pos, "UTF-8 mode does not support inline folding"};
+      if (c == '(') {
+        if (source.substr(pos, 2) == "(?" && pos + 2 < source.size() &&
+            View("ismx").find(source[pos + 2]) != View::npos) {
+          auto end = source.find_first_not_of("sm", pos + 2);
+          if (end == View::npos || (source[end] != ':' && source[end] != ')'))
+            throw Error{pos, "use Unicode mode for inline flags"};
+          if (source[end] == ':') scopes.push_back(dot_all);
+          dot_all |= source.substr(pos, end - pos).find('s') != View::npos;
+          emit(source.substr(pos, end + 1 - pos));
+          pos = end + 1;
+          continue;
+        }
+        scopes.push_back(dot_all);
+      } else if (c == ')' && !scopes.empty()) {
+        dot_all = scopes.back();
+        scopes.pop_back();
+      }
       if (c == '\\') {
         ++pos;
         if (pos == source.size()) throw Error{origin, "trailing escape"};
@@ -204,8 +251,12 @@ struct Lower {
         first = true;
         if (c == '.') {
           ++pos;
-          range(0, 9);
-          range(11, 0x10ffff);
+          if (dot_all)
+            range(0, 0x10ffff);
+          else {
+            range(0, 9);
+            range(11, 0x10ffff);
+          }
         } else if (c == '[') {
           ++pos;
           bracket();
@@ -221,19 +272,5 @@ struct Lower {
     }
   }
 };
-
-template <Literal P>
-consteval auto lower() {
-  constexpr auto n = [] {
-    Lower b{P.view()};
-    b.build();
-    return b.bytes.size();
-  }();
-  char text[n + 1]{};
-  Lower b{P.view()};
-  b.build();
-  std::copy(b.bytes.begin(), b.bytes.end(), text);
-  return Literal{text};
-}
 
 }  // namespace rexc::utf8::impl

@@ -24,6 +24,7 @@ PAGES = {
     "docs/testing.md": ("testing.html", "Testing"),
     "docs/benchmarks/assembly.md": ("benchmarks/assembly.html", "Assembly"),
     "docs/benchmarks/v0.1.0.html": ("benchmarks/v0.1.0.html", "v0.1.0"),
+    "docs/benchmarks/full.html": ("benchmarks/full.html", "Full Rebar"),
     "docs/benchmarks/index.html": ("benchmarks/index.html", "Benchmarks"),
 }
 

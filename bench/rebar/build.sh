@@ -8,6 +8,11 @@ while read -r prefix; do
 done < build/comparison/paths
 arch=-march=native
 if [[ $(uname -m) == arm64 || $(uname -m) == aarch64 ]]; then arch=-mcpu=native; fi
+if [[ ${1:-} == full ]]; then
+  mkdir -p build/full
+  "${CXX:-clang++}" -std=c++20 -O3 -DNDEBUG "$arch" -Iinclude "${flags[@]}" bench/rebar/full.cc -lre2 -lpcre2-8 -lrure -o build/full/compare
+  exit
+fi
 target=compare
 if [[ ${1:-} == memory ]]; then
   flags+=(-DMEMORY)

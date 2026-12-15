@@ -67,7 +67,523 @@ void compare_range(const std::string& text) {
   assert(!expected());
 }
 
+// Compare accelerated searches with the unfiltered ordered closure.
+// Check offsets explicitly because equal text can occur at multiple starts.
+void search_plans() {
+  // The compact compiler retains independent optional splits and provides
+  // an oracle for the dynamic shared-exit lowering of wide greedy bounds.
+  for (View pattern :
+       {"[ab]{1,3}", "[ab]{4,12}", "a{64}", "(a){0,35}ab", "(a|b){1,34}b",
+        "[ab]{0,40}a", "([ab]{0,33})([ab]{0,34})a", "(a?){0,34}a",
+        "(a){1,34}?ab", "(?:a-?){0,34}a!"}) {
+    Compiler reference{pattern};
+    reference.parse();
+    auto re = rexc::compile(pattern);
+    assert(re);
+    std::vector<size_t> scratch;
+    for (size_t n = 0; n < 70; ++n) {
+      auto text = std::string(n, 'a') + (n % 2 ? "ab" : "a!");
+      for (auto mode : {Mode::full, Mode::prefix, Mode::search}) {
+        Capture expected[9]{};
+        size_t start = mode == Mode::search ? n / 4 : 0;
+        LargePlan::threads(reference.p, text, mode, start, expected, scratch,
+                           LargePlan::Bytes{reference.p});
+        auto m = mode == Mode::full     ? re->match(text)
+                 : mode == Mode::prefix ? re->prefix(text)
+                                        : re->search_from(text, start);
+        for (size_t i = 0; i < reference.p.names.size(); ++i) {
+          assert(m[i] == expected[i]);
+          if (expected[i]) assert(m[i]->data() == expected[i]->data());
+        }
+      }
+    }
+  }
+  std::mt19937 generator(404);
+  for (auto pat : {R"((?s)^((.*)()()($)))", R"((?s)^(..)(.*?)(.)$)",
+                   R"((?s)^(.(.*).)()$)", R"((?s)^(.*)()$(x){0})",
+                   R"((?s)^(.+?)()$)", R"((?s)^(a*)(.*)$)", R"(^(.*)()$)"}) {
+    auto re = rexc::compile(pat);
+    assert(re);
+    Compiler c{pat, true};
+    c.parse();
+    std::vector<size_t> scratch;
+    for (View text : {""sv, "a"sv, "abc"sv, "a\nbc"sv, "a\0bc"sv}) {
+      Capture expected[9]{};
+      LargePlan::threads(c.p, text, Mode::search, 0, expected, scratch,
+                         LargePlan::Bytes{c.p});
+      auto m = re->search(text);
+      for (size_t i = 0; i < c.p.names.size(); ++i) {
+        assert(m[i] == expected[i]);
+        if (expected[i]) assert(m[i]->data() == expected[i]->data());
+      }
+      assert(!re->search_from(text, 1));
+    }
+  }
+  auto long_branch = std::string(270, 'c');
+  for (
+      const std::string& pattern : std::vector<std::string>{
+          R"(([a-z]abb|[a-z]baa)\s)",
+          R"(ab(\w+)|ac(\w+))",
+          R"((ab|abc))",
+          R"(()(abb|baa))",
+          R"((aa|ab)$)",
+          R"((?m)^ab|ab$)",
+          R"((?:abb|aab)(a*))",
+          R"((ab)(?:xy|bc))",
+          R"((abb|aba|ba[ab]|aa).)",
+          R"((ab|abb|abc|aa|abca))",
+          R"(\w$)",
+          R"([ab]*aa$)",
+          R"([ab]*ab[abc]*)",
+          R"(\b\w+ab\b)",
+          R"(\b\w+\s+ab\s+\w+\b)",
+          R"(.{0,3}(a|ab|aba|bc))",
+          R"([ab]{1,4}(ba|a|b))",
+          R"([ab]{1,4}?(ba|a|b))",
+          R"([ab]{0,4}(a|aa)z)",
+          R"((a*)bc)",
+          R"((a|b)*ab)",
+          R"(^(?:a|b{1,3})$)",
+          R"((?m)^a(b?)$)",
+          R"((?m:a$)|b$)",
+          R"((?s:.){1,3}(aa|b))",
+          R"((a+)|(ab)|(b+?)|(bc)|(c+)|(cc)|(d)|(e)|(\babc\b)|(\s+))",
+          R"((ab+c)|(b{2,5})|(aa)|(b)|(c)|(a)|(z)|(x)|(y))",
+          R"(\b(a)\b|\b(b)\b|\b(c)\b|\b(aa)\b|\b(ab)\b|\b(abc)\b|\b(x)\b|\b(y)\b|\b(z)\b)",
+          R"(\b(a(?:ba|b)|[bc])\b)",
+          R"((?i)ab[a-z]+|ca[a-z]+|bc[a-z]+)",
+          R"(ab.{1,4}ba|ba.{1,4}ab)",
+          R"([ab]{2}\s[bc]{3})",
+          R"(abc([ab]+)c|abc(c+))",
+          R"(^([ab]+) (c*)(?: (a+))?$)",
+          R"(^((a)|(b))+(c)?$)",
+          R"(^((a|b)*)(c*)$)",
+          R"(^([a-z]+)(b+)$)",
+          R"(^([a-z]*)(a*?)$)",
+          R"(^((a?)b)*$)",
+          R"(^([ab]*)(c*)$)",
+          R"(^[ab].*a*$)",
+          R"((?m)^.*$)",
+          R"([abc]*[ac]|[ab])",
+          R"([ab]*c|a)",
+          R"([a-z]*[^a]|[ab])",
+          R"(\b\w{2,}\b)",
+          R"((ab+)@([ac]+)|(bc+):([a-z]+))",
+          "ab|bc|ca|aa|ba|ac|cc|cb|bb|BA|zz|xy|" + long_branch,
+          "abc|ab|b|a|" + long_branch,
+          "ab|abc|(?:abc)|" + long_branch,
+          "((a)b|a(b)|" + long_branch + ")",
+          "(?:\\b(a)|b(c)|" + long_branch + ")"}) {
+    auto re = rexc::compile(pattern);
+    assert(re);
+    Compiler parser{pattern, true};
+    parser.parse();
+    auto& p = parser.p;
+    std::vector<size_t> scratch;
+    for (int trial = 0; trial < 120; ++trial) {
+      std::string text;
+      for (int j = trial % 53; j > 0; --j)
+        text += "aaabbc \t\n!"[generator() % 10];
+      if (trial % 5 == 0) text += " a ab b abc aab";
+      if (trial == 2) text = std::string(2047, '!') + "abc abc";
+      if (trial == 1) text = long_branch + "ab";
+      auto check = [&](auto result, Mode mode, size_t start) {
+        std::vector<Capture> expected(p.names.size());
+        LargePlan::threads(p, text, mode, start, expected.data(), scratch,
+                           LargePlan::Bytes{p});
+        for (size_t i = 0; i < p.names.size(); ++i) {
+          assert(result[i] == expected[i]);
+          if (expected[i]) assert(result[i]->data() == expected[i]->data());
+        }
+      };
+      size_t start = generator() % (text.size() + 1);
+      check(re->search_from(text, start), Mode::search, start);
+      check(re->match(text), Mode::full, 0);
+      check(re->prefix(text), Mode::prefix, 0);
+      if (p.names.size() > 9) {
+        size_t from = 0;
+        for (auto hit : re->find_all(text)) {
+          check(hit, Mode::search, from);
+          assert(!hit.view().empty());
+          from = size_t(hit.view().data() - text.data()) + hit.view().size();
+        }
+        check(rexc::Match{}, Mode::search, from);
+      }
+    }
+  }
+}
+
+// Compare spans and all participating tags with the unfiltered ordered
+// closure, including repeated text where a wrong start can look identical.
+void interval_search() {
+  std::mt19937 rng(712);
+  auto pair = rexc::compile("[ac]");
+  for (size_t n = 0; n <= 130; ++n) {
+    std::string text(n, 'b');
+    std::vector<size_t> want, got;
+    for (size_t i = 0; i < n; ++i)
+      if (i % 3) {
+        text[i] = i % 2 ? 'a' : 'c';
+        want.push_back(i);
+      }
+    pair->for_each_span(text, [&](View v) {
+      assert(v.size() == 1);
+      got.push_back(size_t(v.data() - text.data()));
+    });
+    assert(want == got);
+  }
+  for (auto backend : {rexc::Backend::automatic, rexc::Backend::portable}) {
+    auto anchored = rexc::compile("^.bc(d|e)", backend);
+    for (View s :
+         {"abc"sv, "abbc"sv, "xabce"sv, "abce"sv, "abcde"sv, "abcdabcd"sv}) {
+      auto match = anchored->search(s);
+      int hits = 0;
+      anchored->for_each_span(s, [&](View v) {
+        assert(v.data() == s.data() && v == match.view());
+        ++hits;
+      });
+      assert(hits == int(bool(match)));
+    }
+  }
+  std::string pad(270, 'q');
+  for (std::string pat : std::vector<std::string>{
+           R"(^([a-z]+)(?:\t(.+))?$)",
+           R"(^(\S{8})(\S)\b)",
+           R"(\b\w{12,}\b)",
+           R"(([ab]+)@([a-z]+))",
+           "(?:a+){100}|",
+           "(?:a|ab)|",
+           "([A-Z]ab|[A-Z]ba)[ab]",
+           "a[b! ]|bb",
+           "ab|ba",
+           "[ab]aaab|baa[ab]a",
+           "abbaa|baaaa",
+           "(?:ab+ *){2,5}",
+           "(?:ab+ *){1,90}",
+           "(?:ab+[ab]*){1,5}",
+           "a[^b]*b|b",
+           "[!ab]aaa|abb[a!]",
+           "([ab]){1,4}",
+           "[ab]{32,64}",
+           "[a-z]{4,8}",
+           "((?:aab|aba|abb)([ab]{2}))",
+           "^ *((a|ab)+?) +(b+)",
+           R"(\b(?:(\w{6})|(\w{5}))\b)",
+           R"(^ *(\w+) +(\w+) +(\w+))",
+           R"(\b((?:a|aa)+)b!?)",
+           R"(\b((?:a?|b)*)b)",
+           R"((\s*)(# ab[ab]+))",
+           "([ab]+)://(a+)|([^ @]+)@([ab]+)",
+           "abc/([ab]+)-([ab]+)-([ab]+)",
+           "ab[ab]+[A-Z]",
+           "([ab]{0,75})ab[ab]{0,75}",
+           "((a.*?b|a)(b+)|" + pad + ")",
+           "(([ab]*?)(ab|b)+(a*)|" + pad + ")",
+           "((?:a?|b)*?a(b|a)+|" + pad + ")",
+           "((a.*z|b)|" + pad + ")",
+           "((ab){1,37}?)(a|ab)",
+           "((a|ab){1,30})(b?)",
+           "(a+)(?:\\n^b){0,40}a",
+           "(?:[ab]{0,40}://([a-z]+)|[ab]{0,40}\\.([a-z]+))",
+           "([a-z]{1,36}):/(/[^ ]+)",
+           "(?:a[ab]{1,40}b|b[ab]{1,40}a)([ab]*)",
+           "(?i:([ab]{0,40})A::B)",
+           "(?:x{0,80}A..A|A..Ax{0,80})(b*)",
+           "^([ab]*)(.*?)(a|ab)$",
+           "^((?:a[^b]*?b|b[^a]*?a)*)(.*?) ([^!]*?)!$",
+           "^(.*?)(ab)([^a]*)(a)$",
+           "^(.*?)(a)[^a]*$",
+           "^([^;]+);([^;]*);([^;]*);([^;]*);([^;]*);([^;]*);([^;]*);([^;]*);([^"
+           ";]*);([^;]*)$",
+           "a|",
+           "((a?)*)",
+           "(.)(.)()()()()()()()()|$",
+           "(?m)^([ab]{1,99})$",
+           "\\b([ab]{1,99})\\b"}) {
+    Compiler parser{pat, true};
+    parser.parse();
+    auto& p = parser.p;
+    std::vector<size_t> scratch;
+    for (auto backend : {rexc::Backend::automatic, rexc::Backend::portable}) {
+      auto r = rexc::compile(pat, backend);
+      assert(r);
+      rexc::Captures bank;
+      for (int trial = 0; trial < 54; ++trial) {
+        std::string text;
+        for (int j = 0; j < trial; ++j) text += "aaabbb! .\n"[rng() % 10];
+        if (trial % 4 == 0) text += " aabbaba bbaaaa abba! abA::B aa://b aa.b";
+        if (trial == 1) text = pad + "ab" + pad;
+        if (trial == 2) text = "ab;;a;b;ab;;;aa;;z";
+        if (trial == 3) text = std::string(1025, 'a') + "b";
+        if (trial == 5) text = "aa://a.aa AzzAbba";
+        if (trial == 6)
+          text =
+              "a\0a\xff"
+              "bb"sv;
+        if (trial == 7) text = "a ba! xxxx b !";
+        if (trial == 8) text = "aababba";
+        if (trial == 12) text = "abc\tdd";
+        if (trial == 13) text = "aaaaaaaaa.";
+        if (trial == 9) text = "ababbabb";
+        if (trial == 10) text = "!Aaba Bbab abA # aba a://a abc/ab-a-ab a@b";
+        if (trial == 11) text = "aaaba!  aaa bb aaaa   bbbbbb";
+        assert(r->contains(text) == bool(r->search(text)));
+        size_t pos = 0;
+        std::vector<Capture> out(p.names.size());
+        auto next = [&]() {
+          std::fill(out.begin(), out.end(), Capture{});
+          if (pos <= text.size())
+            LargePlan::threads(p, text, Mode::search, pos, out.data(), scratch,
+                               LargePlan::Bytes{p});
+          if (out[0])
+            pos = size_t(out[0]->data() - text.data()) + out[0]->size() +
+                  out[0]->empty();
+          return bool(out[0]);
+        };
+        auto check = [&](auto& m) {
+          assert(next());
+          for (size_t i = 0; i < out.size(); ++i) {
+            assert(m[i] == out[i]);
+            if (out[i]) assert(m[i]->data() == out[i]->data());
+          }
+        };
+        r->for_each_span(text, [&](View hit) {
+          assert(next() && hit == *out[0] && hit.data() == out[0]->data());
+        });
+        assert(!next());
+        pos = 0;
+        r->for_each_match(text, bank, check);
+        assert(!next());
+        pos = 0;
+        for (auto& m : r->find_all(text)) check(m);
+        assert(!next());
+      }
+    }
+  }
+  {
+    for (View pattern : {"y", "([AB]c)$", "^abc$", "a$", "a[b-c]d$", "a[bc]+$",
+                         "abcdxyz|AbcdXYZ|ABCDxyz|abcDXYZ|aBCdxyz|abcd|ABcdxxx|"
+                         "abCDddd|abcDefgh"}) {
+      auto r = rexc::compile(pattern);
+      assert(r);
+      for (size_t n = 0; n < 80; ++n) {
+        std::string text =
+            std::string(n, 'y') + "AbcdXYZabcdxyzabcDXYZABCDxyzabcdybcABcdxxx";
+        if (n % 4 == 0) text += "Ac";
+        if (n % 4 == 1) text += "abd";
+        if (n % 4 == 2) text = "abc";
+        Compiler parser{pattern, true};
+        parser.parse();
+        auto& p = parser.p;
+        size_t pos = 0;
+        std::vector<size_t> scratch;
+        auto next = [&]() {
+          Capture ref[2];
+          LargePlan::threads(p, text, Mode::search, pos, ref, scratch,
+                             LargePlan::Bytes{p});
+          if (ref[0]) pos = ref[0]->data() - text.data() + ref[0]->size();
+          return ref[0];
+        };
+        r->for_each_span(text, [&](View v) {
+          auto ref = next();
+          assert(ref && *ref == v && ref->data() == v.data());
+        });
+        assert(!next());
+      }
+    }
+  }
+  // Long, arbitrarily wide separators and overlapping candidates must
+  // produce exactly the same spans as the unpartitioned NFA.
+  {
+    View pattern = R"([ab]{3}\s+.{0,70}XY.{0,70}\s+[ab]{3})";
+    auto re = rexc::compile(pattern);
+    Compiler parser{pattern, true};
+    parser.parse();
+    auto& p = parser.p;
+    auto gap = std::string(4096, ' ');
+    auto pad = std::string(2048, '!');
+    for (auto text :
+         {pad + "aaa " + gap + "XY XY" + gap + " bbb" + pad + "aaa XY aaa",
+          "aaa XY baa" + pad + "aaa XY bbb" + pad + "aaa XY aaa",
+          "aaa " + std::string(70, 'x') + "XY" + std::string(70, 'x') + " bbb" +
+              pad,
+          pad + "aaa " + std::string(71, 'x') + "XY bbb",
+          pad + std::string(1024, 'a') + " XY aaa" + pad}) {
+      size_t pos = 0;
+      std::vector<size_t> scratch;
+      auto next = [&]() {
+        Capture ref;
+        LargePlan::threads(p, text, Mode::search, pos, &ref, scratch,
+                           LargePlan::Bytes{p});
+        if (ref) pos = ref->data() - text.data() + ref->size();
+        return ref;
+      };
+      re->for_each_span(text, [&](View v) {
+        auto ref = next();
+        assert(ref && *ref == v && ref->data() == v.data());
+      });
+      assert(!next());
+    }
+  }
+  auto wide = rexc::compile("a{256}");
+  assert(wide && wide->test(std::string(256, 'a')) &&
+         !wide->test(std::string(257, 'a')));
+  assert(
+      wide->search(std::string(3, '!') + std::string(300, 'a')).view().size() ==
+      256);
+  // Ensure that we actually exercise both the pair proof and cache limits.
+  Compiled plan("([ab]{1,80}://[a-z]+)", false);
+  InnerLiteral filter;
+  filter.build(plan.program);
+  assert(plan.bidi && filter.needle.gap);
+  auto r = rexc::compile("([ab]*a[ab]{16}z|q{80})");
+  std::string text;
+  for (int i = 0; i < 24000; ++i) text += rng() % 2 ? 'a' : 'b';
+  text += "abbbbbbbbbbbbbbbbz";
+  assert(r->search(text).view() == text);
+  size_t count = 0;
+  r->for_each_span(text, [&](View v) {
+    assert(v == text);
+    ++count;
+  });
+  assert(count == 1);
+}
+
 int main() {
+  {
+    auto end = rexc::compile(".bc(d|e)*$");
+    for (auto s : {"!abced"sv, "abc"sv, "abcde!"sv, ""sv}) {
+      auto expected = end->search(s);
+      size_t calls = 0;
+      end->for_each_span(s, [&](View v) {
+        assert(v == expected.view() && v.data() == expected.view().data());
+        ++calls;
+      });
+      assert(calls == size_t(bool(expected)));
+    }
+  }
+
+  for (auto pat :
+       {"[a-z]shing", "[a-z]aa", ".abc|b", "(?:[a-z]ab)?b", "x|xy", "xy|x",
+        R"(Alpha(?:\s*.+\s*){0,8}Beta|Beta(?:\s*.+\s*){0,8}Alpha)",
+        "Alpha.{0,25}Beta|Beta.{0,25}Alpha"}) {
+    auto re = rexc::compile(pat);
+    assert(re);
+    std::string text = "ashingaashingaaxyxabcbxaabbxy AlphaBeta\n";
+    for (int i = 0; i < 40; ++i) {
+      text += i % 2 ? "Beta" : "Alpha";
+      for (int j = 0; j < i; ++j) text += "\n  \nnext";
+      text += i % 2 ? "Alpha" : "Beta";
+      text += std::string(74, '\n');
+    }
+    std::vector<View> hits;
+    re->for_each_span(text, [&](View v) { hits.push_back(v); });
+    size_t i = 0;
+    for (auto m : re->find_all(text)) {
+      assert(i < hits.size() && hits[i] == m.view() &&
+             hits[i].data() == m.view().data());
+      ++i;
+    }
+    assert(i == hits.size());
+  }
+
+  {
+    std::string pattern = R"(\bcat\b|ba+?r|foo$)";
+    for (int i = 0; i < 500; ++i) pattern += "|uncommon" + std::to_string(i);
+    auto re = rexc::compile(pattern);
+    assert(re);
+    std::string s(5000, 'x');
+    s += " cat baaar uncommon482 cat9 foo";
+    std::vector<View> got, expected;
+    re->for_each_span(s, [&](View hit) { got.push_back(hit); });
+    for (auto m : re->find_all(s)) expected.push_back(m.view());
+    assert(got == expected && got.size() == 4);
+    for (size_t i = 0; i < got.size(); ++i)
+      assert(got[i].data() == expected[i].data());
+  }
+
+  for (int base = 0; base < 256; ++base) {
+    char block[32];
+    for (int i = 0; i < 32; ++i) block[i] = char(base + i);
+    auto bits = WordRuns::mask(block);
+    for (int i = 0; i < 32; ++i)
+      assert(bool((bits >> i) & 1) == word((base + i) & 255));
+  }
+  for (auto prefix :
+       {"longwordz|longword", "longword|longwordz", "l|longword"}) {
+    std::string pat = prefix;
+    for (int i = 0; i < 1200; ++i) pat += "|dictionary" + std::to_string(i);
+    auto re = rexc::compile(pat);
+    assert(re && re->test("dictionary999") && !re->test("dictionaryx"));
+    auto expected = View(prefix).substr(0, View(prefix).find('|'));
+    assert(re->prefix("longwordz").view() == expected);
+    std::string text = "!longwordz  !dictionary999";
+    auto m = re->search(text);
+    assert(m && m.view() == expected && m.view().data() == text.data() + 1);
+    assert(!re->search("!xongworx!"));
+    size_t i = 0;
+    re->for_each_span(text, [&](View v) {
+      assert(v == (i ? View("dictionary9") : expected));
+      ++i;
+    });
+    assert(i == 2);
+  }
+  // Sweep SIMD seams and compare every span with the ordered machine.
+  for (View pat : {"Abc[a-z]+|Xyz[a-z]+", "(?i)abcd|efgh|xyza|abcde",
+                   "ZQZQZQZQZQ", R"(\w+\s+Abc)", R"(\b\w+bc\b)",
+                   "Abc.{0,6}Xyz|Xyz.{0,6}Abc", "^#.*coding:.*$"}) {
+    auto re = rexc::compile(pat);
+    assert(re);
+    auto prog = Compiler{pat}.build();
+    std::vector<size_t> scratch(4 * prog.code.size() * prog.names.size());
+    for (int n = 0; n < 135; ++n) {
+      auto text = std::string(n, '!') + "Abcd Xyzab eFgH ABcde ab Abc XyzaAbc " +
+                  std::string(320, '!') + "ZQZQZQZQZQ" + std::string(32, 'Z') +
+                  std::string(160, '!') + "ZQZQZQZQZQ";
+      if (pat.front() == '^') text = "#" + text + "coding:test";
+      size_t start = 0;
+      auto expected = [&] {
+        Capture out[1]{};
+        execute(prog, text, Mode::search, start, scratch.data(), out);
+        return out[0];
+      };
+      re->for_each_span(text, [&](View v) {
+        auto ref = expected();
+        assert(ref && ref->data() == v.data() && *ref == v);
+        start = size_t(v.data() - text.data()) + v.size();
+      });
+      assert(!expected());
+    }
+  }
+  interval_search();
+  search_plans();
+  for (auto text : {"aaacbbbaa aabccabz", "aab\n aabbc\n", "ccc", "ab abbbb  a ",
+                    "abababcab"}) {
+    compare_range<"[abc]*[ac]|[ab]">(text);
+    compare_range<"[ab]*c|a">(text);
+    compare_range<"[abc]*c|[ab]">(text);
+    compare_range<"[ab]*[ac]|b">(text);
+    compare_range<R"(\b\w{2,}\b)">(text);
+  }
+  auto fields =
+      rexc::compile("^([a-z]+);(a*);(b*);(c*);(d*);(e*);(f*);(g*);(h*);(i*)$");
+  rexc::Captures storage;
+  assert(fields->search("abc;a;b;c;d;e;f;g;h;ii", storage)[10] == "ii");
+  assert(!fields->search("abc;a;b;c;d;e;f;g;h;!", storage));
+  auto lines = rexc::compile("(?m)^.*$");
+  size_t index = 0;
+  for (auto m : lines->find_all("x\n\nabc\n")) {
+    std::string_view expected[] = {"x", "", "abc", ""};
+    assert(index < 4 && m.view() == expected[index++]);
+  }
+  assert(index == 4);
+  assert(lines->search_from("xy\nzz", 1).view() == "zz");
+  for (size_t i = 0; i < 224; ++i) {
+    auto text = std::string(4544 + i, '-') + "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    compare<"ABCDEFGHIJKLMNOPQRSTUVWXYZ">(text, 0);
+    text.back() = '!';
+    compare<"ABCDEFGHIJKLMNOPQRSTUVWXYZ">(text, 0);
+  }
   for (size_t n : {15, 16, 17, 31, 32, 33, 95, 96, 127, 128, 129, 1024}) {
     std::string run(n, 'b');
     compare_range<"[ab]*a[ab]{6}(?:z|y)">(run + "z" + run + "abbbbbby!aaaaaaaz");
@@ -93,6 +609,13 @@ int main() {
     compare_range<"aaa">(dense);
     compare_range<"Twi">(pad + "TwiTwiTwxTwjTwi" + pad);
     compare_range<"The">(text);
+    compare_range<"(?i)The">(text + "theThE THE");
+    compare_range<R"(\s[a-zA-Z]{0,12}ing\s)">(
+        pad + " ing wING thing  bbbing xxxxxxxxxxxxxing  abcing " + pad);
+    compare_range<R"([!][ab]{0,5}aba[?])">(pad +
+                                           "!aba?!aaaaaaba?!aaaaaaaba?!ababa?");
+    compare_range<"(?i)[A-Z]ab">(pad + "AAb aab Aab");
+    compare_range<"((?:ABCD|ABED)([a-z]{4}))">(pad + "ABEDabcd!ABCDaaaa");
     compare_range<"Holmes">(text);
     compare_range<R"(\w+\s+Holmes)">(text);
     compare_range<R"(\w+\s+Holmes\s+\w+)">(text);
@@ -117,7 +640,7 @@ int main() {
     compare_range<".y">(input + "\nyxyy");
     compare_range<"[^a]x">(input + "axbx");
     compare_range<R"(\w+://[^/\s?#]+[^\s?#]+(?:\?[^\s#]*)?(?:#[^\s]*)?)">(
-        input+" http:/x://y https://a.b/c?d#e "+input+"://bc");
+        input + " http:/x://y https://a.b/c?d#e " + input + "://bc");
     compare_range<"y">(input);
     compare_range<"x">(input);
     compare_range<"xy">(input);
@@ -219,20 +742,20 @@ int main() {
     execute(p, s, Mode::search, start, scratch.data(), expected);
     assert(!expected[0]);
   }
-  for (size_t i=0; i<256; ++i) {
-    auto s=std::string(5,char(i))+" ..abc";
-    compare<R"(\w+)">(s,0);
-    compare<R"([^A-Z]{2,})">(s,1);
-    compare<R"([\x80-\xff]*)">(s,0);
+  for (size_t i = 0; i < 256; ++i) {
+    auto s = std::string(5, char(i)) + " ..abc";
+    compare<R"(\w+)">(s, 0);
+    compare<R"([^A-Z]{2,})">(s, 1);
+    compare<R"([\x80-\xff]*)">(s, 0);
   }
   for (auto pattern : {R"(\w+)", R"([ab]{2,})", R"(^.bc(d|e))"}) {
     auto re = rexc::compile(pattern);
     assert(re);
-    auto s="abcd abcde"sv;
-    auto p=Compiler{pattern}.build();
-    std::vector<size_t> scratch(4*p.code.size()*p.names.size());
-    size_t start=0;
-    for(auto m:re->find_all(s)){
+    auto s = "abcd abcde"sv;
+    auto p = Compiler{pattern}.build();
+    std::vector<size_t> scratch(4 * p.code.size() * p.names.size());
+    size_t start = 0;
+    for (auto m : re->find_all(s)) {
       Capture expected[33]{};
       execute(p, s, Mode::search, start, scratch.data(), expected);
       assert(m[0] == expected[0] && m[1] == expected[1]);
@@ -444,6 +967,23 @@ int main() {
     std::string s = std::string(550, 'x') + "'" + std::string(n, 'a') + "!'q?'";
     compare<R"(["'][^"']{0,30}[?!.]["'])">(s, 0);
     compare<R"(["'][^"']{0,30}[?!.]["'])">(s, 551);
+  }
+  // Recycle several cache generations with and without a pending
+  // lower priority accept. Compare both hit length and starting address.
+  for (int trial = 0; trial < 16; ++trial) {
+    std::string input = "!!";
+    for (int i = 0; i < 3000; ++i) input += "ab"[rng() % 2];
+    if (trial % 2) input += "aaaaaaaz";
+    for (View pat :
+         {"[ab]*a[ab]{6}z|a", "[ab]*a[ab]{6}z", "[ab]*a[ab]{6}z|b+"}) {
+      auto prog = Compiler{pat}.build();
+      Capture fast, ref;
+      assert(LazySearch::search(prog, input, 1, &fast));
+      std::vector<size_t> scratch;
+      LargePlan::threads(prog, input, Mode::search, 1, &ref, scratch,
+                         LargePlan::Bytes{prog});
+      assert(fast == ref && (!ref || ref->data() == fast->data()));
+    }
   }
   // Check that the subset cache is used, and that oversized closures
   // request a fresh search without publishing a partial result.

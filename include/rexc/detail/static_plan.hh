@@ -19,9 +19,10 @@ struct Frozen {
   std::array<unsigned char, 256> classes;
   int entry, width;
   bool straight;
-  size_t length;
+  size_t length, min_bytes;
   int run_set;
   size_t minimum;
+  size_t bank_size = 0, empty_after = 0;
 
   constexpr void copy_program(const auto& p, Shape used) {
     classes = p.classes;
@@ -29,9 +30,10 @@ struct Frozen {
     width = p.width;
     straight = p.straight;
     length = p.length;
+    min_bytes = p.min_bytes;
     run_set = p.run_set;
     minimum = p.minimum;
-    std::copy_n(p.names.begin(), used.names, names.begin());
+    for (size_t i = 0; i < used.names; ++i) names[i] = p.names[i];
     std::copy_n(p.sets.begin(), used.sets, sets.begin());
     std::copy_n(p.code.begin(), used.code, code.begin());
     std::copy_n(p.rows.begin(), used.rows, rows.begin());
@@ -41,6 +43,8 @@ struct Frozen {
 
   constexpr Frozen(const auto& p, Shape used) {
     copy_program(p, used);
+    bank_size = p.bank_size;
+    empty_after = p.empty_after;
     std::copy_n(p.edges.begin(), used.edges, edges.begin());
   }
 };
@@ -49,8 +53,8 @@ struct Frozen {
 // in bounded storage, then copy only the used entries into the final plan.
 // Each set needs a syntax node and each DFA row has at most 256 columns.
 struct Staged {
-  static constexpr Shape capacity{Names{}.entries.size(), limit, limit,
-                                  Compiler::state_limit,
+  static constexpr Shape capacity{Names::capacity, Compiler::static_limit,
+                                  Compiler::static_limit, Compiler::state_limit,
                                   Compiler::state_limit * 256};
   Shape size;
   Frozen<capacity> data;
@@ -58,12 +62,37 @@ struct Staged {
   constexpr explicit Staged(Compiler c) : size{}, data{} {
     // Write transitions directly into the staging array. The other
     // tables are small and are still needed by the compiler itself.
+    c.wide_static = true;
     c.parse();
-    if (!History::supports(c.p))
+    data.empty_after = c.empty_after;
+    c.check(c.p.sets.size() <= capacity.sets, "too many static character sets");
+    // Only consuming instructions enqueue threads. Each can enqueue at
+    // most once, and all of them see the same byte at a given position.
+    if (c.p.code.size() > limit || c.p.names.size() > Names::compact) {
+      data.bank_size = std::max(size_t{1}, c.p.length);
+      if (data.bank_size * c.p.names.size() > limit * Names::compact) {
+        unsigned frequency[Compiler::static_limit]{}, lanes[256]{};
+        for (auto n : c.p.code)
+          if (n.op == Op::byte) ++frequency[n.a];
+        for (size_t i = 0; i < c.p.sets.size(); ++i)
+          Compiler::for_each(c.p.sets[i],
+                             [&](int byte) { lanes[byte] += frequency[i]; });
+        data.bank_size = std::max(1u, *std::max_element(lanes, lanes + 256));
+        c.check(data.bank_size * c.p.names.size() <= limit * Names::compact,
+                "static capture scratch limit exceeded");
+      }
+    } else
+      data.bank_size = c.p.code.size();
+    // Short fixed-width programs have a complete direct verifier.
+    // No operation on these expressions needs the transition table.
+    const bool direct = c.p.straight && c.p.length && c.p.length <= 32;
+    if (!direct && c.p.names.size() <= Names::compact && !c.line_anchors &&
+        c.p.code.size() <= limit && !History::supports(c.p))
       c.determinize([&](int state) {
         c.check(size.edges < data.edges.size(), "DFA edge limit exceeded");
         data.edges[size.edges++] = state;
       });
+    if (c.p.rows.empty()) size.edges = 0;
     size.names = c.p.names.size();
     size.sets = c.p.sets.size();
     size.code = c.p.code.size();
@@ -80,6 +109,72 @@ inline constexpr Frozen<staged<P>.size> program{staged<P>.data, staged<P>.size};
 
 template <auto P>
 inline constexpr History history{program<P>};
+
+// A byte graph can have variable byte length but fixed width in leading
+// bytes (all bytes except 0x80..0xbf). This is common after UTF-8 lowering.
+// Require a narrow set of final leads and a mandatory leading first byte.
+// The proof and the scan use identical byte predicates even on raw input.
+template <auto P>
+struct LeadTail {
+  static constexpr auto& p = program<P>;
+  Bits final{};
+  int literal = -1;
+  size_t width = 0;
+
+  consteval LeadTail() {
+    auto head = p.code[p.entry];
+    if (head.op != Op::byte || p.sets[head.a].words[2]) return;
+    std::array<unsigned short, p.code.size()> widths{};
+    for (size_t i = 1; i < p.code.size(); ++i) {
+      auto n = p.code[i];
+      if (size_t(n.b) >= i) return;
+      widths[i] = widths[n.b];
+      if (n.op == Op::alt || n.op == Op::lazy) {
+        if (size_t(n.a) >= i || widths[n.a] != widths[i]) return;
+      } else if (n.op == Op::byte) {
+        const auto& w = p.sets[n.a].words;
+        if (w[2] && (w[0] | w[1] | w[3])) return;
+        if (!w[2] && !widths[i])
+          for (int j = 0; j < 4; ++j) final.words[j] |= w[j];
+        widths[i] += !w[2];
+      }
+    }
+    unsigned count = 0;
+    for (auto w : final.words) count += std::popcount(w);
+    if (!count || count > 64) return;
+    width = widths[p.entry];
+    if (count == 1) literal = Interval(final).lo;
+  }
+
+  constexpr size_t next(const auto&, View text, size_t start) const {
+    if (width > text.size() - start) return View::npos;
+    for (auto i = start + width - 1; i < text.size();) {
+      auto hit = i;
+      if (literal >= 0) {
+        hit = text.find(char(literal), i);
+        if (hit == View::npos) break;
+      } else {
+        while (hit < text.size() &&
+               !final.has(static_cast<unsigned char>(text[hit])))
+          ++hit;
+        if (hit == text.size()) break;
+      }
+      i = hit + 1;
+      // The graph is acyclic. Bound reverse work even on a malformed
+      // string containing arbitrarily many continuation bytes.
+      auto begin = hit;
+      auto left = width - 1;
+      while (left && begin > start && hit - begin < p.code.size()) {
+        auto c = static_cast<unsigned char>(text[--begin]);
+        left -= (c & 0xc0) != 0x80;
+      }
+      if (!left &&
+          p.sets[p.code[p.entry].a].has(static_cast<unsigned char>(text[begin])))
+        return begin;
+    }
+    return View::npos;
+  }
+};
 
 // Specialize small fixed-width patterns into independent byte tests.
 // Positions of captures (including the last iteration of a repeated

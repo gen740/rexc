@@ -29,6 +29,56 @@ struct SpanPlan {
     }
   };
 
+  // When both ends are anchored and every consuming edge accepts every
+  // byte, a single unbounded class loop absorbs exactly the excess over
+  // the fixed width. Resolve tags on either side without reading the input.
+  static constexpr std::optional<Recipe> universal(const auto& p) {
+    if (p.names.size() <= 1 || p.names.size() > inline_tags / 2 || p.straight ||
+        p.min_bytes >= missing)
+      return {};
+    bool begin = false, end = false, loop = false;
+    int width = 0;
+    Recipe result;
+    std::fill_n(result.tags, slots, missing);
+    auto any = [&](int id) {
+      for (auto w : p.sets[id].words)
+        if (~w) return false;
+      return true;
+    };
+    for (int pc = p.entry; pc; pc = p.code[pc].b) {
+      auto n = p.code[pc];
+      switch (n.op) {
+        case Op::save:
+          result.tags[n.a - 2] = loop ? ~(int(p.min_bytes) - width) : width;
+          break;
+        case Op::begin:
+          if (n.a || loop || width || end) return {};
+          begin = true;
+          break;
+        case Op::end:
+          if (n.a || !loop || width != int(p.min_bytes)) return {};
+          end = true;
+          break;
+        case Op::byte:
+          if (end || !any(n.a)) return {};
+          ++width;
+          break;
+        case Op::alt:
+        case Op::lazy: {
+          auto child = p.code[n.a];
+          if (loop || child.op != Op::byte || child.b != pc || !any(child.a))
+            return {};
+          loop = true;
+          break;
+        }
+        default:
+          return {};
+      }
+    }
+    if (begin && end) return result;
+    return {};
+  }
+
   Recipe result[rows + 1]{};
 
   enum Kind { fallback, common, per_state, before_last } kind = fallback;

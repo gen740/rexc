@@ -15,6 +15,13 @@ struct Compiler {
   static constexpr size_t dynamic_states = 2048;
   View pattern;
   bool dynamic = false;
+  static constexpr size_t static_limit = 2048;
+  bool wide_static = false;
+
+  constexpr size_t instruction_limit() const {
+    return dynamic ? dynamic_limit : wide_static ? static_limit : limit;
+  }
+
   size_t pos = 0;
   Program p{};
   std::vector<Node> tree{};
@@ -34,8 +41,9 @@ struct Compiler {
   }
 
   constexpr int node(Node n) {
-    check(tree.size() < (dynamic ? 2 * dynamic_limit : limit),
-          "pattern too complex");
+    check(
+        tree.size() < (dynamic || wide_static ? 2 * instruction_limit() : limit),
+        "pattern too complex");
     tree.push_back(n);
     return int(tree.size()) - 1;
   }
@@ -45,7 +53,7 @@ struct Compiler {
     int n = 0;
     while (digit(peek())) {
       n = n * 10 + peek() - '0';
-      check(n <= int(dynamic ? dynamic_limit : limit), "repetition too large");
+      check(n <= int(instruction_limit()), "repetition too large");
       ++pos;
     }
     return n;
@@ -59,6 +67,9 @@ struct Compiler {
     check(c >= 0, "trailing escape");
     ++pos;
     if (c == 'b') return '\b';  // Backspace inside a bracket expression.
+    if (c == 'f') return '\f';
+    if (c == 'v') return '\v';
+    if (c == 'a') return '\a';
     if (c == 'n') return '\n';
     if (c == 'r') return '\r';
     if (c == 't') return '\t';
@@ -101,34 +112,58 @@ struct Compiler {
       if (take(':'))
         capture = false;
       else {
+        take('P');
         check(take('<') && letter(peek()), "expected group name");
         name.offset = pos;
         while (letter(peek()) || digit(peek())) ++pos;
         name.length = pos - name.offset;
         check(take('>'), "expected >");
-        for (auto n : p.names)
+        for (size_t i = 1; i < p.names.size(); ++i) {
+          auto n = p.names[i];
           check(pattern.substr(n.offset, n.length) !=
                     pattern.substr(name.offset, name.length),
                 "duplicate name");
+        }
       }
     }
     int id = int(p.names.size());
     if (capture) {
-      check(id <= 32, "too many captures");
+      check(size_t(id) <
+                (dynamic || wide_static ? Names::capacity : Names::compact),
+            "too many captures");
       p.names.push_back(name);
     }
     return capture ? id : 0;
   }
 
-  bool insensitive = false;
+  bool insensitive = false, dot_all = false, multiline = false;
+  bool extended = false, line_anchors = false;
+
+  constexpr bool flags(char terminator) {
+    if (peek() != '?') return false;
+    auto i = pos + 1;
+    while (i < pattern.size() && View("ismx").find(pattern[i]) != View::npos)
+      ++i;
+    if (i == pos + 1 || i == pattern.size() || pattern[i] != terminator)
+      return false;
+    for (++pos; pos < i; ++pos) {
+      if (pattern[pos] == 'i') insensitive = true;
+      if (pattern[pos] == 's') dot_all = true;
+      if (pattern[pos] == 'x') extended = true;
+      if (pattern[pos] == 'm') {
+        check(dynamic || wide_static, "multiline requires dynamic compilation");
+        multiline = true;
+      }
+    }
+    ++pos;
+    return true;
+  }
 
   constexpr void fold(Bits& b) const {
     if (!insensitive) return;
-    for (int i = 'A'; i <= 'Z'; ++i)
-      if (b.has(i) || b.has(i + 32)) {
-        b.set(i);
-        b.set(i + 32);
-      }
+    // ASCII upper and lower case occupy corresponding bits of word 1.
+    auto letters = (b.words[1] | (b.words[1] >> 32)) & 0x07fffffeu;
+    b.words[1] |= letters | (letters << 32);
   }
 
   constexpr void named_class(Bits& b) {
@@ -177,7 +212,7 @@ struct Compiler {
       fold(b);
       if (neg) b.invert();
     } else if (take('.')) {
-      b.set('\n');
+      if (!dot_all) b.set('\n');
       b.invert();
     } else {
       check(View("*+?{}").find(char(peek())) == View::npos,
@@ -191,31 +226,42 @@ struct Compiler {
 
   bool has_boundary = false;
 
-  constexpr int atom() {
+  template <class Alphabet>
+  constexpr int atom(Alphabet alphabet) {
     if (pattern.substr(pos, 2) == R"(\b)") {
       pos += 2;
       has_boundary = true;
       return node({Op::boundary});
     }
     if (take('(')) {
-      bool saved = insensitive;
-      int id = 0;
-      if (pattern.substr(pos, 3) == "?i:") {
-        insensitive = true;
-        pos += 3;
-      } else {
-        id = open_group();
+      if constexpr (!std::is_same_v<Alphabet, std::nullptr_t>) {
+        if (pattern.substr(pos, 4) == "?-u:") {
+          pos += 4;
+          int id = alphabet->raw_class(*this);
+          check(take(')'), "expected one raw byte class");
+          return node({Op::byte, id});
+        }
       }
-      int child = expression();
+      bool saved = insensitive, dot = dot_all, lines = multiline,
+           space = extended;
+      int id = flags(':') ? 0 : open_group();
+      int child = expression(alphabet);
       check(take(')'), "expected )");
       insensitive = saved;
+      dot_all = dot;
+      multiline = lines;
+      extended = space;
       return id ? node({Op::group, child, id}) : child;
     }
-    if (take('^')) return node({Op::begin});
-    if (take('$')) return node({Op::end});
+    if (peek() == '^' || peek() == '$') {
+      line_anchors |= multiline;
+      return node({pattern[pos++] == '^' ? Op::begin : Op::end, int(multiline)});
+    }
+    if constexpr (!std::is_same_v<Alphabet, std::nullptr_t>)
+      return node({Op::byte, (*alphabet)(*this)});
     // Keep raw runs as one syntax node. A following quantifier binds
     // only the final byte, which must be parsed as a separate atom.
-    if (pattern.size() >= 128 && !insensitive) {
+    if (pattern.size() >= 128 && !insensitive && !extended) {
       auto end = pos;
       while (end < pattern.size() &&
              View(R"(\.[]()|^$*+?{})").find(pattern[end]) == View::npos)
@@ -247,20 +293,28 @@ struct Compiler {
     return ids[0];
   }
 
-  constexpr int expression() {
+  template <class Alphabet = std::nullptr_t>
+  constexpr int expression(Alphabet alphabet = nullptr) {
     check(++nesting <= 64, "nesting too deep");
     int result = -1;
-    bool balance = dynamic && pattern.size() > 512;
+    bool balance = (dynamic || wide_static) && pattern.size() > 512;
     std::vector<int> branches, terms;
     do {
       int seq = 0;
       while (peek() != -1 && peek() != ')' && peek() != '|') {
-        if (pattern.substr(pos, 4) == "(?i)") {
-          pos += 4;
-          insensitive = true;
+        if (extended && View(" \t\r\n\f\v#").find(pattern[pos]) != View::npos) {
+          if (take('#'))
+            while (peek() != -1 && peek() != '\n') ++pos;
+          else
+            ++pos;
           continue;
         }
-        int x = atom(), lo = 0, hi = -1;
+        if (peek() == '(') {
+          ++pos;
+          if (flags(')')) continue;
+          --pos;
+        }
+        int x = atom(alphabet), lo = 0, hi = -1;
         bool repeat = true;
         if (take('+'))
           lo = 1;
@@ -290,17 +344,25 @@ struct Compiler {
         result = result < 0 ? seq : node({Op::alt, result, seq});
     } while (take('|'));
     --nesting;
-    return balance ? join(Op::alt, branches) : result;
+    if (balance) result = join(Op::alt, branches);
+    if constexpr (requires { alphabet->unite_all(tree, result); }) {
+      if (tree[result].op == Op::alt) {
+        int id = alphabet->unite_all(tree, result);
+        if (id >= 0) return node({Op::byte, id});
+      }
+    }
+    return result;
   }
 
-  int nesting = 0;
+  int nesting = 0, root = 0;
+  size_t empty_after = 0;
 
   constexpr int emit(Node n) {
     if (n.op == Op::save)
       check(valid_tag(n.a, p.names.size()), "invalid capture slot");
-    check(p.code.size() < (dynamic ? dynamic_limit : limit),
-          "expanded program too large");
-    if (n.op == Op::alt || n.op == Op::lazy || n.op == Op::boundary)
+    check(p.code.size() < (instruction_limit()), "expanded program too large");
+    if (n.op == Op::alt || n.op == Op::lazy || n.op == Op::boundary ||
+        ((n.op == Op::begin || n.op == Op::end) && n.a))
       p.straight = false;
     if (n.op == Op::byte) ++p.length;
     p.code.push_back(n);
@@ -354,6 +416,26 @@ struct Compiler {
       case Op::repeat: {
         // Keep the exit on edge b so greedy scanners cannot follow a cycle.
         auto split = n.op == Op::lazy_repeat ? Op::lazy : Op::alt;
+        if ((dynamic || wide_static) && n.c >= 16 && tree[n.a].op == Op::byte) {
+          auto count = size_t(2 * n.c - n.b);
+          check(count < instruction_limit() &&
+                    p.code.size() <= instruction_limit() - count,
+                "expanded program too large");
+          budget -= n.c;
+          check(budget > 0, "expansion limit exceeded");
+          if (p.code.size() + count > p.code.capacity())
+            p.code.reserve(
+                std::max(p.code.size() + count, p.code.capacity() * 2));
+          int exit = next;
+          auto id = tree[n.a].a;
+          bool shared = split == Op::alt && n.c - n.b > 32;
+          for (int i = n.b; i < n.c; ++i) {
+            auto body = emit({Op::byte, id, next});
+            next = emit({split, body, shared ? exit : next});
+          }
+          for (int i = 0; i < n.b; ++i) next = emit({Op::byte, id, next});
+          return next;
+        }
         if (n.c < 0) {
           int loop = emit({split, 0, next});
           int child = lower(n.a, loop);
@@ -361,9 +443,16 @@ struct Compiler {
           // Split the initial choice from the loop back-edge for a
           // nullable star. Its first empty capture must outrank skipping it.
           next = !n.b && nullable(n.a) ? emit({split, child, next}) : loop;
-        } else
+        } else {
+          // Once a greedy optional copy is skipped, trying identical later
+          // copies only repeats shorter paths already explored. Give every
+          // split the same exit so wide bounds do not seed dozens of threads.
+          int exit = next;
+          bool shared = (dynamic || wide_static) && split == Op::alt &&
+                        n.c - n.b > 32 && !nullable(n.a);
           for (int i = n.b; i < n.c; ++i)
-            next = emit({split, lower(n.a, next), next});
+            next = emit({split, lower(n.a, next), shared ? exit : next});
+        }
         for (int i = 0; i < n.b; ++i) next = lower(n.a, next);
         return next;
       }
@@ -468,11 +557,16 @@ struct Compiler {
         slot = (slot + 1) & (capacity - 1);
       }
     };
+    bool overflow = false;
     auto intern = [&](const Bits& raw, bool left) {
       auto slot = find(raw, left);
       if (index[slot]) return int(index[slot]);
       auto id = states.size();
       if (dynamic && id >= dynamic_states) throw DfaOverflow{};
+      if (wide_static && !dynamic && id >= state_limit) {
+        overflow = true;
+        return 0;
+      }
       check(dynamic || id < state_limit, "DFA state limit exceeded");
       if (id > capacity / 2) {
         capacity *= 2;
@@ -487,7 +581,18 @@ struct Compiler {
       index[slot] = static_cast<std::uint16_t>(id);
       return int(id);
     };
-    for (size_t i = 0; i < states.size(); ++i) {
+    size_t work = 0;
+    for (size_t i = 0; !overflow && i < states.size(); ++i) {
+      // Leave constexpr budget for freezing and matching. Branch-heavy
+      // graphs can exhaust it well before reaching the DFA row limit.
+      if (wide_static) {
+        work += p.width;
+        for (auto w : states[i].words) work += 4 * std::popcount(w);
+        if (work > 4800) {
+          overflow = true;
+          break;
+        }
+      }
       Bits active, crossing, final;
       for_each(states[i], [&](int j) {
         close(active, j, i == 0, false, false);
@@ -520,33 +625,76 @@ struct Compiler {
         emit_edge(intern(raw, right));
       }
     }
+    if (overflow) p.rows.clear();
   }
 
-  [[gnu::always_inline]] constexpr void parse() {
+  template <class Alphabet = std::nullptr_t>
+  [[gnu::always_inline]] constexpr void parse_tree(Alphabet alphabet = nullptr) {
     auto bound = std::min<size_t>(limit, pattern.size());
     tree.reserve(std::min<size_t>(limit, 2 * bound + 1));
     p.sets.reserve(std::min<size_t>(bound, 32));
     p.code.reserve(std::min<size_t>(limit, bound + 2));
     tree.push_back({Op::empty});
     p.code.push_back({Op::accept});
-    int root = expression();
+    root = expression(alphabet);
     check(pos == pattern.size(), "unexpected )");
+  }
+
+  template <class Alphabet = std::nullptr_t>
+  [[gnu::always_inline]] constexpr void parse(Alphabet alphabet = nullptr) {
+    parse_tree(alphabet);
+    lower_tree();
+  }
+
+  constexpr void lower_tree() {
     auto n = tree[root];
     if (n.op == Op::repeat && n.c < 0 && tree[n.a].op == Op::byte) {
       p.run_set = tree[n.a].a;
       p.minimum = n.b;
     }
     p.entry = lower(root, 0);
+    if (p.code.size() > 1) {
+      // Instructions are emitted backwards. The only forward edges are
+      // loop bodies, which are optional at the split. A scalar consumes
+      // at least one byte, so this lower bound also holds for UTF-8.
+      std::uint16_t local[limit];
+      std::vector<std::uint16_t> big;
+      if (p.code.size() > limit) big.resize(p.code.size());
+      auto widths = big.empty() ? local : big.data();
+      widths[0] = 0;
+      for (int i = 1; i < int(p.code.size()); ++i) {
+        auto ins = p.code[i];
+        auto width = widths[ins.b];
+        if ((ins.op == Op::lazy || ins.op == Op::alt) && ins.a < i)
+          width = std::min(width, widths[ins.a]);
+        widths[i] = width + (ins.op == Op::byte);
+      }
+      p.min_bytes = widths[p.entry];
+      // An unconditional empty second branch wins at every position
+      // once the preferred branch cannot consume its minimum width.
+      auto entry = p.code[p.entry];
+      if (entry.op == Op::alt && !entry.b && entry.a < p.entry)
+        empty_after = widths[entry.a];
+    }
   }
 
   constexpr Program build() {
     parse();
-    if (p.code.size() <= limit && !(dynamic && History::supports(p))) {
+    return finish();
+  }
+
+  constexpr Program finish() {
+    if (!line_anchors && p.names.size() <= Names::compact &&
+        p.code.size() <= limit && !(dynamic && History::supports(p))) {
       try {
         determinize([&](int state) { p.edges.push_back(state); });
       } catch (DfaOverflow) {
         p.rows.clear();
         p.edges.clear();
+        // No native full-match table survives overflow. Unordered,
+        // disjoint ranges may now share a lazy search column.
+        if (!std::is_constant_evaluated() && p.width > 8 && p.names.size() == 1)
+          p.width = partition_bytes(p.classes, p.sets, 256, has_boundary, 256);
       }
     }
     return std::move(p);

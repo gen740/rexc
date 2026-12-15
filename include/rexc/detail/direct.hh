@@ -29,7 +29,10 @@ struct Direct {
     begin = c.take('^');
     while (c.peek() != -1) {
       auto rest = c.pattern.substr(c.pos);
-      if (rest.starts_with(R"(\b)") || rest.starts_with("(?i")) return false;
+      if (rest.starts_with(R"(\b)") ||
+          (rest.starts_with("(?") && !rest.starts_with("(?:") &&
+           !rest.starts_with("(?<") && !rest.starts_with("(?P<")))
+        return false;
       if (c.take('(')) {
         if (depth >= std::size(stack)) return false;
         int id = c.open_group();

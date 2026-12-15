@@ -1,0 +1,375 @@
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
+#include <cassert>
+#include <rexc/unicode.hh>
+#include <rexc/unicode_static.hh>
+
+using namespace std::literals;
+namespace u = rexc::unicode;
+
+constexpr auto letters = u::regex<R"(\b(?<word>\pL+)\b)">;
+static_assert(letters.search("!猫β").group<"word">() == "猫β");
+static_assert(letters.match("ЁЖ").group<1>() == "ЁЖ");
+static_assert(letters.prefix("abc!").view() == "abc");
+static_assert(!letters.search_from("猫β", 1));
+static_assert(u::regex<"(?i)σка">.test("ςКА"));
+static_assert(u::regex<R"(\p{L}{256})">.capture_count() == 0);
+static_assert(u::regex<R"([\w&&\p{Greek}]+)">.test("Ωβ"));
+
+template <rexc::Literal P>
+void compare_static() {
+  constexpr auto fixed = u::regex<P>;
+  auto dynamic = u::compile(P.view());
+  assert(dynamic && dynamic->capture_count() == fixed.capture_count());
+  for (auto text : {""sv, "a b"sv, "Αβ!猫42Ёé"sv, "Καλημέρα"sv, "Иван 123"sv,
+                    "ΩſkK!猫"sv, "a\xff!猫"sv, "a\0b"sv, "１２３"sv}) {
+    auto equal = [&](auto x, auto y) {
+      assert(bool(x) == bool(y));
+      for (size_t i = 0; i <= fixed.capture_count(); ++i) {
+        assert(x[i] == y[i]);
+        if (x[i]) assert(x[i]->data() == y[i]->data());
+      }
+    };
+    equal(fixed.match(text), dynamic->match(text));
+    equal(fixed.prefix(text), dynamic->prefix(text));
+    for (size_t i = 0; i <= text.size() + 1; ++i)
+      equal(fixed.search_from(text, i), dynamic->search_from(text, i));
+    auto range = dynamic->find_all(text);
+    auto it = range.begin();
+    for (auto m : fixed.find_all(text)) {
+      assert(it != range.end());
+      equal(m, *it);
+      ++it;
+    }
+    assert(it == range.end());
+  }
+}
+
+int main() {
+  compare_static<R"(\b(\w+)\b)">();
+  compare_static<R"((\p{Greek}+?)|(\pL+)(\d*))">();
+  compare_static<R"((?i:[ksа-я]+))">();
+  compare_static<R"((?:[\p{L}--a])*)">();
+  compare_static<R"((?-u:[\x80-\xff])|猫)">();
+  compare_static<R"((\d+)|(\s+)|(.))">();
+  compare_static<R"((?x) ( \p{Greek} )+ \b)">();
+  compare_static<"">();
+  compare_static<"a|">();
+  compare_static<"猫|Ё|β">();
+  compare_static<R"(\b(cat)\b|\b(dog)\b|\b(a)\b)">();
+  compare_static<R"([a-z][^b]β)">();
+  compare_static<R"([\w&&\p{Greek}]{2})">();
+  constexpr auto long_fixed = u::regex<R"([ab][^x]{80}Z)">;
+  auto long_text = std::string(82, 'a') + "猫Z";
+  assert(long_fixed.search(long_text).view() ==
+         std::string_view(long_text).substr(2));
+  for (auto pat : {R"(\b(?:([\w&&\p{Cyrillic}]{2})|([\w&&\p{Cyrillic}]{3}))\b)",
+                   R"(\b(?:([a-z]{2})|([a-z]{2})|([a-z]{3}))\b)",
+                   R"(\b(?:([a-z]{2})|([0-9]{2}))\b)", R"(\b([a-z!]{2})\b)",
+                   R"(((a)?(b|bc)(c?)()(d+)(e)?(f)(g)?(h*)(i))?)",
+                   R"(((a)?(b|bc)(c?)()(d+)(e)?(f)(g)?(h*)(i)))",
+                   R"((a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)(l)(m)(n)(o))"}) {
+    auto re = u::compile(pat);
+    assert(re);
+    for (auto text :
+         {std::string("abcdfi bcdefghi abcdefghijklmno"), std::string("猫bcdfi"),
+          std::string("яд abc яяя aяд яяя1 12 ab b! ab! αβ яд"),
+          std::string(230, '!') + "abcdefghi",
+          std::string(260, '!') + "bcdfi"}) {
+      auto range = re->find_all(text);
+      auto it = range.begin();
+      re->for_each_match(text, [&](auto& m) {
+        assert(it != range.end());
+        size_t count = 0;
+        for (size_t i = 0; i <= re->capture_count(); ++i) {
+          assert(m[i] == (*it)[i]);
+          if (m[i]) {
+            assert(m[i]->data() == (*it)[i]->data());
+            ++count;
+          }
+        }
+        assert(count == m.participating_count() &&
+               count == (*it).participating_count());
+        ++it;
+      });
+      assert(it == range.end());
+    }
+  }
+
+  {
+    auto words = u::compile(R"(^ *(\w+) +(\w+) +(\w+))");
+    auto m = words->search("  Абвгдежз ищу λμ ");
+    assert(m && m[1] == "Абвгдежз" && m[2] == "ищу" && m[3] == "λμ");
+    auto fields = u::compile(R"(^(\S{8})(\S)\b)");
+    assert(fields->search("абвгдежзи ")[2] == "и");
+    assert(!fields->search("абвг дежзи "));
+    auto greek = u::compile(R"(\p{Greek}+)");
+    std::string text;
+    for (int i = 0; i < 32; ++i) text += "😀";
+    text += "ΑΒ";
+    assert(greek->search(text).view() == "ΑΒ");
+  }
+  {
+    auto r = u::compile(R"(\pL{32,40})");
+    std::string word;
+    for (int i = 0; i < 40; ++i) word += "猫";
+    assert(r && r->match(word) && !r->match(word + "X"));
+    assert(!r->prefix(word.substr(0, 31 * 3)));
+    assert(r->prefix(word + "X").view() == word);
+    assert(r->search("!" + word + "!").view() == word);
+    assert(!u::compile(R"(\pL{1,16384})"));
+  }
+
+  for (auto pat : {R"(\r\n|[a-z]\p{M}*|\p{Any})", R"(ab|a|\p{Any})",
+                   R"(\p{L}\p{L}|\p{Any})"}) {
+    u::impl::Plan p(pat);
+    assert(p.singles);
+    auto re = u::compile(pat);
+    std::string text(4100, 'x');
+    text += "\r\n猫犬ab!a\xcc\x81\xff🦊a";
+    std::vector<std::string_view> got;
+    re->for_each_span(text, [&](auto v) { got.push_back(v); });
+    size_t k = 0;
+    for (auto m : re->find_all(text)) {
+      assert(k < got.size() && m.view() == got[k] &&
+             m.view().data() == got[k].data());
+      ++k;
+    }
+    assert(k == got.size());
+  }
+
+  // Compare every slot, including empty captures and byte offsets, against
+  // the unfiltered scalar machine on valid and malformed subjects.
+  for (auto pattern :
+       {R"(^ *(\w+) +(\w+) +(\w+))", R"(^(\S{2})(\S)\b)", R"(^(\w+)(\w+))",
+        R"(\b\w+\s+мир\s+\w+\b)", R"(\w+\s+猫猫!? )", R"([^,\s](\s*)[-+]+(\s*))",
+        R"(^(\w*)\b)", R"(^(\s*)#!(.*))", R"((\s*)\b(?:abc|ab|word|bb)\b(\s*))",
+        R"(([! ]*)\b(?:abc|ab|word|bb)\b([? ]*))"}) {
+    u::impl::Plan plan(pattern);
+    auto re = u::compile(pattern);
+    assert(re);
+    for (std::string_view s :
+         {"  привет мир 東京", "a 猫猫! ", "a 猫猫, b 猫猫 ", "abc bb word",
+          "abc猫 bb", "猫abc!abc??", "🙂\u2003word\u3000ab", "  abc\xff bb",
+          "a\xcc\x81 b c", "猫 猫 猫", "🦊ab!", "a  +  b --", " a 𝛼 +", "  #!猫",
+          " #", "aa", "", "  "}) {
+      using namespace rexc::detail;
+      auto check = [&](Mode mode, size_t offset, const auto& m) {
+        std::vector<size_t> scratch;
+        Capture slots[9]{};
+        LargePlan::threads(plan.program, s, mode, offset, slots, scratch,
+                           u::impl::Cursor{plan.alphabet});
+        for (size_t k = 0; k < plan.program.names.size(); ++k) {
+          assert(m[k] == slots[k]);
+          if (m[k]) assert(m[k]->data() == slots[k]->data());
+        }
+      };
+      assert(re->contains(s) == bool(re->search(s)));
+      check(Mode::full, 0, re->match(s));
+      check(Mode::prefix, 0, re->prefix(s));
+      for (size_t i = 0; i <= s.size(); ++i)
+        check(Mode::search, rexc::utf8::impl::boundary(s, i),
+              re->search_from(s, i));
+      size_t pos = 0;
+      re->for_each_match(s, [&](const auto& m) {
+        check(Mode::search, pos, m);
+        pos = m.view().data() - s.data() + m.view().size();
+      });
+      assert(!re->search_from(s, pos));
+    }
+  }
+  assert(u::impl::Plan(R"(^ *(\w+) +(\w+) +(\w+))").chain);
+  assert(!u::impl::Plan(R"(^(\w+)(\w+))").chain);
+  assert(u::impl::Plan(R"((\s*)\b(?:abc|ab|word|bb)\b(\s*))").padded.words);
+
+  auto words = u::compile(R"(\b(?P<word>\w+)\b)");
+  assert(words && words->capture_count() == 1);
+  auto text = "猫 あいう,Привет! á ١٢🙂"sv;
+  std::string_view expected[] = {"猫", "あいう", "Привет", "á", "١٢"};
+  unsigned n = 0;
+  for (auto m : words->find_all(text)) {
+    assert(n < 5 && m.view() == expected[n++] && m["word"] == m[1]);
+    assert(m[1]->data() == m.view().data());
+  }
+  assert(n == 5 && !words->search_from("café", 1));
+  auto saved = u::compile(R"((?<g>\p{Greek}+)(\p{Nd})?)")->search("αβ");
+  assert(saved && saved["g"] == "αβ" && !saved[2] && !saved[3]);
+  assert(u::compile(R"([\pL&&\p{Cyrillic}]+)")->match("Москва"));
+  assert(!u::compile(R"([\pL&&\p{Cyrillic}]+)")->match("МоскваA"));
+  assert(u::compile(R"([\p{Letter}--a-z]+)")->test("漢Ω"));
+  assert(u::compile(R"([\u{10000}-\x{10FFFF}]+)")->test("🦊"));
+  assert(u::compile(R"(\p{Extended_Pictographic})")->test("🦊"));
+  assert(u::compile(R"(\p{gcb=Extend})")->test("́"));
+  assert(u::compile(R"(\P{Lu}+)")->test("ü猫"));
+  assert(u::compile(R"(\p{Sm})")->test("∞"));
+  assert(u::compile(R"(\d+\s+\w+)")->test("１２　あ"));
+  assert(u::compile("(?i:Σσς)Σ")->test("ςΣσΣ"));
+  assert(u::compile("(?i:Кот)")->search("КОТ").view() == "КОТ");
+  assert(!u::compile("(?i:[^k])")->test("K"));
+  assert(u::compile("(?sm)^.\n.$")->search("α\nβ").view() == "α\nβ");
+  assert(u::compile("(?x) a # ignored\n b")->test("ab"));
+  assert(u::compile("(?i)k")->test("K"));
+  assert(!u::compile(R"(\p{Bogus})") && !u::compile(R"([a-\d])"));
+  for (auto p : {R"(\u{D800})", R"(\x{110000})", R"(\p{)", R"(\1)", "[", "*",
+                 "(?=a)", "\xff"})
+    assert(!u::compile(p));
+  for (auto pattern : {"(?i)Шерлок Холмс", "(?i)ABK", "(?i)фАa", "(?i)βΓΘ",
+                       "(?i:аБв)[^!]", "[xy]ab[猫犬]", "(?i)faß", "(?i)K."}) {
+    auto re = u::compile(pattern);
+    u::impl::Plan plan(pattern);
+    for (auto input :
+         {"..шЕРЛОК хОЛМС", "abKABk", "!βγθ", "xxФаA", "абв猫", "yab犬", "FAẞ",
+          "\xff"
+          "faß",
+          "Kx", "Шерлок Хо"}) {
+      rexc::detail::Capture expected;
+      std::vector<size_t> scratch;
+      rexc::detail::LargePlan::threads(plan.program, input,
+                                       rexc::detail::Mode::search, 0, &expected,
+                                       scratch, u::impl::Cursor{plan.alphabet});
+      auto actual = re->search(input);
+      assert(actual[0] == expected);
+      if (expected) assert(actual.view().data() == expected->data());
+    }
+  }
+  for (auto pattern : {R"(\b\w+\b)",
+                       R"(\b\w{8,}\b)",
+                       R"(\b\w{2,}\b)",
+                       R"((\pL{4})|(\pL{3})|(\pL{2})|(\pL{1}))",
+                       R"((\pL{4})|(\d{3})|(\pL{2}))",
+                       R"(\pL{1,4})",
+                       R"(\pL{0,3})",
+                       R"((?:\pL|\d|\s|[!]){2,3})",
+                       R"(\b((?:a|ab)+?)(b*)\b)",
+                       R"(([^,\s])(\s*)(?:[+*/]+|:=)(\s*))",
+                       R"((a*)(b|bb)(b?))",
+                       R"((\s*)(# [aA][bB]))",
+                       R"(\pL+ab\pL+|\pL+ba\pL+)",
+                       R"(\w{2}\s\w{3})",
+                       R"(\b(a)\b|\b(abc)\b|\b(bb)\b)",
+                       R"((\pL+)|(b+)|(c+)|(d+)|(e+)|(f+)|(g+)|(h+)|(i+))",
+                       R"((?i)Джон|Ирен|Шерлок|профессор)",
+                       R"((\pL+)[ \t]+([0-9]+))",
+                       R"(^[ \t]*#.*coding)",
+                       R"((?:\p{Lowercase}|\p{Uppercase}){4})"}) {
+    auto re = u::compile(pattern);
+    assert(re);
+    u::impl::Plan plan(pattern);
+    for (size_t i = 0; i < 68; ++i) {
+      auto input = std::string(i, '!') + "ab 猫界a ᲁжон Ирен zzabc éabc猫 " +
+                   std::string(288, ' ') +
+                   " foo bar 123 a bb 漢Kaba \xff"
+                   "bb a";
+      std::vector<size_t> scratch;
+      for (auto offset : {size_t(0), i, i + 4, i + 17, input.size()}) {
+        auto pos = rexc::utf8::impl::boundary(input, offset);
+        std::vector<rexc::detail::Capture> expected(plan.program.names.size());
+        rexc::detail::LargePlan::threads(
+            plan.program, input, rexc::detail::Mode::search, pos,
+            expected.data(), scratch, u::impl::Cursor{plan.alphabet});
+        auto got = re->search_from(input, offset);
+        for (size_t k = 0; k < expected.size(); ++k) {
+          assert(got[k] == expected[k]);
+          if (got[k]) assert(got[k]->data() == expected[k]->data());
+        }
+      }
+    }
+  }
+  for (auto pattern :
+       {R"(\b\w+\b)", R"(\b\w{12,}\b)", R"((?:\d{140}|\s{120}|猫+))", R"(.*)",
+        R"(\p{Sm})", R"(\pL)", R"(\pL+)", R"(\pL{3,6})", R"((\pL{2})|(\pL))",
+        R"((?s).*)", R"(\pL{0,3})", R"((\w+)(\s+))", "Шерлок Холмс"}) {
+    auto re = u::compile(pattern);
+    std::string s = std::string(65, 'a') + "猫=+Шерлок Холмс π🙂\xff\xe0!" +
+                    std::string(129, ' ') + "x ß ∞";
+    for (int i = 0; i < 128; ++i) s += "🦊";
+    s += "end Ω\xff";
+    std::vector<std::string_view> hits;
+    re->for_each_match(s, [&](const auto& m) { hits.push_back(m.view()); });
+    size_t index = 0;
+    re->for_each_span(s, [&](auto v) {
+      assert(index < hits.size() && hits[index] == v &&
+             hits[index].data() == v.data());
+      ++index;
+    });
+    assert(index == hits.size());
+  }
+  assert(u::compile(R"((?i:[[:^space:]--a--a--a]))")->test("K"));
+  assert(!u::compile(R"((?i:[[:^space:]--a--a--a]))")->test("A"));
+  assert(!u::compile(R"((?i:[a-z--a--ab]))")->test("b"));
+  for (auto pattern :
+       {R"(.*)", R"((?:\d{140}|\s{120}|猫+))", R"(\b\w{12,}\b)"}) {
+    auto re = u::compile(pattern);
+    std::string s = "猫猫a\n" + std::string(128, ' ') + std::string(142, '1') +
+                    "界猫猫\nend";
+    auto range = re->find_all(s);
+    auto it = range.begin();
+    re->for_each_span(s, [&](auto hit) {
+      assert(it != range.end());
+      auto v = (*it).view();
+      assert(v == hit && v.data() == hit.data());
+      ++it;
+    });
+    assert(it == range.end());
+  }
+  auto fallback = u::compile(R"(((?:a|aa)+)b)");
+  assert(!fallback->search(std::string(4096, 'a')));
+  assert(fallback->search(std::string(512, 'a') + "b")[1]->size() == 512);
+  {
+    auto runs = u::compile(
+        R"((\pL{10})|(\pL{9})|(\pL{8})|(\pL{7})|(\pL{6})|(\pL{5})|(\pL{4})|(\pL{3})|(\pL{2})|(\pL{1}))");
+    assert(runs && !runs->search("123")[10] && runs->search("!猫!")[10] == "猫");
+    assert(!runs->search("123")[9]);
+    auto chars = u::compile(R"(\pL)");
+    std::string rows;
+    for (int i = 0; i < 48; ++i) rows += "☃1";
+    rows += "A";
+    unsigned count = 0;
+    chars->for_each_span(rows, [&](auto v) {
+      ++count;
+      assert(v == "A");
+    });
+    assert(count == 1);
+  }
+  for (int n : {2, 3, 4, 5, 8, 17, 32, 65, 129}) {
+    std::string pattern = "(?i:[";
+    for (int i = 0; i < n; ++i) pattern += R"(\pL)";
+    auto re = u::compile(pattern + R"(\p{Nd}!]))");
+    assert(re && re->test("Ω") && re->test("９") && re->test("!") &&
+           !re->test("-"));
+  }
+  auto dot = u::compile(".");
+  assert(dot->search_from("猫🦊", 1).view() == "🦊");
+  assert(dot->search("\xff猫").view() == "猫" && !dot->test("\xff"));
+  assert(
+      !u::compile("a.b")->match("a\xff"
+                                "b"));
+  n = 0;
+  auto empty = u::compile("");
+  for (auto m : empty->find_all("é猫")) {
+    assert(m.view().empty());
+    ++n;
+  }
+  assert(n == 3);
+
+  auto bytes = u::compile(R"((?-u:[\x80-\xff]))");
+  assert(bytes && bytes->search_from("é", 1).view() == "\xa9");
+  n = 0;
+  for (auto m : bytes->find_all("猫é")) {
+    assert(m.view().size() == 1);
+    ++n;
+  }
+  assert(n == 5);
+  auto mixed = u::compile(R"((.)(?-u:[\xC3])(?-u:[\xA9])(猫))");
+  auto hit = mixed->match("🦊é猫");
+  assert(hit && hit[1] == "🦊" && hit[2] == "猫");
+  assert(u::compile(R"((.|(?-u:.)))")->search("猫").view() == "猫");
+  assert(u::compile(R"(((?-u:.)|.))")->search("猫").view() == "\xe7");
+
+  assert(u::compile(R"(\pL{3})")->search("あ#АいБ猫").view() == "АいБ");
+  assert(u::compile(R"(\d+)")->search("猫１２3#").view() == "１２3");
+  assert(u::compile(R"(.{2}x)")->search("x猫🦊x").view() == "猫🦊x");
+  assert(!u::compile(R"(.{2}x)")->search_from("猫🦊x", 1));
+  assert(u::compile(R"(.{2}[x猫])")->search("猫🦊猫").view() == "猫🦊猫");
+}

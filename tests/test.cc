@@ -225,6 +225,33 @@ int main() {
            error.error().offset <= std::string_view(bad).size());
   }
   for (auto backend : {rexc::Backend::portable, rexc::Backend::automatic}) {
+    for (unsigned count : {32, 33, 88, 128, 256, 257}) {
+      std::string many;
+      for (unsigned i = 1; i < count; ++i) many += "(a)";
+      many += "(?P<last>b)";
+      auto big = rexc::compile(many, backend);
+      if (count > 256) {
+        assert(!big);
+        continue;
+      }
+      assert(big && big->capture_count() == count);
+      std::string input(count - 1, 'a');
+      input += 'b';
+      assert(big->test(input));
+      auto hit = big->match(input);
+      assert(hit && hit["last"] == "b" && !hit[count + 1]);
+      for (unsigned i = 1; i <= count; ++i)
+        assert(hit[i] && hit[i]->data() == input.data() + i - 1);
+      rexc::Captures scratch;
+      assert(big->search(input, scratch)[count] == "b");
+      auto choice = rexc::compile("(?:" + many + "|z)+", backend);
+      assert(choice && !choice->match("z")["last"]);
+      assert(choice->prefix(input + "z")["last"] == "b");
+    }
+    assert(rexc::compile("(?s:.)x.", backend)->test("\nxa"));
+    assert(!rexc::compile("(?s:.)x.", backend)->test("ax\n"));
+    assert(rexc::compile("(?m)^x$", backend)->search("a\nx\nb").view() == "x");
+    assert(rexc::compile(R"(\f\v)", backend)->test("\f\v"));
     auto rep = rexc::compile("a{256}", backend);
     std::string a(256, 'a');
     assert(rep && rep->jit_status() == (backend == rexc::Backend::automatic

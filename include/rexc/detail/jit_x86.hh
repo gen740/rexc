@@ -210,8 +210,8 @@ struct LoopEmitter : KernelCode {
     return literal < 0 ? equal : different;
   }
 
-  void save(unsigned slot) {
-    if (slot >= inline_tags) {
+  void save(unsigned slot, unsigned slots = inline_tags) {
+    if (slots > 2 * Names::compact || slot >= slots) {
       failed = true;
       return;
     }

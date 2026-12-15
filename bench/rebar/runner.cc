@@ -65,8 +65,11 @@ size_t run_rexc(const R& re, View model, View text) {
   return workload(model, text, [&](View s) -> size_t {
     if (model == "grep") return bool(re.search(s));
     size_t total = 0;
-    for (const auto& m : re.find_all(s))
-      total += model == "count" ? 1 : m.view().size();
+    auto add = [&](View hit) { total += model == "count" ? 1 : hit.size(); };
+    if constexpr (requires { re.for_each_span(s, add); })
+      re.for_each_span(s, add);
+    else
+      for (const auto& m : re.find_all(s)) add(m.view());
     return total;
   });
 }

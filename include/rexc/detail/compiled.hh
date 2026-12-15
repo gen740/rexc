@@ -1,17 +1,32 @@
 #pragma once
 #include <memory>
+#include <mutex>
 #include <string>
 
+#include "bidirectional.hh"
+#include "branch_filter.hh"
+#include "capture_chain.hh"
+#include "choice_window.hh"
 #include "delimited.hh"
+#include "edge_scan.hh"
+#include "fixed_mask.hh"
+#include "fixed_pair.hh"
 #include "hot.hh"
 #include "jit.hh"
+#include "key_choices.hh"
+#include "keywords.hh"
 #include "large.hh"
+#include "one_pass.hh"
+#include "ordered_scan.hh"
+#include "required.hh"
 #include "run.hh"
 #include "scan_alternatives.hh"
 #include "span.hh"
 #include "suffix.hh"
 #include "tagged.hh"
+#include "token_dfa.hh"
 #include "window.hh"
+#include "word_runs.hh"
 
 namespace rexc::detail {
 
@@ -25,10 +40,147 @@ struct Compiled {
   // can reject a subject before the search machinery runs.
   size_t anchored_width = 0;
   int initial = -1;
+  bool whole_search = false, line_search = false;
+#ifdef REXC_DETAIL_AVX2
+  int prefix_band = -1;
+
+  // If the first 25 bytes share their high three bits, every match
+  // starting in [i,i+55] must intersect [i+24,i+55] in that band.
+  // Stop at the first possible block and let the usual filter verify it.
+  static size_t skip_bands(View s, size_t i, size_t last, int band) {
+    auto mask = _mm256_set1_epi8(char(0xe0)),
+         want = _mm256_set1_epi8(char(band));
+    for (; last - i >= 224; i += 224) {
+      auto eq = [&](size_t offset) {
+        auto v = _mm256_loadu_si256(
+            reinterpret_cast<const __m256i*>(s.data() + i + 24 + offset));
+        return _mm256_cmpeq_epi8(_mm256_and_si256(v, mask), want);
+      };
+      auto block = _mm256_or_si256(_mm256_or_si256(eq(0), eq(56)),
+                                   _mm256_or_si256(eq(112), eq(168)));
+      if (_mm256_movemask_epi8(block)) break;
+    }
+    return i;
+  }
+#endif
+  size_t maximum_width = View::npos;
+  std::unique_ptr<TokenDfa> tokens;
+  std::unique_ptr<OnePass> one_pass;
+  std::unique_ptr<FixedMask> fixed;
+  std::unique_ptr<FixedPair> fixed_pair;
+  std::unique_ptr<CaptureChain> chain;
+  std::unique_ptr<WordChoices> word_choices;
+  SparseColumn sparse;
+  Required required;
+  std::unique_ptr<OrderedScan> ordered;
+  std::unique_ptr<Bidirectional> bidi;
+
+  struct Deferred {
+    std::once_flag ready;
+    std::unique_ptr<Bidirectional> plan;
+  };
+
+  std::unique_ptr<Deferred> deferred;
+
+  Bidirectional* scanner() const {
+    if (!deferred) return bidi.get();
+    std::call_once(deferred->ready, [&] {
+      auto plan = std::make_unique<Bidirectional>();
+      if (plan->build(program)) deferred->plan = std::move(plan);
+    });
+    return deferred->plan.get();
+  }
+
+  std::unique_ptr<KeyChoices> keys;
+  std::unique_ptr<SharedPrefix> shared;
+  std::unique_ptr<Keywords> keywords;
+  std::unique_ptr<ChoiceWindow> choice;
+  std::unique_ptr<BranchFilter> branches;
+  std::optional<SpanPlan::Recipe> universal;
+  int key1 = -1, key2 = -1;
+  Interval final_range{Bits{}};
+
+  void bounds() {
+    const auto& p = program;
+    auto head = p.code[p.entry];
+    if (head.op == Op::begin && !head.a) {
+      bool bounded = true;
+      for (int pc = 1; pc < int(p.code.size()); ++pc) {
+        auto n = p.code[pc];
+        if (n.b >= pc ||
+            ((n.op == Op::alt || n.op == Op::lazy) && (n.a >= pc || !n.a)) ||
+            (!n.b && (n.op != Op::end || n.a))) {
+          bounded = false;
+          break;
+        }
+      }
+      if (bounded) maximum_width = p.length;
+      if (p.names.size() == 1 && !p.straight) {
+        whole_search = true;
+        for (size_t i = 1; i < p.code.size(); ++i) {
+          auto n = p.code[i];
+          if ((!n.b && (n.op != Op::end || n.a)) ||
+              ((n.op == Op::alt || n.op == Op::lazy) && !n.a))
+            whole_search = false;
+        }
+      }
+    } else if (head.op == Op::begin && head.a && p.names.size() == 1) {
+      auto id = Delimited::star(p, head.b);
+      auto end = p.code[p.code[head.b].b];
+      if (id >= 0 && end.op == Op::end && end.a && !end.b) {
+        Bits dot;
+        dot.set(10);
+        dot.invert();
+        line_search = p.sets[id] == dot;
+      }
+    }
+    if (!p.straight && p.min_bytes && p.code.size() <= limit &&
+        p.code[1].op == Op::byte) {
+      Interval r(p.sets[p.code[1].a]);
+      if (r.hi > r.lo && r.hi - r.lo < 32) {
+        bool required = true;
+        for (size_t i = 2; i < p.code.size(); ++i) {
+          auto n = p.code[i];
+          if (!n.b || ((n.op == Op::alt || n.op == Op::lazy) && !n.a))
+            required = false;
+        }
+        if (required) final_range = r;
+      }
+    }
+    if (p.names.size() <= 1 || p.straight) return;
+    // A single, mandatory final pair can rule out a captured miss
+    // without allocating thread banks. Saves consume no input.
+    if (p.code.size() > limit) return;
+    int prev[limit]{};
+    for (int pc = 1; pc < int(p.code.size()); ++pc) {
+      auto n = p.code[pc];
+      auto add = [&](int i) { prev[i] = prev[i] ? -1 : pc; };
+      add(n.b);
+      if (n.op == Op::alt || n.op == Op::lazy) add(n.a);
+    }
+    auto incoming = [&](int pc) {
+      while (pc != p.entry && prev[pc] > 0) {
+        pc = prev[pc];
+        auto n = p.code[pc];
+        if (n.op != Op::save) return n.op == Op::byte ? pc : -1;
+      }
+      return -1;
+    };
+    int b = incoming(0);
+    if (b <= 0) return;
+    int a = incoming(b);
+    if (a <= 0) return;
+    Interval x(p.sets[p.code[a].a]), y(p.sets[p.code[b].a]);
+    if (x.lo >= 0 && x.lo == x.hi && y.lo >= 0 && y.lo == y.hi) {
+      key1 = x.lo;
+      key2 = y.lo;
+    }
+  }
 
   bool rejects(View text, size_t start) const {
-    return anchored_width && (start || text.size() < anchored_width ||
-                              (initial >= 0 && text.front() != char(initial)));
+    return text.size() > maximum_width ||
+           (anchored_width && (start || text.size() < anchored_width ||
+                               (initial >= 0 && text.front() != char(initial))));
   }
   // Non-empty capture-free plans can advance an iterator by replacing
   // only its whole-match span.
@@ -40,17 +192,24 @@ struct Compiled {
     ending,
     context,
     byte_class,
+    counted,
     run,
     choices,
     frequent_triple,
+    folded_triple,
     fixed_tail,
-    fields
+    fields,
+    keyed,
+    masked,
+    edge
   };
   Simple simple = Simple::none;
+  bool periodic = false, compact = false;
+  size_t empty_after = 0;
   char literal[64]{};
   unsigned char classes[256]{};
 
-#if defined(REXC_DETAIL_AVX2)
+#if defined(REXC_DETAIL_AVX2) || defined(REXC_DETAIL_NEON)
   // X+ Y+ literal optionally followed by Y+ X+. Each boundary is
   // determined by disjoint classes. A rejected suffix cannot hide a
   // later match, so resume at the next literal, including overlaps.
@@ -92,17 +251,30 @@ struct Compiled {
   Capture paired(View s, size_t start, LiteralCursor& cursor) const {
     if (start >= s.size()) return {};
     View word(literal, word_size);
+#ifdef REXC_DETAIL_AVX2
     if (simple == Simple::pair) {
       auto pos = cursor.pair(s, start, word, filter.gap);
       if (pos == View::npos) return {};
       return s.substr(pos, word_size);
     }
+#else
+    (void)cursor;
+#endif
     auto type = [&](size_t i) {
       return classes[static_cast<unsigned char>(s[i])];
     };
     size_t scan = start;
     while (s.size() - scan >= word_size + 2) {
+#ifdef REXC_DETAIL_AVX2
       auto pos = cursor.pair(s, scan + 2, word, word_size - 1);
+#else
+      auto pos = scan_pair<false>(s, scan + 2, s.size() - word_size,
+                                  word.front(), word.back(), word_size - 1);
+      if (pos != View::npos && s.substr(pos, word_size) != word) {
+        scan = pos - 1;
+        continue;
+      }
+#endif
       if (pos == View::npos) break;
       scan = pos - 1;
       size_t first = pos, end = pos + word_size;
@@ -130,23 +302,63 @@ struct Compiled {
   }
 #endif
 
+  size_t run_max = 0;
+
+  Capture counted(View s, Mode mode, size_t start) const {
+    auto minimum = program.min_bytes;
+    if (mode == Mode::full && s.size() > run_max) return {};
+    while (start <= s.size() && s.size() - start >= minimum) {
+      if (mode == Mode::search && minimum >= 4) {
+        size_t i = start + minimum;
+#if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_SSSE3) || \
+    defined(REXC_DETAIL_WASM)
+        if (minimum >= 32 && run.vector_test(s.substr(start, minimum)))
+          i = start;
+#endif
+        while (i > start && classes[static_cast<unsigned char>(s[i - 1])]) --i;
+        if (i > start) {
+          start = i;
+          continue;
+        }
+      }
+      size_t end = start + (mode == Mode::search && minimum >= 4 ? minimum : 0),
+             limit = start + std::min(run_max, s.size() - start);
+      while (end < limit && classes[static_cast<unsigned char>(s[end])]) ++end;
+      if (end - start >= minimum && (mode != Mode::full || end == s.size()))
+        return s.substr(start, end - start);
+      if (mode != Mode::search || end == s.size()) break;
+      start = end + 1;
+    }
+    return {};
+  }
+
   Capture scan_simple(View s, size_t start) const {
     if (start >= s.size()) return {};
-#if defined(REXC_DETAIL_AVX2)
+#if defined(REXC_DETAIL_AVX2) || defined(REXC_DETAIL_NEON)
     if (simple == Simple::context || simple == Simple::pair) {
       LiteralCursor cursor;
       return paired(s, start, cursor);
     }
 #endif
+    if (simple == Simple::folded_triple) {
+      LiteralCursor cursor;
+      auto at = cursor.next<true>(s, start, literal);
+      if (at == View::npos) return {};
+      return s.substr(at, 3);
+    }
+    if (simple == Simple::masked) return fixed->search(s, start);
+    if (simple == Simple::keyed) return keys->search(program, s, start);
+    if (simple == Simple::edge) return edge.search(program, s, start);
     if (simple == Simple::ending) {
       LiteralCursor cursor;
-      return suffix.ending(s, start, cursor, classes);
+      return suffix.ending(program, s, start, cursor, classes);
     }
     if (simple == Simple::choices) {
       auto hit = alternatives.search(s, start);
       if (hit.empty()) return {};
       return hit;
     }
+    if (simple == Simple::counted) return counted(s, Mode::search, start);
     if (simple == Simple::run) {
       Capture result;
       scan_run(program, s, Mode::search, start, &result);
@@ -236,6 +448,42 @@ struct Compiled {
     if (n > s.size() - start) return {};
     auto last = s.size() - n;
     View needle(literal, n);
+    if (periodic && last - start >= 63 && literal[0] >= 'A' &&
+        literal[0] <= 'Z') {
+      // Continue with a single byte while probes are sparse. Dense
+      // candidates switch to the periodic filter at the first untested start.
+      size_t probes = 0, origin = start;
+      while (start <= last) {
+        auto at = sparse_byte(s.substr(0, last + 1), start, literal[0]);
+        if (at == View::npos) return {};
+        if (s[at + 1] == literal[1] && s.substr(at, n) == needle)
+          return s.substr(at, n);
+        start = at + 1;
+        if (++probes > 8 + (start - origin) / 512) break;
+      }
+      if (start > last) return {};
+    }
+    if (periodic && last - start >= 63) {
+      start = periodic_prefix(s, start, last, needle);
+      if (start == View::npos) return {};
+    }
+#ifdef REXC_DETAIL_AVX2
+    // Three- and four-byte scalar leads benefit from a selective interior
+    // pair. Two-byte leads keep the existing byte-band skip.
+    if (n > 8 && static_cast<unsigned char>(literal[0]) >= 224 &&
+        filter.offset && filter.gap && last - start >= 64) {
+      for (; start <= last; ++start) {
+        auto i = scan_pair<false>(s, start + filter.offset, last + filter.offset,
+                                  filter.byte, filter.second, filter.gap);
+        if (i == View::npos) break;
+        start = i - filter.offset;
+        if (s.substr(start, n) == needle) return s.substr(start, n);
+      }
+      return {};
+    }
+    if (prefix_band >= 0 && last - start >= 4096)
+      start = skip_bands(s, start, last, prefix_band);
+#endif
 #if defined(REXC_DETAIL_NEON)
     if (n >= 16 && last - start <= 48) {
       auto p = s.data();
@@ -329,7 +577,9 @@ struct Compiled {
   Window window;
   Delimited delimited;
   Sequence sequence;
+  Separator separator;
   Suffix suffix;
+  EdgeScan edge;
   std::array<size_t, 18> offsets{};
 
   std::unique_ptr<LargePlan> large;
@@ -404,7 +654,7 @@ struct Compiled {
   // inline storage even when the source pattern is much longer.
   void save_names(View s) {
     for (size_t i = 1; i < program.names.size(); ++i) {
-      auto& name = program.names.entries[i];
+      auto& name = program.names[i];
       auto offset = group_names.size();
       group_names.append(s.substr(name.offset, name.length));
       name.offset = offset;
@@ -420,6 +670,12 @@ struct Compiled {
       program.length = s.size();
       if (native_enabled) native.build(program, direct);
       return;
+    }
+    if (s.size() >= 64) {
+      if (auto words = Dictionary::parse(s)) {
+        large = std::make_unique<LargePlan>(std::move(words));
+        return;
+      }
     }
     Compiler cursor{s, true};
     if (direct.parse(cursor, filter, offsets)) {
@@ -442,7 +698,14 @@ struct Compiled {
         }
         if (simple == Simple::literal) {
           filter.prefer_rare(View(literal, direct.length));
+          periodic = direct.length >= 7 && literal[0] != literal[1] &&
+                     std::equal(literal, literal + 5, literal + 2);
 #if defined(REXC_DETAIL_AVX2)
+          if (direct.length >= 25 &&
+              std::all_of(literal + 1, literal + 25, [&](char c) {
+                return ((c ^ literal[0]) & 0xe0) == 0;
+              }))
+            prefix_band = literal[0] & 0xe0;
           if (direct.length >= 3 && literal[0] >= 'A' && literal[0] <= 'Z' &&
               literal[1] >= 'a' && literal[1] <= 'z' && filter.gap &&
               !filter.offset) {
@@ -464,14 +727,199 @@ struct Compiled {
       return;
     }
     filter = {};
-    program = Compiler{s, true}.build();
-    save_names(s);
-    if (program.rows.empty()) {
-      large = std::make_unique<LargePlan>(program);
+    Compiler parser{s, true};
+    parser.parse_tree();
+    auto root = parser.tree[parser.root];
+    if (root.op == Op::repeat && root.b > 0 && root.c >= root.b &&
+        parser.tree[root.a].op == Op::byte) {
+      // Keep the same expansion limit as the instruction compiler.
+      parser.check(size_t(2 * root.c - root.b) < Compiler::dynamic_limit,
+                   "expanded program too large");
+      program = std::move(parser.p);
+      program.min_bytes = root.b;
+      auto& set = program.sets[parser.tree[root.a].a];
+      if (root.b >= 32)
+        for (int i = 0; i < 128; ++i)
+          if (set.has(i)) run.masks[i & 15] |= 1 << (i >> 4);
+      for (int i = 0; i < 256; ++i) classes[i] = set.has(i);
+      run_max = root.c;
+      simple = Simple::counted;
       if (native_enabled) native.build(program, direct);
       return;
     }
-    alternatives = Alternatives(program);
+    parser.lower_tree();
+    empty_after = parser.empty_after;
+    // Short straight predicates with a selective literal already have
+    // a bounded direct verifier. A DFA duplicates the same byte checks.
+    if (parser.p.straight && parser.p.names.size() == 1 &&
+        parser.p.length >= 3 && parser.p.length <= 8 &&
+        parser.p.code.size() == parser.p.length + 1) {
+      auto f = fixed_filter(parser.p);
+      if (f.gap && !f.fold) {
+        program = std::move(parser.p);
+        filter = f;
+        for (int pc = program.entry; pc; pc = program.code[pc].b)
+          if (program.code[pc].op != Op::byte)
+            throw Error{0, "invalid straight predicate"};
+        compact = true;
+        return;
+      }
+    }
+    bool chunks = parser.p.names.size() == 1 && edge.chunks(parser);
+    // For large, branching capture programs a second untagged DFA can
+    // cost more than the tagged plan itself. Keep the ordered bytecode
+    // as the general matcher when an extraction plan covers the search.
+    const auto& graph = parser.p;
+    // For a wide unanchored alternation, keep a single prioritized
+    // machine instead of expanding the Cartesian product of columns.
+    if (graph.names.size() == 1 && graph.code.size() <= limit &&
+        graph.code.size() >= 64 && graph.sets.size() >= 20 &&
+        graph.code[graph.entry].op == Op::alt && !parser.has_boundary &&
+        std::any_of(graph.code.begin(), graph.code.end(),
+                    [](Node n) { return n.op == Op::lazy; })) {
+      OrderedScan plan;
+      if (plan.build(graph, [&](int id) { return graph.sets[id]; }))
+        ordered = std::make_unique<OrderedScan>(std::move(plan));
+    }
+    bool tagged_graph = !graph.straight && graph.names.size() > 1 &&
+                        graph.code.size() >= 32 && graph.code.size() <= limit &&
+                        (graph.code[graph.entry].op == Op::begin ||
+                         (graph.sets.size() >= 5 && graph.names.size() > 2 &&
+                          graph.names.size() <= 9 && graph.min_bytes));
+    program = (tagged_graph || ordered) ? std::move(parser.p) : parser.finish();
+    if (chunks) simple = Simple::edge;
+    save_names(s);
+    bounds();
+    if (!program.straight && program.names.size() > 1 &&
+        program.code[program.entry].op == Op::begin) {
+      OnePass plan;
+      if (plan.build(program, true, native_enabled))
+        one_pass = std::make_unique<OnePass>(std::move(plan));
+    }
+    if ((!one_pass || !one_pass->native) && program.names.size() > 1 &&
+        program.names.size() <= 9) {
+      auto first = program.code[program.entry];
+      if (first.op == Op::begin) {
+        CaptureChain plan;
+        if (plan.build(program))
+          chain = std::make_unique<CaptureChain>(std::move(plan));
+      } else if (first.op == Op::boundary && program.code.size() <= limit) {
+        WordChoices plan;
+        if (plan.collect(program, first.b))
+          word_choices = std::make_unique<WordChoices>(plan);
+      }
+    }
+    if (std::any_of(program.code.begin(), program.code.end(),
+                    [](auto n) { return n.op == Op::boundary; }))
+      keywords =
+          Keywords::build(program, [&](int id) { return program.sets[id]; });
+    if (!keywords && program.names.size() > 9) {
+      TokenDfa plan;
+      if (plan.build(program, program.sets))
+        tokens = std::make_unique<TokenDfa>(std::move(plan));
+    }
+    universal = SpanPlan::universal(program);
+    if (program.code.size() <= limit && program.names.size() <= 9 &&
+        (program.names.size() > 1 || program.rows.empty())) {
+      int pc = program.entry;
+      while (program.code[pc].op == Op::save && !(program.code[pc].a & 1))
+        pc = program.code[pc].b;
+      if (program.code[pc].op == Op::alt) {
+        BranchFilter plan;
+        if (plan.collect(program, pc)) {
+          plan.prepare(program);
+          branches = std::make_unique<BranchFilter>(plan);
+        }
+      }
+    }
+    if (!branches && !one_pass && !keywords && program.names.size() > 1 &&
+        !program.straight) {
+      if ((program.code[program.entry].op == Op::alt ||
+           (program.code[program.entry].op == Op::byte &&
+            program.code.size() < 64)) &&
+          program.code.size() <= limit) {
+        SharedPrefix plan;
+        if (plan.collect(program, program.entry)) {
+          for (size_t i = 0; i < plan.length; ++i)
+            plan.filter.add((unsigned char)plan.text[i], i);
+          shared = std::make_unique<SharedPrefix>(plan);
+        }
+      }
+      if (!shared)
+        required.build(
+            program, [&](int id) { return Interval(program.sets[id]); },
+            [&](int id) { return program.sets[id]; });
+    }
+    if (program.names.size() == 1 && program.code.size() <= limit &&
+        program.code[program.entry].op == Op::alt) {
+      FixedPair pair;
+      if (pair.build(program, classes))
+        fixed_pair = std::make_unique<FixedPair>(pair);
+      alternatives = Alternatives(program);
+      if (!alternatives.count) {
+        KeyChoices plan;
+        if (plan.collect(program, program.entry)) {
+          plan.refine(program);
+          keys = std::make_unique<KeyChoices>(plan);
+          simple = Simple::keyed;
+        } else if (!branches) {
+          BranchFilter candidates;
+          if (candidates.collect(program, program.entry)) {
+            candidates.prepare(program);
+            branches = std::make_unique<BranchFilter>(candidates);
+          }
+        }
+      }
+    }
+    bool prefix_pair = false;
+    if (program.names.size() == 1 && program.code.size() >= 64 &&
+        program.code[program.entry].op == Op::alt && simple == Simple::none &&
+        !alternatives.count && !branches) {
+      auto n = program.code[program.entry];
+      TripleKeys keys;
+      prefix_pair = keys.add(program, n.a, 0) && keys.add(program, n.b, 1);
+    }
+    if (!chunks && program.min_bytes && !program.straight && !tokens &&
+        !keywords && !one_pass && !branches && !shared && !universal &&
+        (prefix_pair || program.code.size() > limit ||
+         (program.names.size() > 1 && program.code.size() >= 64))) {
+      // Large assertion-free programs need a search DFA only at the
+      // first unanchored scan. Full matches use the lowered program.
+      if (program.code.size() > limit && program.names.size() == 1 &&
+          std::none_of(program.code.begin(), program.code.end(), [](Node n) {
+            return n.op == Op::boundary || n.op == Op::begin || n.op == Op::end;
+          })) {
+        deferred = std::make_unique<Deferred>();
+      } else if (auto plan = std::make_unique<Bidirectional>();
+                 plan->build(program)) {
+        bidi = std::move(plan);
+        OnePass extract;
+        if (extract.build(program, false))
+          one_pass = std::make_unique<OnePass>(std::move(extract));
+      }
+    }
+    if (!one_pass && !bidi && !branches && !keywords && !tokens &&
+        !program.straight && program.names.size() > 1 &&
+        program.names.size() <= 9 &&
+        (program.code[program.entry].op == Op::begin ||
+         program.code[program.entry].op == Op::boundary || shared ||
+         (program.code.size() >= 16 && required.byte >= 0))) {
+      OrderedScan scan;
+      if (scan.build(program, [&](int id) { return program.sets[id]; }))
+        ordered = std::make_unique<OrderedScan>(std::move(scan));
+    }
+    if (program.rows.empty()) {
+      large =
+          std::make_unique<LargePlan>(program, !tokens && !bidi && !deferred);
+      if (native_enabled) native.build(program, direct);
+      return;
+    }
+    if (program.names.size() == 2 &&
+        program.code[program.entry].op != Op::save) {
+      ChoiceWindow w;
+      if (w.build(program))
+        choice = std::make_unique<ChoiceWindow>(std::move(w));
+    }
     if (alternatives.count) simple = Simple::choices;
     run = ClassRun(program);
     if (run.head < 0 && run.tail >= 0 && program.straight &&
@@ -480,12 +928,13 @@ struct Compiled {
     if (program.run_set >= 0 && program.minimum) simple = Simple::run;
     if (!program.straight) {
       sequence = Sequence(program);
-#if defined(REXC_DETAIL_AVX2)
+      separator.build(program);
+#if defined(REXC_DETAIL_AVX2) || defined(REXC_DETAIL_NEON)
       build_context();
 #endif
       if (!sequence.valid) {
         suffix = Suffix(program);
-        if (suffix.length == 3 && suffix.head < 0) {
+        if (suffix.length == 3) {
           for (int i = 0; i < 256; ++i)
             classes[i] = program.sets[suffix.body].has(i);
           simple = Simple::ending;
@@ -511,7 +960,27 @@ struct Compiled {
       }
     }
     if (program.straight) {
+      sparse.build(program);
       filter = fixed_filter(program);
+      if (program.names.size() == 1 && program.code.size() == 4 &&
+          program.length == 3 && filter.fold) {
+        size_t n = 0;
+        for (int pc = program.entry; pc; pc = program.code[pc].b) {
+          Starts pair(program.sets[program.code[pc].a]);
+          if (pair.a < 'A' || pair.a > 'Z' || pair.b != pair.a + 32) break;
+          literal[n++] = char(pair.b);
+        }
+        if (n == 3) simple = Simple::folded_triple;
+      }
+      if (program.length >= 4 && program.length <= 64 && filter.byte < 0 &&
+          simple == Simple::none && program.names.size() == 1) {
+        auto plan = std::make_unique<FixedMask>();
+        if (plan->build(
+                program, [&](int id) { return program.sets[id]; }, 256)) {
+          fixed = std::move(plan);
+          simple = Simple::masked;
+        }
+      }
       auto first = program.code[program.entry];
       if (program.names.size() == 1 && program.length == 2 &&
           first.op == Op::byte && program.code[first.b].op == Op::byte &&
@@ -532,6 +1001,10 @@ struct Compiled {
           }
         }
       }
+    }
+    if (simple == Simple::none) {
+      edge.build(program);
+      if (edge.kind != EdgeScan::none) simple = Simple::edge;
     }
     if (native_enabled) {
       native.build(program, direct);

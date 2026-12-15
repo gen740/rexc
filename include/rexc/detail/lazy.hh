@@ -39,8 +39,9 @@ struct LazySearch {
 
   State state[states];
   Edge edge[edges];
-  std::uint16_t lookup[states][64];
+  std::uint16_t lookup[states * 64];
   int used = 0, transitions = 0;
+  Byte index[128]{};
 
   // An accept blocks lower priority paths, including later starts. Keep
   // higher priority paths alive until they fail or replace the match.
@@ -63,15 +64,24 @@ struct LazySearch {
   }
 
   int intern(const State& s, int width) {
-    for (int i = 0; i < used; ++i) {
+    // The ordered PC list determines transition behavior. Hash the first
+    // few instructions, then compare the complete frontier on collision.
+    std::uint64_t key;
+    // close() fills a zero-initialized State, including the unused tail.
+    std::memcpy(&key, s.pc, sizeof(key));
+    unsigned slot = ((key ^ s.count) * 0x9e3779b97f4a7c15ULL) >> 57;
+    while (index[slot]) {
+      int i = index[slot] - 1;
       const auto& t = state[i];
       if (t.count == s.count && t.locked == s.locked &&
           std::equal(s.pc, s.pc + s.count, t.pc))
         return i;
+      slot = (slot + 1) & 127;
     }
     if (used >= states || width < 1 || width > 64) return -1;
+    index[slot] = Byte(used + 1);
     state[used] = s;
-    std::fill_n(lookup[used], width, 0);
+    std::fill_n(lookup + used * width, width, 0);
     return used++;
   }
 
@@ -146,7 +156,7 @@ struct LazySearch {
       if (length >= std::size(path) || tail.size() < 4 * (length + 1)) return 0;
       auto cls = p.classes[Byte(tail[length])];
       if (cls >= p.width) return 0;
-      auto ix = lookup[next][cls];
+      auto ix = lookup[next * p.width + cls];
       if (!ix) return 0;
       path[length] = &edge[ix - 1];
       classes[length++] = cls;
@@ -252,25 +262,38 @@ struct LazySearch {
       }
       auto c = static_cast<Byte>(s[pos]);
       if (p.classes[c] >= p.width) return false;
-      auto& ix = cache.lookup[id][p.classes[c]];
-      if (!ix) {
-        if (cache.transitions >= edges ||
-            !cache.advance(p, id, c, cache.edge[cache.transitions])) {
+      auto ix = cache.lookup + id * p.width + p.classes[c];
+      if (!*ix) {
+        // Keep state zero reserved for the initial closure. Intern the
+        // ordered frontier again without touching its offset bank, any
+        // pending acceptance, or the position of the next input byte.
+        if (cache.used == states || cache.transitions == edges) {
+          auto saved = current;
+          cache.used = cache.transitions = 0;
+          std::fill_n(cache.index, 128, 0);
+          cache.intern(initial, p.width);
+          id = cache.intern(saved, p.width);
+          if constexpr (!std::is_same_v<Hot, std::nullptr_t>)
+            std::fill_n(visits, states, 0);
+          ix = cache.lookup + id * p.width + p.classes[c];
+        }
+        if (!cache.advance(p, id, c, cache.edge[cache.transitions])) {
+          const auto& frontier = cache.state[id];
           if (resume) {
             resume->pos = pos;
             resume->begin = begin;
             resume->end = end;
             // A terminal accept has already been recorded above.
-            auto n = current.count - (current.pc[current.count - 1] == 0);
+            auto n = frontier.count - (frontier.pc[frontier.count - 1] == 0);
             resume->count = n;
-            std::copy_n(current.pc, n, resume->pc);
+            std::copy_n(frontier.pc, n, resume->pc);
             std::copy_n(offsets[bank], n, resume->offsets);
           }
           return false;
         }
-        ix = static_cast<std::uint16_t>(++cache.transitions);
+        *ix = static_cast<std::uint16_t>(++cache.transitions);
       }
-      const auto& e = cache.edge[ix - 1];
+      const auto& e = cache.edge[*ix - 1];
       id = e.dest;
       offsets[bank][slots] = pos + 1;
       for (int j = 0; j < cache.state[id].count; ++j)

@@ -1,4 +1,6 @@
 #pragma once
+#include <cstring>
+
 #include "scan.hh"
 
 namespace rexc::detail {
@@ -8,6 +10,75 @@ namespace rexc::detail {
 constexpr int letter_rank(int c) {
   constexpr View order = "zqxjkvbpgyfwmucldrhsnioate";
   return c >= 'a' && c <= 'z' ? int(order.find(char(c))) : -1;
+}
+
+// A prefix of period two and at least seven bytes contains an aligned
+// four-byte word in one of two rotations for every possible start.
+// Probe four starts per lane and verify surviving blocks in input order.
+inline size_t periodic_prefix(View s, size_t start, size_t last, View needle) {
+#if defined(REXC_DETAIL_AVX2) || defined(REXC_DETAIL_NEON)
+#ifdef REXC_DETAIL_AVX2
+  // Align the vector loads for long scans. Check the omitted starts
+  // with the first pair, including candidates at the seam.
+  if (last - start >= 256) {
+    auto misalignment =
+        reinterpret_cast<std::uintptr_t>(s.data() + start + 3) & 31;
+    auto stop = start + ((32 - misalignment) & 31);
+    for (; start < stop; ++start)
+      if (s[start] == needle[0] && s[start + 1] == needle[1]) return start;
+  }
+#endif
+  std::uint32_t a, b;
+  std::memcpy(&a, needle.data(), 4);
+  std::memcpy(&b, needle.data() + 1, 4);
+#ifdef REXC_DETAIL_AVX2
+  // Both rotations agree on every bit selected by the invariant mask.
+  // Test four vectors before reducing. Exact verification follows.
+  if (std::popcount(a ^ b) <= 16) {
+    auto invariant = _mm256_set1_epi32(int(~(a ^ b)));
+    auto want = _mm256_set1_epi32(int(a & b));
+    auto candidate = [&](const char* p) {
+      auto x = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p));
+      return _mm256_cmpeq_epi32(_mm256_and_si256(x, invariant), want);
+    };
+    while (last - start >= 127) {
+      auto p = s.data() + start + 3;
+      auto x = _mm256_or_si256(candidate(p), candidate(p + 32));
+      auto y = _mm256_or_si256(candidate(p + 64), candidate(p + 96));
+      if (_mm256_movemask_epi8(_mm256_or_si256(x, y))) break;
+      if (last - start == 127) return View::npos;
+      start += 128;
+    }
+  }
+#endif
+  for (; last - start >= 63; start += 64) {
+    auto p = s.data() + start + 3;
+#ifdef REXC_DETAIL_AVX2
+    auto either = [&](const char* q) {
+      auto x = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(q));
+      return _mm256_or_si256(_mm256_cmpeq_epi32(x, _mm256_set1_epi32(a)),
+                             _mm256_cmpeq_epi32(x, _mm256_set1_epi32(b)));
+    };
+    if (_mm256_movemask_epi8(_mm256_or_si256(either(p), either(p + 32)))) break;
+#else
+    auto either = [&](const char* q) {
+      auto x = vreinterpretq_u32_u8(
+          vld1q_u8(reinterpret_cast<const std::uint8_t*>(q)));
+      return vorrq_u32(vceqq_u32(x, vdupq_n_u32(a)),
+                       vceqq_u32(x, vdupq_n_u32(b)));
+    };
+    if (vmaxvq_u32(vorrq_u32(vorrq_u32(either(p), either(p + 16)),
+                             vorrq_u32(either(p + 32), either(p + 48)))))
+      break;
+#endif
+    if (last - start == 63) return View::npos;
+  }
+#else
+  (void)s;
+  (void)last;
+  (void)needle;
+#endif
+  return start;
 }
 
 struct Filter {
@@ -121,6 +192,17 @@ struct Filter {
 
   constexpr void prefer_rare(View literal) {
     if (literal.size() < 3 || offset || byte < 0 || second < 0 || fold) return;
+    // For UTF-8 literals a leading byte often identifies only a script.
+    // Use the trailing byte of the first scalar and the final byte instead.
+    if (byte >= 194 && byte <= 244 && (second & 192) == 128) {
+      size_t end = byte < 224 ? 1 : byte < 240 ? 2 : 3;
+      if (end + 1 < literal.size() && (literal[end] & 192) == 128) {
+        *this = {int(static_cast<unsigned char>(literal[end])), end,
+                 int(static_cast<unsigned char>(literal.back())),
+                 literal.size() - 1 - end};
+        return;
+      }
+    }
     // Leave repeated prefixes and the three-byte filter alone unless
     // a rare internal letter provides a more selective constraint.
     if (byte >= 'A' && byte <= 'Z') {
@@ -245,7 +327,7 @@ constexpr Filter fixed_filter(const auto& p) {
   // No singleton survived (for example an ASCII case-folded literal).
   // A pair of possible starts still rejects most windows without decoding
   // a single instruction. Standalone classes have their own scanner.
-  if (filter.byte < 0 && pos > 1) {
+  if ((filter.byte < 0 || filter.second < 0) && pos > 1) {
     for (int pc = p.entry; pc; pc = p.code[pc].b) {
       auto n = p.code[pc];
       if (n.op != Op::byte) continue;
@@ -267,6 +349,7 @@ constexpr Filter fixed_filter(const auto& p) {
         }
         if (filter.fold) return filter;
       }
+      if (filter.byte >= 0) return filter;
       return {starts.a, 0, starts.b, 0};
     }
   }

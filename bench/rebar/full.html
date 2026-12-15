@@ -1,0 +1,414 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Full Rebar results · rexc</title>
+<style>
+{{THEME}}
+main{width:min(1150px,94%);margin:32px auto 72px}
+h1{font-size:clamp(32px,5vw,54px);line-height:1.15;letter-spacing:-.045em;margin:10px 0}
+h2{letter-spacing:-.03em;margin:1.5em 0 .45em}
+p{max-width:78ch;color:var(--sub);margin:.5em 0 1em}
+.eyebrow{font:700 12px var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--accent)}
+.flex,.picks{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.flex{justify-content:space-between}
+button,select{font:inherit;border:1px solid var(--line);border-radius:7px;padding:7px 12px;color:inherit;background:var(--paper);max-width:100%}
+button,select{cursor:pointer}
+button[aria-pressed=true]{background:var(--active);color:var(--accent);border-color:var(--accent);font-weight:700}
+.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin:22px 0}
+.cards>div{padding:16px 20px;background:var(--soft);border-radius:12px;border:1px solid var(--line)}
+strong{font-size:clamp(22px,3vw,34px);display:block;letter-spacing:-.04em}
+small{display:block;font-size:13px;color:var(--sub)}
+#bar{height:12px;border-radius:3px;display:flex;overflow:hidden;margin:10px 0}
+#legend{font-size:14px;gap:8px 24px}
+#legend span{border-bottom:3px solid;padding-bottom:3px}
+.wrap{overflow:auto;max-height:72vh;border:1px solid var(--line);border-radius:9px;margin:8px 0 20px}
+table{border-spacing:0;font-variant-numeric:tabular-nums;font-size:14px;width:100%;text-align:right}
+th,td{padding:10px;border-bottom:1px solid var(--line);white-space:nowrap}
+th{position:sticky;top:0;background:var(--soft);font-size:13px}
+td:first-child,th:first-child{text-align:left;white-space:normal;min-width:190px;overflow-wrap:anywhere}
+td:first-child{font-weight:600}
+td:first-child small{font-weight:400}
+tr:hover{background:var(--soft)}
+.win{background:var(--win);color:var(--green);font-weight:bold}
+.excluded{opacity:.65}
+.bad{color:var(--accent);font-size:13px}
+.bad small{font-size:12px;line-height:1.35;white-space:normal;overflow-wrap:anywhere;max-width:16em;min-width:10em;margin:3px 0 0 auto}
+#info{padding:clamp(14px,3vw,26px);width:min(710px,93%);max-height:90dvh}
+#info h2{margin:6px 0;font-size:clamp(18px,3vw,23px);overflow-wrap:anywhere;line-height:1.3}
+#info button,#info select{font-size:14px;padding:5px 10px}
+#info button:hover{border-color:var(--accent)}
+.source{margin:18px 0;background:var(--soft);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+#pattern{white-space:pre-wrap;overflow-wrap:anywhere;font:600 16px/1.6 var(--mono);margin:10px 0 2px;max-height:24vh;overflow:auto;color:var(--green);user-select:all}
+#pattern:empty::before{content:"Empty regex (0 bytes)";color:var(--sub);font-style:italic}
+#more{margin-top:10px}
+#detail{margin-bottom:0;font:13px/1.55 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
+#rows button{padding:0;font:inherit;text-align:left;overflow-wrap:anywhere;border:0;background:none;text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:4px}
+dialog{width:min(640px,92%);color:inherit;background:var(--paper);border:1px solid var(--line);border-radius:12px}
+dialog::backdrop{background:#100b09aa}
+@media(max-width:740px){.cards{grid-template-columns:1fr;gap:6px}.cards>div{padding:10px 14px}strong{display:inline;margin-left:8px}.picks{gap:6px;font-size:14px}}
+#metrics{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin:22px 0 12px}
+#metrics button{text-align:left;padding:11px 14px;line-height:1.4}
+#metrics button small{margin-top:4px;font-weight:400}
+#metrics button[aria-pressed=true]{box-shadow:inset 0 -3px var(--accent)}
+#metrics button:hover{border-color:var(--accent)}
+#extremes{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:12px}
+#extremes button{white-space:normal;text-align:left;overflow-wrap:anywhere;padding:14px}
+#extremes small{display:block;margin-top:5px}
+#description{margin:0 0 14px;font-size:15px;max-width:93ch}
+#host{margin-left:auto}
+#scope[hidden],#group[hidden]{display:none}
+@media(max-width:900px){#metrics{grid-template-columns:repeat(2,1fr)}#metrics button:first-child{grid-column:span 2}#metrics button{font-size:14px;padding:9px}#host{width:100%}}
+</style>
+<div class="mast"><nav><a class="brand" href="index.html">rexc</a><a href="index.html">Benchmarks</a></nav></div>
+<main>
+<div class="eyebrow">310 upstream workloads · Static &amp; dynamic</div>
+<div class="flex"><h1>Full Rebar results</h1><div class="picks">
+<button id="arm" aria-pressed="true">ARM64</button><button id="intel" aria-pressed="false">x86-64</button></div></div>
+<div id="metrics" role="group" aria-label="Measurement">
+<button data-view="all">All dynamic<small>310 workloads</small></button>
+<button data-view="build">Static compile time<small>310 workloads</small></button>
+<button data-view="search">Static search time<small>310 workloads</small></button>
+<button data-view="compile">Compile time<small>38 runtime builds</small></button>
+<button data-view="scan">Search time<small>271 searches</small></button>
+</div>
+<p id="description"></p>
+<div class="picks">
+<select id="group" aria-label="Workload group">
+<option>All 310</option><option>Search</option><option>Compile</option><option>Search · sets</option><option>Compile · sets</option><option>Regex redux</option>
+<option id="latest" value="latest">Original 50</option><option id="guard" value="guard">Challenge set · 54</option>
+</select>
+<select id="scope" aria-label="Engines in comparison">
+<option value="any">All available peers</option>
+<option value="1">rexc vs Rust regex</option>
+<option value="2">rexc vs RE2</option>
+<option value="3">rexc vs PCRE2-JIT</option>
+</select>
+<small id="host"></small></div>
+<div class="cards">
+<div>rexc validated<strong id="valid"></strong><small><span id="coverage"></span></small></div>
+<div>rexc fastest<strong id="wins"></strong><small><span id="winNote"></span></small></div>
+<div>At least 2× faster<strong id="double"></strong><small><span id="peerNote"></span></small></div>
+</div>
+<div class="eyebrow">Fastest validated result per workload</div><div id="bar"></div><div id="legend" class="picks"></div>
+<section id="buildDetails" hidden>
+<h2>Compiler CPU time</h2>
+<p id="buildCounts"></p>
+<p id="paired"></p><div id="extremes"></div>
+</section>
+<h2>Explore the results</h2>
+<div class="picks">
+<select id="filter" aria-label="Result filter"><option>Every result</option><option>rexc slower</option><option>rexc fastest</option><option>No winner</option><option>rexc failed</option><option>Head-to-head</option><option>Partial coverage</option><option>Slower · partial coverage</option><option>Only one passed</option><option>All engines passed</option><option hidden>rexc rejected</option><option hidden>CTRE rejected</option><option hidden>Built but failed validation</option></select>
+<select id="order" aria-label="Order by"><option>Lowest speedup first</option><option>Workload name</option><option>Slowest rexc first</option><option hidden>Slowest CTRE · paired</option><option hidden>Largest rexc saving</option><option hidden>Largest CTRE saving</option><option>Highest speedup first</option></select>
+<small id="count" aria-live="polite"></small></div>
+<p><small><span id="samples"></span> · ◆ fastest · Speedup = fastest eligible competitor time / rexc time. ▲ above 1× favors rexc, ▼ below 1× favors the competitor. Select a workload to see its regex, expected counts and errors. <span id="partial">Only passing engines compete. A sole passing engine wins by default. Rows with no valid result stay in the denominator.</span> Table filters leave the summary unchanged.</small></p>
+<div class="wrap" tabindex="0"><table>
+<thead><tr id="head"></tr></thead>
+<tbody id="rows"></tbody></table></div>
+<dialog id="info" aria-labelledby="workload">
+<div class="flex"><span class="eyebrow" id="cpu"></span><form method="dialog"><button>Close</button></form></div>
+<h2 id="workload"></h2><small id="meta"></small>
+<div class="source">
+<div class="flex"><span class="eyebrow" id="label"></span>
+<select id="step" aria-label="Regex-redux step" hidden></select>
+<button id="copy" aria-live="polite">Copy regex</button></div>
+<pre id="pattern" tabindex="0"></pre>
+<button id="more" hidden></button>
+</div>
+<pre id="detail"></pre>
+</dialog>
+<noscript>Enable JavaScript to explore the results or download the CSV files below.</noscript>
+<h2 id="method">Method &amp; downloads</h2>
+<p><a href="latest.csv">ARM64 results ↓</a> · <a href="x86-latest.csv">x86-64 results ↓</a> · <a href="full-cases.csv">Manifest &amp; input hashes</a> · <a href="https://github.com/gen740/rexc/tree/main/bench/rebar">Reproduction instructions</a></p>
+<p><a href="static-time.csv">Static ARM64 ↓</a> · <a href="x86-static-time.csv">Static x86-64 ↓</a></p>
+<p>Every workload stays in the score. A build failure, wrong aggregate, different expected count, limit or timeout disqualifies that engine on that row. Notes under <code>rejected</code> identify syntax, resource limits or unusually large patterns. Sizes describe this input. Select the workload for the recorded details. A single surviving engine wins by default. Ties and rows with no survivor earn no win. Speedup requires a validated rexc result and at least one eligible competitor. It uses the fastest such competitor in the selected comparison. A tie with rexc gives 1×. The 2× count includes only head-to-head comparisons.</p>
+<p>Both static engines attempt all 310 workloads. Each distinct generated C++20 translation unit is compiled once at <code>-O3</code>. Identical units share a build measurement. The compiler process tree’s user and system CPU time includes header parsing, template instantiation, optimization and object generation. It excludes linking. Builds run in parallel. This is a single observation, so small differences may be noise. A successful build with a wrong result is excluded from both rankings. Select its row for the unranked build time.</p>
+<p>Static search uses the linked object, a separate driver and seven samples after validation. For Rebar compile workloads the static search column measures the validation search on the supplied input. Regex-redux compiles all 15 patterns together and checks its intermediate results. Unicode workloads use <code>rexc/unicode_static.hh</code> with Unicode 16.0 properties and CTRE’s Unicode header with UTF-8 input. The static rexc compiler freezes scalar intervals and the ordered instruction graph. Search uses fixed-size capture storage. Unsupported syntax, compiler evaluation budgets and scratch limits can all cause rejection. CTRE uses multiline mode for dot patterns without anchor characters or explicit dot-all flags.</p>
+<p>Static search times measure the requested aggregate. For <code>wild/dot-star-capture/rust-src-tools</code> the pattern fixes the capture count for every input. A compiler can produce that result without reading the text. For <code>imported/rsc/hard-1mb</code> the final anchor fixes the position of the suffix. The matcher can verify it and scan the adjacent run backwards without reading most of the input. These timings measure call costs and cannot be converted into streaming throughput.</p>
+<p>Both machines used the same 310 workloads and input hashes. Static results were refreshed separately from the dynamic runs. Each dynamic CSV contains all four engines, including failures. The static runs used six parallel build workers on Apple and five on Intel. Intel static processes had a 3,500,000 KiB virtual memory limit. We rebuilt and remeasured all 310 rexc static workloads after adding Unicode property support. CTRE results are from the previous run on each machine. For Intel CTRE, a repeat of the complete search pass after a cluster of slow samples supplied the search timings. The build costs come from the original compilation. Small timing differences between runs can change rankings. The original 50 and challenge set filters use these same measurements.</p>
+<p>We ran all 310 non-test definitions from <a href="https://github.com/BurntSushi/rebar/tree/{{REV}}/benchmarks/definitions">Rebar 463d00f</a> through local C++ adapters. The 50 diagnostic definitions under <code>test/</code> are excluded. None of the remaining definitions required a backreference. The <code>opt/backtrack</code> family stays in the suite. The original 50 are a subset of the 255 single-expression searches. The challenge set collects 54 additional workloads selected for optimization.</p>
+<p>Search includes counts, span lengths, participating captures and line-based grep. Compile includes JIT generation where enabled and excludes validation and teardown. A separate regex-redux run checks a complete series of searches and substitutions. For 21 sets, all engines receive the same ordered alternation. These measurements do not describe a native multi-pattern API.</p>
+<p>Each search process has a 30-second limit including validation and all seven samples. Static compilation has a separate 60-second limit per unit. We shuffle cases and engines with a fixed seed. Each CPU ran all four engines in a single shuffled pass. The Unicode capture adapter uses <code>participating_count()</code> to count matched groups including group zero. Validation builds any eligible short ASCII capture table before timing. Large capture-free expressions can defer DFA construction to first search. Neither compile nor warmed search measures that first search. Search timing excludes compilation and input preparation. Validation warms lazy transitions before timing. The token DFA fills rows on demand and reverse search builds its index on the first qualifying hit. Unicode property data is shared within a process. Compile samples measure repeated construction in a warm process and exclude the first search. The first timed batch doubles until it takes at least 1 ms. Compilation uses one build per sample. A mismatch, rejection, timeout or runtime error receives no time or rank. Counts check aggregate results and cannot establish identical capture spans. Timings are local measurements, with no statistical significance threshold.</p>
+<p>Three all-codepoint workloads have version-specific counts. For <code>letters-one</code>, <code>letters-alt</code> and <code>wild/grapheme/codepoints</code>, rexc uses the Unicode 16.0 expectations published for Rust regex in Rebar. ICU 76.1 independently confirmed every byte span (1,289, 1,289 and 1,109,104 matches). On these rows, only engines with matching expectations and validated results compete.</p>
+</main>
+<script>
+const cases={{DATA}};
+const expressions={{EXPRESSIONS}};
+const redux={{REDUX}};
+const $=id=>document.getElementById(id);
+const dynamic=['rexc','Rust regex','RE2','PCRE2-JIT'];
+const descriptions={
+  all:'All 310 dynamic workloads, including pattern sets and regex-redux. Each row compares successful engines with the same expected count.',
+  build:'C++ compiler CPU time per translation unit, including headers and code generation. Only validated builds can win. Linking is excluded.',
+  search:'Precompiled rexc and CTRE 3.11.0 on all workloads. Compile-model rows time the validation search. Invalid results are disqualified.',
+  compile:'Runtime pattern construction, including JIT generation when enabled. This measures a warm process and excludes the first search, validation and teardown.',
+  scan:'Search time after validation and warm-up. Includes 255 individual patterns and 16 sets. Regex-redux is a separate pipeline in All dynamic.'
+};
+let view='all', engines=dynamic;
+const fixed=()=>view==='build'||view==='search';
+const colors=['var(--green)','var(--accent)','#a489d3','#5096bb','var(--other)'];
+let arch='arm', group=[];
+function result(c){
+  const scope=fixed()?'any':$('scope').value;
+  let times=fixed()?c.fixed[arch].search:c[arch];
+  if(view==='build')times=times.map((t,i)=>Number.isFinite(t)?c.fixed[arch].cost[i]:t);
+  const available=times.map((_,i)=>i).filter(i=>!i||scope==='any'||Number(scope)===i);
+  const eligible=available.filter(i=>Number.isFinite(times[i]) && (fixed()||c.expected[i]===c.expected[0]));
+  const peers=eligible.filter(i=>i);
+  const best=Math.min(...eligible.map(i=>times[i]));
+  const fastest=eligible.filter(i=>times[i]===best);
+  const winner=fastest.length>1?engines.length:fastest[0]??-1;
+  return {times,winner,eligible,peers,available,partial:eligible.length<available.length,
+    speedup:eligible.includes(0) && peers.length?Math.min(...peers.map(i=>times[i]))/times[0]:0};
+}
+function rejectionNote(c,detail){
+  const syntax=/^CTRE syntax error at (\d+)$/.exec(detail);
+  if(syntax){
+    const source=(c.fold?'(?i)':'')+expressions[c.pattern], pos=Number(syntax[1]);
+    const token=source.slice(Math.max(0,pos-3),pos+3);
+    if(token.includes('(?P<'))return 'Python-style named group';
+    if(token.includes('(?-u'))return 'Raw byte group · (?-u:…)';
+    if(token.includes('(?x)'))return 'Extended mode · (?x)';
+    const scoped=token.match(/\(\?[is]:/);
+    if(scoped)return 'Scoped flags · '+scoped[0]+'…)';
+    const prop=token.match(/\\p[A-Za-z]/);
+    if(prop)return 'Unicode shorthand · '+prop[0];
+    if(source.lastIndexOf('[',pos)>source.lastIndexOf(']',pos-1))return 'Character class syntax';
+    return 'Unsupported syntax';
+  }
+  if(detail.startsWith('invalid repetition size: '))return 'Repeat limit · '+detail.split(': ')[1];
+  if(detail.startsWith('invalid escape sequence: '))return 'Unsupported escape · '+detail.split(': ')[1];
+  if(detail==='invalid perl operator: (?x')return 'Extended mode · (?x)';
+  if(detail==='invalid perl operator: (?-u')return 'Raw byte group · (?-u:…)';
+  if(detail==='Compiled regex exceeds size limit of 10485760 bytes.')return 'Compiled size over 10 MiB';
+  const pcre=/^PCRE2 (\d+) at /.exec(detail);
+  if(pcre)return {111:'Unsupported group modifier',120:c.note||'Pattern too large',
+    137:'Unsupported escape',147:'Unknown Unicode property',150:'Invalid class range'}[pcre[1]]||'';
+  return c.note || (detail==='pattern too large - compile failed'?'Pattern too large':'');
+}
+function duration(x){
+  if(!Number.isFinite(x))return x[0];
+  const i=x<1000?0:x<1e6?1:x<1e9?2:3;
+  return (x/1000**i).toFixed(2)+' '+['ns','µs','ms','s'][i];
+}
+function showPattern(source){
+  const copy=$('copy'), more=$('more'), pattern=$('pattern');
+  const preview=source.slice(0,2048).replace(/[\uD800-\uDBFF]$/,'');
+  more.hidden=preview===source;
+  function display(expand){
+    pattern.textContent=expand?source:preview;
+    pattern.scrollTop=0;
+    more.textContent=expand?'Collapse':'Show full regex ('+new Blob([source]).size.toLocaleString()+' bytes)';
+  }
+  display(false);
+  more.onclick=()=>display(pattern.textContent!==source);
+  copy.textContent='Copy regex';
+  copy.onclick=async function write(){
+    try{
+      await navigator.clipboard.writeText(source);
+    }catch{
+      const field=document.createElement('textarea');
+      field.value=source;
+      $('info').append(field);
+      field.select();
+      let copied=false;
+      try{copied=document.execCommand('copy')}finally{field.remove()}
+      if(!copied){
+        display(true);
+        window.getSelection().selectAllChildren(pattern);
+        copy.textContent='Selected · Ctrl/Cmd+C';
+        return;
+      }
+    }
+    if(copy.onclick===write)copy.textContent='Copied';
+  };
+}
+function show(c){
+  const pipeline=c.model==='regex-redux', step=$('step');
+  $('cpu').textContent=(arch==='arm'?'ARM64':'x86-64')+' · '+(fixed()?'Static':'Dynamic')+' · '+c.model;
+  $('workload').textContent=c.name;
+  $('meta').textContent=c.size.toLocaleString()+' bytes · '+(c.unicode?'Unicode':'Byte mode')+(c.fold?' · Case insensitive':'');
+  $('label').textContent=pipeline?'Regex pipeline':c.patterns>1?c.patterns.toLocaleString()+' patterns · ordered alternation':'Regex pattern';
+  step.hidden=!pipeline;
+  step.replaceChildren();
+  if(pipeline)redux.forEach((_,i)=>step.add(new Option('Step '+(i+1)+' of '+redux.length,i)));
+  step.onchange=()=>{
+    showPattern(pipeline?redux[step.value]:expressions[c.pattern]);
+  };
+  step.onchange();
+  const lines=[];
+  const r=result(c);
+  if(fixed())lines.push(view==='build'?'Compiler CPU time':'Precompiled search time');
+  r.times.forEach((x,i)=>{
+    const parts=[engines[i],'expected '+c.expected[fixed()?0:i],duration(x)];
+    if(Array.isArray(x)){
+      if(x[0]==='rejected')parts.push(rejectionNote(c,x[1]));
+      if(x[1]!=='No validated result')parts.push(x[1]);
+    }
+    lines.push(parts.filter(Boolean).join(' · '));
+  });
+  if(fixed())c.fixed[arch].cost.forEach((t,i)=>{
+    if(view!=='build'||!Number.isFinite(r.times[i]))lines.push(engines[i]+' · object build · '+(t?duration(t):'failed'));
+  });
+  lines.push('',r.eligible.length===1?'Only '+engines[r.eligible[0]]+' passed.':r.speedup?'Compared with '+r.eligible.slice(1).map(i=>engines[i]).join(', '):'No comparable result for this selection.');
+  if(!fixed() && new Set(c.expected).size>1)lines.push('Different expected counts are excluded.');
+  $('detail').textContent=lines.join('\n');
+  $('info').showModal();
+}
+function table(){
+  const f=$('filter').selectedIndex;
+  const rejected=(r,i)=>r.times[i]?.[0]==='rejected';
+  const rows=group.filter(r=>
+    [true,r.speedup>0 && r.speedup<1,r.winner===0,r.winner<0,!Number.isFinite(r.times[0]),r.speedup>0,r.partial,r.partial && r.speedup>0 && r.speedup<1,r.eligible.length===1,!r.partial,rejected(r,0),rejected(r,1),
+     fixed() && r.c.fixed[arch].cost.some((t,i)=>t && !Number.isFinite(r.times[i]))][f]);
+  const compare=(a,b)=>a.c.name.localeCompare(b.c.name);
+  const speed=r=>Number.isFinite(r.times[0])?r.times[0]:0;
+  const saving=(r,i)=>r.speedup?r.times[1-i]-r.times[i]:-Infinity;
+  rows.sort([(a,b)=>(a.speedup||Infinity)-(b.speedup||Infinity)||compare(a,b),compare,(a,b)=>speed(b)-speed(a),
+    (a,b)=>(b.speedup?b.times[1]:0)-(a.speedup?a.times[1]:0),
+    ...[0,1].map(i=>(a,b)=>saving(b,i)-saving(a,i)||compare(a,b)),
+    (a,b)=>b.speedup-a.speedup||compare(a,b)][$('order').selectedIndex]);
+  $('count').textContent=rows.length+' of '+group.length+' rows';
+  $('rows').replaceChildren();
+  for(const r of rows){
+    const tr=$('rows').insertRow(), cell=tr.insertCell();
+    const button=document.createElement('button'), sub=document.createElement('small');
+    button.textContent=r.c.name;
+    button.onclick=()=>show(r.c);
+    sub.textContent=r.c.model+(r.c.unicode?' · Unicode':'')+(r.c.patterns>1?' · set':'');
+    if(fixed() && r.c.model==='compile' && view==='search')sub.textContent+=' · validation input';
+    if(r.partial)sub.textContent+=' · '+r.eligible.length+' of '+r.available.length+' passed';
+    cell.append(button,sub);
+    r.times.forEach((time,i)=>{
+      const t=tr.insertCell(), win=r.winner===i;
+      t.textContent=(win?'◆ ':'')+duration(time);
+      if(win)t.className='win';
+      else if(i && !r.eligible.includes(i)){t.className='excluded';t.title=!r.available.includes(i)?'Outside this comparison':'Different expected count';}
+      if(Array.isArray(time)){
+        t.className='bad';
+        t.title=time[1];
+        const reason=time[0]==='rejected' && rejectionNote(r.c,time[1]);
+        if(reason){
+          const note=document.createElement('small');
+          note.textContent=reason;
+          t.append(note);
+        }
+      }
+    });
+    const cellRatio=tr.insertCell();
+    if(!r.speedup)cellRatio.textContent=r.eligible.length===1?'Only pass':'—';
+    else {
+      const v=r.speedup;
+      cellRatio.style.color=v>1?'var(--green)':v<1?'var(--accent)':'inherit';
+      cellRatio.textContent=(v>1?'▲ ':v<1?'▼ ':'= ')+v.toLocaleString('en-US',{
+        minimumFractionDigits:3,maximumFractionDigits:v!==1 && Math.abs(v-1)<0.0005?7:3
+      })+'×';
+      cellRatio.title='Fastest competitor · '+r.peers.filter(i=>r.times[i]===Math.min(...r.peers.map(k=>r.times[k]))).map(i=>engines[i]).join(', ');
+    }
+  }
+  $('rows').closest('.wrap').scrollTop=0;
+}
+function buildDetails(ranked){
+  const build=view==='build';
+  for(const option of [...$('filter').options].slice(10))option.hidden=!fixed();
+  if(!fixed() && $('filter').selectedIndex>=10)$('filter').selectedIndex=0;
+  $('buildDetails').hidden=!build;
+  for(const option of [...$('order').options].slice(3,6))option.hidden=!build;
+  if(!build){
+    if($('order').selectedIndex>=3 && $('order').selectedIndex<6)$('order').selectedIndex=0;
+    return;
+  }
+  $('buildCounts').textContent=engines.map((engine,i)=>{
+    const n=group.filter(r=>r.c.fixed[arch].cost[i]).length;
+    const refused=group.filter(r=>r.times[i]?.[0]==='rejected').length;
+    const correct=group.filter(r=>Number.isFinite(r.times[i])).length;
+    return engine+' · '+n+' built, '+correct+' validated, '+refused+' rejected, '+(group.length-n-refused)+' other build failures.';
+  }).join(' ');
+  $('extremes').replaceChildren();
+  if(!ranked.length){
+    $('paired').textContent='No jointly validated builds in this group.';
+    return;
+  }
+  $('paired').textContent=ranked.length+' jointly validated workloads. Largest differences below use one CPU sample per translation unit.';
+  for(const i of [0,1]){
+    const saved=r=>r.times[1-i]-r.times[i];
+    const row=ranked.reduce((best,r)=>saved(r)>saved(best)?r:best);
+    if(saved(row)<=0)continue;
+    const button=document.createElement('button'), name=document.createElement('small'), times=document.createElement('small');
+    button.textContent=engines[i]+' saved '+duration(saved(row));
+    name.textContent=row.c.name;
+    times.textContent='rexc '+duration(row.times[0])+' · CTRE '+duration(row.times[1]);
+    button.append(name,times);
+    button.onclick=()=>show(row.c);
+    $('extremes').append(button);
+  }
+}
+function render(){
+  for(const id of ['arm','intel'])$(id).setAttribute('aria-pressed',String(id===arch));
+  $('host').textContent=arch==='arm'?'Apple M3 Max · Apple Clang 21':'Intel Core i9-9880H · GCC 16.2';
+  engines=fixed()?['rexc static','CTRE']:dynamic;
+  for(const button of $('metrics').children)button.setAttribute('aria-pressed',String(button.dataset.view===view));
+  const link=document.createElement('a');
+  link.href='#method';link.textContent='Method & downloads';
+  $('description').replaceChildren(descriptions[view]+' ',link);
+  $('samples').textContent=view==='build'?'One compiler CPU sample':'Median of seven samples';
+  $('scope').hidden=fixed();
+  $('group').hidden=!fixed() && view!=='all';
+  $('head').replaceChildren(...['Workload',...engines,'Speedup'].map(label=>{
+    const th=document.createElement('th');th.textContent=label;return th;
+  }));
+  const key=$('group').value;
+  group=cases.filter(c=>{
+    if(view==='compile')return c.model==='compile';
+    if(view==='scan')return c.model!=='compile' && c.model!=='regex-redux';
+    return key==='All 310'||key===c.group||(key==='latest'&&c.original)||(key==='guard'&&c.challenge);
+  })
+    .map(c=>({c,...result(c)}));
+  const ranked=group.filter(r=>r.speedup);
+  buildDetails(ranked);
+  const count=i=>group.filter(r=>r.winner===i).length;
+  const valid=group.filter(r=>Number.isFinite(r.times[0])).length;
+  const solo=group.filter(r=>r.winner===0 && !r.peers.length).length;
+  $('valid').textContent=valid+' / '+group.length;
+  $('coverage').textContent=fixed()?group.filter(r=>r.c.fixed[arch].cost[0]).length+' rexc builds · '+group.filter(r=>r.c.fixed[arch].cost[1]).length+' CTRE builds':'Correct aggregate result';
+  $('wins').textContent=count(0)+' / '+group.length;
+  $('winNote').textContent=(count(0)-solo)+' head-to-head · '+solo+' by default';
+  $('double').textContent=ranked.length?ranked.filter(r=>r.speedup>=2).length+' / '+ranked.length:'—';
+  $('peerNote').textContent='Against the fastest eligible competitor';
+  $('legend').replaceChildren();$('bar').replaceChildren();
+  [...engines,'Tie','No winner'].forEach((name,i)=>{
+    const n=count(i>engines.length?-1:i);
+    if((i>=engines.length&&!n) || (!fixed() && i>0 && i<engines.length && Number($('scope').value) && i!==Number($('scope').value)))return;
+    const span=document.createElement('span'), block=document.createElement('div');
+    span.textContent=name+' · '+n;
+    if(i<engines.length){
+      const passed=group.filter(r=>r.eligible.includes(i)).length;
+      span.textContent+=(n===1?' win':' wins')+' · '+passed+' passed';
+    }
+    span.style.borderColor=block.style.backgroundColor=i===engines.length+1?colors[4]:colors[i];
+    block.style.flex=n;
+    $('legend').append(span);$('bar').append(block);
+  });
+  table();
+}
+for(const id of ['arm','intel'])$(id).onclick=()=>{arch=id;render();};
+$('group').onchange=$('scope').onchange=render;
+for(const id of ['filter','order'])$(id).oninput=table;
+for(const button of $('metrics').children)button.onclick=()=>{
+  view=button.dataset.view;
+  $('group').selectedIndex=0;
+  $('filter').selectedIndex=0;
+  if(location.hash!=='#'+view)history.replaceState(null,'','#'+view);
+  render();
+};
+function selectGroup(){
+  const selected=location.hash.slice(1);
+  if(selected==='method' && group.length)return;
+  $('group').selectedIndex=0;
+  view=Object.hasOwn(descriptions,selected)?selected:'all';
+  if(selected==='guard'||selected==='latest')$('group').value=selected;
+  render();
+}
+window.addEventListener('hashchange',selectGroup);
+selectGroup();
+</script>
+</html>

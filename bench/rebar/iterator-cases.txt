@@ -1,0 +1,7 @@
+curated/03-date/ascii
+curated/05-lexer-veryl/single
+curated/05-lexer-veryl/multi
+wild/parol-veryl/ascii
+wild/parol-veryl/multi-patternid-ascii
+wild/parol-veryl/multi-captures-ascii
+wild/url/search

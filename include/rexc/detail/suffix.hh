@@ -78,8 +78,8 @@ struct Suffix {
 
   // For C+xyz, the first eligible suffix fixes the left boundary.
   // Look only inside that run for a later ending.
-  std::optional<View> ending(View s, size_t start, LiteralCursor& cursor,
-                             const auto& classes) const {
+  std::optional<View> ending(const auto& p, View s, size_t start,
+                             LiteralCursor& cursor, const auto& classes) const {
     auto in = [&](size_t pos) {
       return classes[static_cast<unsigned char>(s[pos])];
     };
@@ -87,6 +87,17 @@ struct Suffix {
     for (size_t pos = start + 1; pos < s.size(); ++pos) {
       pos = cursor.next(s, pos, literal);
       if (pos == View::npos) break;
+      if (head >= 0) {
+        if (pos + 3 == s.size() ||
+            !p.sets[tail].has(static_cast<unsigned char>(s[pos + 3])))
+          continue;
+        auto first = pos;
+        while (first > start && pos - first < maximum && in(first - 1)) --first;
+        if (first > start &&
+            p.sets[head].has(static_cast<unsigned char>(s[first - 1])))
+          return s.substr(first - 1, pos + 5 - first);
+        continue;
+      }
       if (!in(pos - 1)) continue;
       size_t first = pos - 1;
       while (first > start && in(first - 1)) --first;

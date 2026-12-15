@@ -234,6 +234,8 @@ external, scan_changes, memory = render(hosts, read, stats, duration, table, cel
 page = (here / ("history.html" if history else "report.html")).read_text()
 latest = not (release or history)
 if latest:
+    page = page.replace("<h2>Rebar workloads</h2>",
+                        '<h2>Rebar workloads</h2><a href="full.html">Explore all 310 workloads →</a>')
     sys.path.insert(0, str(here.parent))
     from pressure.report import ROOT, render as render_pressure
     page = page.replace("These measurements use", "The original benchmarks outside the new stress matrix use")
