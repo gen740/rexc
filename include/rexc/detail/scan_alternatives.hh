@@ -49,6 +49,10 @@ struct Alternatives {
       pc = n.b;
     }
     if (captured && !pc) return false;
+    return append(first, has_tail);
+  }
+
+  constexpr bool append(size_t first, bool has_tail) {
     if (size_t(count) >= std::size(lengths) || used - first > UINT8_MAX ||
         used == first || (count && extended != has_tail))
       return false;
@@ -277,6 +281,18 @@ struct Alternatives {
     return {};
   }
 
+  // The first prefix need not be a full match. Keep source priority
+  // among branches that satisfy the requested end constraint.
+  constexpr Capture anchored(View text, bool full) const {
+    size_t offset = 0;
+    for (int i = 0; i < count; ++i) {
+      auto hit = verify(text, i, offset);
+      if (!hit.empty() && (!full || hit.size() == text.size())) return hit;
+      offset += lengths[i];
+    }
+    return {};
+  }
+
   Starts starts;
   Alternatives() = default;
 
@@ -286,6 +302,10 @@ struct Alternatives {
 
   constexpr void build(const auto& p, int entry, bool captured) {
     if (p.code[entry].op != Op::alt || !collect(p, entry, captured)) count = 0;
+    prepare();
+  }
+
+  constexpr void prepare() {
     if (count && !common) {
       starts = Starts(first_bytes);
       if (static_cast<unsigned char>(bytes[0]) >= 194 && count >= 3 &&

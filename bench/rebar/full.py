@@ -14,6 +14,7 @@ from suite import REV
 OUT = Path("build/full")
 ENGINES = dict(rexc="rexc", rust="rust/regex", re2="re2", pcre2="pcre2/jit")
 ROUNDS = 7
+MEASUREMENT_TIMEOUT = 10
 
 # Upstream identifies Unicode 16 by engine on these all-codepoint inputs.
 # Use the published Unicode 16 expectation only for these definitions.
@@ -126,7 +127,13 @@ def prepare():
         writer.writerows(rows)
 
 
-def run(subset=None):
+def native_metric(c):
+    if c["model"] == "regex-redux":
+        return None  # The upstream pipeline includes construction and execution.
+    return "build" if c["model"] == "compile" else "search"
+
+
+def run(subset=None, complement=False):
     with (OUT / "cases.csv").open() as f:
         cases = list(csv.DictReader(f))
     for key in {c[k] for c in cases for k in ("pattern", "text")}:
@@ -147,31 +154,37 @@ def run(subset=None):
         assert len(cases) == len(names)
     rng = random.Random(20261215)
     out = csv.writer(sys.stdout, lineterminator="\n")
-    out.writerow(["name", "engine", "status", "detail", *[f"ns{i+1}" for i in range(ROUNDS)]])
+    extra = ["metric"] if complement else []
+    out.writerow(["name", *extra, "engine", "status", "detail", *[f"ns{i+1}" for i in range(ROUNDS)]])
     rng.shuffle(cases)
     for i, c in enumerate(cases):
         engines = list(ENGINES)
         rng.shuffle(engines)
-        for e in engines:
-            args = [OUT / "compare", e, c["model"], c["unicode"], c["fold"],
-                    OUT / "inputs" / c["pattern"], OUT / "inputs" / c["text"],
-                    c[e], str(ROUNDS)]
-            samples = [""] * ROUNDS
-            try:
-                p = subprocess.run(args, capture_output=True, timeout=30)
-                status = {0: "ok", 2: "rejected", 3: "mismatch", 4: "limit"}.get(
-                    p.returncode, "error")
-                detail = p.stderr.decode(errors="replace").strip().splitlines()
-                detail = detail[-1][:180] if detail else ""
-                if status == "error":
-                    detail = f"exit {p.returncode} {detail}"
-                if status == "ok":
-                    samples = p.stdout.decode().split()
-                    assert len(samples) == ROUNDS and all(float(t) > 0 for t in samples)
-            except subprocess.TimeoutExpired:
-                status, detail = "timeout", "30 s per engine and case"
-            out.writerow([c["name"], e, status, detail, *samples])
-            sys.stdout.flush()
+        metrics = [""]
+        if complement:
+            metrics = [m for m in ("build", "search") if m != native_metric(c)]
+        for metric in metrics:
+            for e in engines:
+                model = metric + ":" + c["model"] if metric else c["model"]
+                args = [OUT / "compare", e, model, c["unicode"], c["fold"],
+                        OUT / "inputs" / c["pattern"], OUT / "inputs" / c["text"],
+                        c[e], str(ROUNDS)]
+                samples = [""] * ROUNDS
+                try:
+                    p = subprocess.run(args, capture_output=True, timeout=MEASUREMENT_TIMEOUT)
+                    status = {0: "ok", 2: "rejected", 3: "mismatch", 4: "limit"}.get(
+                        p.returncode, "error")
+                    detail = p.stderr.decode(errors="replace").strip().splitlines()
+                    detail = detail[-1][:180] if detail else ""
+                    if status == "error":
+                        detail = f"exit {p.returncode} {detail}"
+                    if status == "ok":
+                        samples = p.stdout.decode().split()
+                        assert len(samples) == ROUNDS and all(float(t) > 0 for t in samples)
+                except subprocess.TimeoutExpired:
+                    status, detail = "timeout", f"{MEASUREMENT_TIMEOUT} s including validation and samples"
+                out.writerow([c["name"], *([metric] if metric else []), e, status, detail, *samples])
+                sys.stdout.flush()
         if (i + 1) % 10 == 0:
             print(i + 1, c["name"], file=sys.stderr, flush=True)
 
@@ -180,6 +193,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["prepare", "run"])
     selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--complement", action="store_true",
+                           help="Time the missing metric and both phases of regex-redux")
     selection.add_argument("--cache", dest="subset", action="store_const", const="cache",
                            help="Check all eight lazy searches and repeat the original 50")
     selection.add_argument("--gaps", dest="subset", action="store_const", const="gaps",
@@ -194,4 +209,4 @@ if __name__ == "__main__":
     if args.action == "prepare":
         prepare()
     else:
-        run(args.subset)
+        run(args.subset, args.complement)

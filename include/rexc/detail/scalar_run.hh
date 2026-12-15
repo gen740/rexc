@@ -176,6 +176,14 @@ struct ScalarRun {
 
   detail::Capture search(const Set& s, View text, size_t pos,
                          size_t& group) const {
+    if (minimum >= 16 && maximum != View::npos)
+      return scan<true>(s, text, pos, group);
+    return scan<false>(s, text, pos, group);
+  }
+
+  template <bool LongBound>
+  detail::Capture scan(const Set& s, View text, size_t pos,
+                       size_t& group) const {
     size_t start = pos, count = 0;
     std::call_once(ready, [&] { index(s); });
     auto result = [&](size_t end) {
@@ -194,6 +202,16 @@ struct ScalarRun {
         if (pos == text.size()) break;
       }
 #endif
+      // A rejected ASCII byte within the minimum byte window rules out
+      // every start up to and including it, even for variable-width input.
+      if (LongBound && !count) {
+        if (text.size() - pos < minimum) return {};
+        auto probe = static_cast<unsigned char>(text[pos + minimum - 1]);
+        if (probe < 128 && !table[probe]) {
+          start = pos += minimum;
+          continue;
+        }
+      }
       if (!count && minimum &&
           static_cast<unsigned char>(text[pos]) > last_lead &&
           last_lead >= 192) {
@@ -239,8 +257,24 @@ struct ScalarRun {
         if (c < 0) pos = before + 1;
         start = pos;
         count = 0;
-      } else if (++count == maximum)
-        return result(pos);
+      } else {
+        if (++count == maximum) return result(pos);
+        // A byte-identical block of complete copies of an accepted scalar
+        // advances the count without decoding or probing its property again.
+        if constexpr (LongBound) {
+          size_t step = pos - before, copies = 1;
+          while (step <= text.size() - pos && copies <= maximum - count &&
+                 !std::memcmp(text.data() + before, text.data() + pos, step)) {
+            pos += step;
+            count += copies;
+            if (count == maximum) return result(pos);
+            if (step < 32) {
+              step *= 2;
+              copies *= 2;
+            }
+          }
+        }
+      }
     }
     if (count >= minimum) return result(pos);
     return {};

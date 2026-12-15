@@ -643,6 +643,13 @@ class Regex {
                scratch);
   }
 
+  size_t count_matching_lines(View s) const {
+    if (plan->words.minimum)
+      return detail::word_lines(
+          s, [&](auto emit) { plan->words.each(s, 0, emit); });
+    return detail::matching_lines(s, *this, plan->required);
+  }
+
   bool contains(View s) const {
     if (s.size() < plan->program.min_bytes ||
         (plan->ordered && !plan->ordered->possible(s)) ||
@@ -719,7 +726,7 @@ inline Regex::Range Regex::find_all(View input) const { return {*this, input}; }
 template <class F>
 inline void Regex::for_each_match(View s, F emit) const {
   if (plan->chain) {
-    if (!plan->required.possible(s, 0)) return;
+    if (plan->chain->rejects_prefix(s) || !plan->required.possible(s, 0)) return;
     Match m;
     if (s.size() >= plan->program.min_bytes && !utf8::impl::boundary(s, 0) &&
         plan->chain->match(plan->alphabet, s, false, m.small.data())) {

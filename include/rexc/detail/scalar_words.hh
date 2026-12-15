@@ -67,6 +67,26 @@ struct ScalarWords {
     }
     size_t start = pos, count = 0;
     while (pos < s.size()) {
+      // In an ASCII block shorter than the minimum, only the two
+      // boundary runs can contribute. Carry the trailing count forward.
+      if (minimum >= 16 && s.size() - pos >= 32 &&
+          detail::FixedMask::ascii_block(s.data() + pos)) {
+        auto bits = detail::WordRuns::mask(s.data() + pos);
+        for (int half = 0; half < 2; ++half, bits >>= 16) {
+          if ((bits & 65535) == 65535) {
+            count += 16;
+          } else {
+            auto n = std::countr_one(bits);
+            if (!skip && count + n >= minimum && emit(start, pos + n - start))
+              return;
+            skip = false;
+            count = std::countl_one(bits << 16);
+            start = pos + 16 - count;
+          }
+          pos += 16;
+        }
+        continue;
+      }
       auto at = pos;
       int c = utf8::impl::scalar(s, pos);
       if (member(c)) {

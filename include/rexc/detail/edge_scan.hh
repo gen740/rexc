@@ -28,7 +28,7 @@ struct EdgeScan {
   char marker[64]{};
   Filter filter;
 
-  static bool words(const Bits& set) {
+  static constexpr bool words(const Bits& set) {
     for (int c = 0; c < 256; ++c)
       if (set.has(c) != word(c)) return false;
     return true;
@@ -67,7 +67,7 @@ struct EdgeScan {
     return true;
   }
 
-  void build(const Program& p) {
+  constexpr void build(const auto& p) {
     if (p.names.size() != 1) return;
     int pc = p.entry;
     if (p.straight) {
@@ -195,7 +195,7 @@ struct EdgeScan {
     }
   }
 
-  Capture greedy(const Program& p, View s, size_t start, size_t& resume) const {
+  Capture greedy(const auto& p, View s, size_t start, size_t& resume) const {
     auto in = [&](int id, size_t i) {
       return p.sets[id].has(static_cast<unsigned char>(s[i]));
     };
@@ -217,7 +217,7 @@ struct EdgeScan {
     return {};
   }
 
-  Capture search(const Program& p, View s, size_t start) const {
+  Capture search(const auto& p, View s, size_t start) const {
     if (kind == separated) {
       auto end = s.find(char(tail), start);
       if (end == View::npos) return {};

@@ -224,7 +224,7 @@ struct Compiler {
     return b;
   }
 
-  bool has_boundary = false;
+  bool has_boundary = false, has_anchor = false;
 
   template <class Alphabet>
   constexpr int atom(Alphabet alphabet) {
@@ -254,6 +254,7 @@ struct Compiler {
       return id ? node({Op::group, child, id}) : child;
     }
     if (peek() == '^' || peek() == '$') {
+      has_anchor = true;
       line_anchors |= multiline;
       return node({pattern[pos++] == '^' ? Op::begin : Op::end, int(multiline)});
     }
@@ -429,11 +430,20 @@ struct Compiler {
           int exit = next;
           auto id = tree[n.a].a;
           bool shared = split == Op::alt && n.c - n.b > 32;
+          // The expansion and instruction budgets were checked above.
+          // Account for the uniform run once instead of per instruction.
+          p.length += n.c;
+          if (n.b != n.c) p.straight = false;
           for (int i = n.b; i < n.c; ++i) {
-            auto body = emit({Op::byte, id, next});
-            next = emit({split, body, shared ? exit : next});
+            int body = int(p.code.size());
+            p.code.push_back({Op::byte, id, next});
+            p.code.push_back({split, body, shared ? exit : next});
+            next = body + 1;
           }
-          for (int i = 0; i < n.b; ++i) next = emit({Op::byte, id, next});
+          for (int i = 0; i < n.b; ++i) {
+            p.code.push_back({Op::byte, id, next});
+            next = int(p.code.size()) - 1;
+          }
           return next;
         }
         if (n.c < 0) {
@@ -654,6 +664,43 @@ struct Compiler {
     }
     p.entry = lower(root, 0);
     if (p.code.size() > 1) {
+      // A wide counted repeat may expand a tiny tree into thousands of
+      // instructions. Compute its lower bound on the original tree instead.
+      auto entry = p.code[p.entry];
+      if (p.code.size() > limit && tree.size() <= limit &&
+          !(entry.op == Op::alt && !entry.b && entry.a < p.entry)) {
+        std::uint16_t widths[limit];
+        for (size_t i = 0; i < tree.size(); ++i) {
+          auto t = tree[i];
+          unsigned width = 0;
+          switch (t.op) {
+            case Op::seq:
+              width = widths[t.a] + widths[t.b];
+              break;
+            case Op::alt:
+              width = std::min(widths[t.a], widths[t.b]);
+              break;
+            case Op::group:
+              width = widths[t.a];
+              break;
+            case Op::repeat:
+            case Op::lazy_repeat:
+              width = unsigned(t.b) * widths[t.a];
+              break;
+            case Op::byte:
+              width = 1;
+              break;
+            case Op::literal:
+              width = t.b - t.a;
+              break;
+            default:
+              break;
+          }
+          widths[i] = std::uint16_t(std::min(width, 65535u));
+        }
+        p.min_bytes = widths[root];
+        return;
+      }
       // Instructions are emitted backwards. The only forward edges are
       // loop bodies, which are optional at the split. A scalar consumes
       // at least one byte, so this lower bound also holds for UTF-8.
@@ -672,7 +719,6 @@ struct Compiler {
       p.min_bytes = widths[p.entry];
       // An unconditional empty second branch wins at every position
       // once the preferred branch cannot consume its minimum width.
-      auto entry = p.code[p.entry];
       if (entry.op == Op::alt && !entry.b && entry.a < p.entry)
         empty_after = widths[entry.a];
     }

@@ -147,6 +147,11 @@ Use `re.contains(text)` for a boolean substring search with either
 `rexc::Regex` or `rexc::unicode::Regex`. It returns the same result as `bool(re.search(text))`.
 `re.test(text)` checks the entire input.
 
+Both dynamic engines provide `re.count_matching_lines(text)`. It returns
+the number of lines for which `contains` succeeds. LF and CRLF terminate
+a line. A final unterminated line counts, an empty input has zero lines,
+and a trailing LF adds no extra line.
+
 The byte-mode `rexc::Regex` also offers two callbacks. Both return `void`
 and visit the same non-overlapping matches as `find_all`.
 
@@ -378,7 +383,7 @@ int main() {
 
 - `compile` returns a `Result` with boolean conversion, `operator*`,
   `operator->` and `error()`. A `Regex` offers `test`, `operator()`, `match`,
-  `prefix`, `search`, `contains`, `search_from`, `find_all` and `capture_count`.
+  `prefix`, `search`, `contains`, `count_matching_lines`, `search_from`, `find_all` and `capture_count`.
 - `for_each_span(text, emit)` passes each matching `std::string_view` to
   `emit`. `for_each_match(text, emit)` passes a match with captures. Both
   follow `find_all` order and return `void`.

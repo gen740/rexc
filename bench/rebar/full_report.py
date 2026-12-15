@@ -1,4 +1,4 @@
-"""Validate one complete Rebar run per CPU and render the standalone report."""
+"""Validate both Rebar phases per CPU and render the standalone report."""
 import argparse
 import csv
 import gzip
@@ -9,7 +9,7 @@ import re
 import statistics
 from pathlib import Path
 
-from full import ENGINES, REV, ROUNDS
+from full import ENGINES, MEASUREMENT_TIMEOUT, REV, ROUNDS, native_metric
 
 OUT = Path("docs/benchmarks")
 HERE = Path(__file__).parent
@@ -21,22 +21,31 @@ def read(file):
         return list(csv.DictReader(f))
 
 
-def measurements(file, cases):
-    results = {name: {} for name in cases}
-    for row in read(file):
-        match = results[row["name"]]
-        engine = row["engine"]
-        status = row["status"]
-        assert engine in ENGINES and engine not in match
-        samples = [row[key] for key in SAMPLES]
-        if status == "ok":
-            times = list(map(float, samples))
-            assert all(math.isfinite(t) and t > 0 for t in times)
-            match[engine] = statistics.median(times)
-        else:
-            assert not any(samples) and row["detail"]
-            assert status in {"rejected", "mismatch", "timeout", "limit", "error"}
-            match[engine] = [status, row["detail"]]
+def measurements(prefix, cases):
+    # Validate each pass independently. The upstream redux total is retained
+    # in the raw download but cannot stand in for either phase.
+    results = {(name, phase): {} for name, c in cases.items()
+               for phase in ("build", "search", native_metric(c))}
+    for file, extra in [("latest.csv", False), ("complement.csv", True)]:
+        for row in read(prefix + file):
+            name = row["name"]
+            native = native_metric(cases[name])
+            phase = row["metric"] if extra else native
+            if extra:
+                assert phase in ("build", "search") and phase != native
+            match = results[name, phase]
+            engine = row["engine"]
+            status = row["status"]
+            assert engine in ENGINES and engine not in match
+            samples = [row[key] for key in SAMPLES]
+            if status == "ok":
+                times = list(map(float, samples))
+                assert all(math.isfinite(t) and t > 0 for t in times)
+                match[engine] = statistics.median(times)
+            else:
+                assert not any(samples) and row["detail"]
+                assert status in {"rejected", "mismatch", "timeout", "limit", "error"}
+                match[engine] = [status, row["detail"]]
     assert all(m.keys() == ENGINES.keys() for m in results.values())
     return results
 
@@ -149,10 +158,11 @@ def render(refresh=False):
                             unicode=int(c["unicode"]), fold=int(c["fold"]),
                             original=name in legacy, challenge=name in gaps,
                             expected=[int(c[e]) for e in ENGINES]))
-    for arch, file in [("arm", "latest.csv"), ("intel", "x86-latest.csv")]:
-        timings = measurements(file, cases)
+    for arch, prefix in [("arm", ""), ("intel", "x86-")]:
+        timings = measurements(prefix, cases)
         for r in dataset:
-            r[arch] = [timings[r["name"]][e] for e in ENGINES]
+            r[arch] = {view: [timings[r["name"], phase][e] for e in ENGINES]
+                       for view, phase in [("compile", "build"), ("scan", "search")]}
 
     for arch, file in [("arm", "static-time.csv"), ("intel", "x86-static-time.csv")]:
         timings = static_times(file, cases)
@@ -160,6 +170,7 @@ def render(refresh=False):
             r.setdefault("fixed", {})[arch] = timings[r["name"]]
 
     html = (HERE / "full.html").read_text()
+    html = html.replace("{{TIMEOUT}}", str(MEASUREMENT_TIMEOUT))
     html = html.replace("{{REV}}", REV).replace("{{THEME}}", Path("tools/theme.css").read_text())
     html = html.replace("{{DATA}}", js(dataset)).replace("{{REDUX}}", js(redux))
     (OUT / "full.html").write_text(html.replace("{{EXPRESSIONS}}", js(expressions)))

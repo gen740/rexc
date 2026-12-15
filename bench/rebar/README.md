@@ -17,6 +17,7 @@ python3 -B bench/rebar/full.py prepare
 bash bench/rebar/build.sh full
 python3 -B bench/rebar/check_full.py
 python3 -B bench/rebar/full.py run > build/full/latest.csv
+python3 -B bench/rebar/full.py run --complement > build/full/complement.csv
 JOBS=4 python3 -B bench/rebar/static_time.py > build/full/static-time.csv
 ```
 
@@ -26,12 +27,34 @@ count. All bindings consume single expressions. For the 21 multi-pattern
 definitions they use an ordered alternation of non-capturing groups. This
 changes the task for native set engines, so keep those results separate.
 The remaining 289 cases cover 255 searches, 33 compilations and regex-redux.
+For grep, rexc uses `count_matching_lines`. Whole-word scans can count
+matching lines directly and mandatory bytes can identify candidate lines.
+The other adapters call each engine’s boolean search on each line. All
+engines count at most one hit per line and exclude LF and CRLF terminators.
+The timed work includes line handling. Grep with captures stays line based.
+
 The adapter implements count, count-spans, count-captures, grep,
 grep-captures, compile and regex-redux. All four engines are attempted even
 where upstream publishes counts only for a subset.
 
+All four views use the same 310 definitions. The first dynamic pass uses
+the upstream models. The complementary pass adds a compile measurement
+to each of the 271 search workloads and a warmed count to each of the 38
+compile workloads. Every build is validated with its original operation
+outside the timer. Compile-model validation texts can be very short.
+The search timings for those rows only describe the supplied input.
+
+For regex-redux the complementary pass records two rows per engine.
+One times construction of all 15 expressions. The other times the complete
+sequence of searches and substitutions using those precompiled expressions.
+Both validate intermediate results and the final length. The combined
+upstream pipeline time remains in the raw first pass only.
+
 Each engine/case runs in a fresh process, with a fixed shuffle seed and a
-30-second wall limit for the entire process. A timed search sample is a
+10-second wall limit for the entire process. Runtime compilation, runtime
+search and static search use the same limit. Validation, warm-up and all
+seven samples share that budget. A timeout during build validation
+does not establish that construction itself took ten seconds. A timed search sample is a
 batch average. The first batch doubles in length until at least one
 millisecond elapses. A compile sample measures construction, including JIT
 where enabled. Validation, scratch preparation and teardown are outside the
@@ -121,6 +144,7 @@ Run the complete suite on each CPU from the same source tree. Confirm
 both machines produced the same `build/full/cases.csv` and copy it to
 `docs/benchmarks/full-cases.csv`. In that directory, save the full ARM64
 output as `latest.csv` and the full x86-64 output as `x86-latest.csv`.
+Save the complementary runs as `complement.csv` and `x86-complement.csv`.
 Save the two static runs alongside them as `static-time.csv` and
 `x86-static-time.csv`. Run `python3 -B bench/rebar/full_report.py` to
 generate `full.html`. Each workload dialog includes the exact regex from
@@ -129,8 +153,8 @@ ordered alternation. Regex-redux shows each step of the pipeline.
 When updating the manifest, run `python3 -B bench/rebar/full_report.py --refresh-patterns`
 after preparation and commit `patterns.json.gz` alongside the manifest.
 Ordinary report builds verify every pattern digest without the input corpora.
-The generator requires all 1,240 dynamic and 620 static records per CPU,
-including failures. The page links to all four input files.
+The generator checks 1,240 original, 1,244 complementary and 620 static
+records per CPU, including failures. The page links to all six result files.
 
 The [challenge set](gaps-cases.txt) and original 50 are filters on the
 same 310 measurements. Subset runs are useful for development only.

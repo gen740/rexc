@@ -33,11 +33,13 @@ struct KeyChoices {
     return value;
   }
 
-  bool collect(const Program& p, int pc) {
+  bool collect(const Program& p, int pc, size_t depth = 0) {
+    if (depth == std::size(branches)) return false;
     if (count == std::size(branches)) return false;
     auto n = p.code[pc];
     if (n.op == Op::alt)
-      return n.a < pc && n.b < pc && collect(p, n.a) && collect(p, n.b);
+      return n.a < pc && n.b < pc && collect(p, n.a, depth + 1) &&
+             collect(p, n.b, depth + 1);
     auto& branch = branches[count++];
     branch.head = pc;
     while (p.code[pc].op == Op::byte) {
@@ -47,15 +49,23 @@ struct KeyChoices {
     if (branch.prefix < 2) return false;
     int x = masked(p.sets[n.a]), y = masked(p.sets[p.code[n.b].a]);
     if (x < 0 || y < 0 || !keys.add(x, y)) return false;
+    // Normalize chained optional splits and a run whose skips all
+    // jump to one exit. A shared exit must be reached on every skip.
+    int exit = -1;
     while (p.code[pc].op == Op::alt) {
       auto split = p.code[pc], child = p.code[split.a];
       if (child.op != Op::byte || (branch.body >= 0 && child.a != branch.body))
         return false;
       branch.body = child.a;
       if (child.b == pc && !split.b && !branch.optional) return true;
-      if (child.b != split.b || ++branch.optional > 32) return false;
-      pc = split.b;
+      if (child.b >= pc || split.b >= pc) return false;
+      if (child.b != split.b && exit < 0) exit = split.b;
+      if (exit >= 0 && split.b != exit) return false;
+      ++branch.optional;
+      pc = child.b;
+      if (pc == exit) exit = -1;
     }
+    if (exit >= 0) return false;
     branch.tail = pc;
     if (pc && p.code[pc].op == Op::byte) {
       Interval r(p.sets[p.code[pc].a]);
@@ -66,6 +76,25 @@ struct KeyChoices {
       pc = p.code[pc].b;
     }
     return !pc;
+  }
+
+  // Bound verifier work per candidate, including overlapping suffixes.
+  // This budget counts byte comparisons, independent of lowering layout.
+  bool within_budget() const {
+    size_t budget = limit * 8;
+    for (size_t i = 0; i < count; ++i) {
+      const auto& b = branches[i];
+
+      auto work = b.prefix + b.optional + (b.optional + 1) * b.suffix;
+      if (work > budget) return false;
+      budget -= work;
+    }
+    return true;
+  }
+
+  bool standalone() const {
+    return std::all_of(branches, branches + count,
+                       [](const auto& b) { return b.optional && b.suffix; });
   }
 
   void refine(const Program& p) {
@@ -91,7 +120,7 @@ struct KeyChoices {
       auto n = p.code[branches[i].head];
       Interval a(p.sets[n.a]), b(p.sets[p.code[n.b].a]);
       if (a.lo < 0 || b.lo < 0 || a.lo != a.hi || b.lo != b.hi) return;
-      exact.add(a.lo, b.lo);
+      if (!exact.add(a.lo, b.lo)) return;
     }
     keys = exact;
 #ifdef REXC_DETAIL_AVX2
@@ -134,6 +163,16 @@ struct KeyChoices {
         return s.substr(pos, end - pos + b.suffix);
       if (end == first) break;
       --end;
+    }
+    return {};
+  }
+
+  Capture anchored(const Program& p, View s, bool full) const {
+    for (size_t i = 0; i < count; ++i) {
+      auto hit = verify(p, s, 0, branches[i]);
+      // verify tries tail offsets from longest to shortest, so a
+      // shorter hit rules out a full match for this branch only.
+      if (hit && (!full || hit->size() == s.size())) return hit;
     }
     return {};
   }

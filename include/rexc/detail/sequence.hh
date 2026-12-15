@@ -111,8 +111,38 @@ struct Separator {
   template <bool Exists, class F>
   bool each(View s, F emit) const {
     size_t start = 0;
+#ifdef REXC_DETAIL_NEON
+    // Keep block alignment across hits. A positive block is searched
+    // locally, so subsequent separators never restart the long scan.
+    size_t stop = 0;
+    auto needle = vdupq_n_u8(byte);
+    auto next = [&](size_t i) {
+      while (i < s.size()) {
+        if (i >= stop) {
+          auto block = skip_empty_blocks(s, i & ~size_t(127), needle);
+          i = std::max(block, i);
+          stop = block + std::min(size_t(128), s.size() - block);
+        }
+        while (stop - i >= 16) {
+          auto eq = vceqq_u8(
+              vld1q_u8(reinterpret_cast<const uint8_t*>(s.data() + i)), needle);
+          auto bits = vget_lane_u64(
+              vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(eq), 4)), 0);
+          if (bits) return i + std::countr_zero(bits) / 4;
+          i += 16;
+        }
+        for (; i < stop; ++i)
+          if (s[i] == char(byte)) return i;
+      }
+      return View::npos;
+    };
+#endif
     for (size_t i = 1; i < s.size();) {
+#ifdef REXC_DETAIL_NEON
+      i = next(i);
+#else
       i = sparse_byte(s, i, char(byte));
+#endif
       if (i == View::npos || i + 1 == s.size()) break;
       if (i > start && left.has(static_cast<unsigned char>(s[i - 1])) &&
           right.has(static_cast<unsigned char>(s[i + 1]))) {

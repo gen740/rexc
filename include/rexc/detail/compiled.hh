@@ -3,34 +3,25 @@
 #include <mutex>
 #include <string>
 
-#include "bidirectional.hh"
-#include "branch_filter.hh"
 #include "capture_chain.hh"
-#include "choice_window.hh"
-#include "delimited.hh"
 #include "edge_scan.hh"
-#include "fixed_mask.hh"
 #include "fixed_pair.hh"
 #include "hot.hh"
 #include "jit.hh"
-#include "key_choices.hh"
-#include "keywords.hh"
 #include "large.hh"
 #include "one_pass.hh"
-#include "ordered_scan.hh"
-#include "required.hh"
+#include "planner.hh"
 #include "run.hh"
 #include "scan_alternatives.hh"
 #include "span.hh"
 #include "suffix.hh"
 #include "tagged.hh"
-#include "token_dfa.hh"
 #include "window.hh"
 #include "word_runs.hh"
 
 namespace rexc::detail {
 
-struct Compiled {
+struct Compiled : Bounds {
   std::string group_names;
   Program program;
   Native native;
@@ -40,7 +31,6 @@ struct Compiled {
   // can reject a subject before the search machinery runs.
   size_t anchored_width = 0;
   int initial = -1;
-  bool whole_search = false, line_search = false;
 #ifdef REXC_DETAIL_AVX2
   int prefix_band = -1;
 
@@ -63,119 +53,17 @@ struct Compiled {
     return i;
   }
 #endif
-  size_t maximum_width = View::npos;
-  std::unique_ptr<TokenDfa> tokens;
+  SearchEngine engine;
+  Prefilter prefilter;
   std::unique_ptr<OnePass> one_pass;
-  std::unique_ptr<FixedMask> fixed;
   std::unique_ptr<FixedPair> fixed_pair;
   std::unique_ptr<CaptureChain> chain;
   std::unique_ptr<WordChoices> word_choices;
   SparseColumn sparse;
-  Required required;
-  std::unique_ptr<OrderedScan> ordered;
-  std::unique_ptr<Bidirectional> bidi;
 
-  struct Deferred {
-    std::once_flag ready;
-    std::unique_ptr<Bidirectional> plan;
-  };
+  Bidirectional* scanner() const { return engine.scanner(program); }
 
-  std::unique_ptr<Deferred> deferred;
-
-  Bidirectional* scanner() const {
-    if (!deferred) return bidi.get();
-    std::call_once(deferred->ready, [&] {
-      auto plan = std::make_unique<Bidirectional>();
-      if (plan->build(program)) deferred->plan = std::move(plan);
-    });
-    return deferred->plan.get();
-  }
-
-  std::unique_ptr<KeyChoices> keys;
-  std::unique_ptr<SharedPrefix> shared;
-  std::unique_ptr<Keywords> keywords;
-  std::unique_ptr<ChoiceWindow> choice;
-  std::unique_ptr<BranchFilter> branches;
   std::optional<SpanPlan::Recipe> universal;
-  int key1 = -1, key2 = -1;
-  Interval final_range{Bits{}};
-
-  void bounds() {
-    const auto& p = program;
-    auto head = p.code[p.entry];
-    if (head.op == Op::begin && !head.a) {
-      bool bounded = true;
-      for (int pc = 1; pc < int(p.code.size()); ++pc) {
-        auto n = p.code[pc];
-        if (n.b >= pc ||
-            ((n.op == Op::alt || n.op == Op::lazy) && (n.a >= pc || !n.a)) ||
-            (!n.b && (n.op != Op::end || n.a))) {
-          bounded = false;
-          break;
-        }
-      }
-      if (bounded) maximum_width = p.length;
-      if (p.names.size() == 1 && !p.straight) {
-        whole_search = true;
-        for (size_t i = 1; i < p.code.size(); ++i) {
-          auto n = p.code[i];
-          if ((!n.b && (n.op != Op::end || n.a)) ||
-              ((n.op == Op::alt || n.op == Op::lazy) && !n.a))
-            whole_search = false;
-        }
-      }
-    } else if (head.op == Op::begin && head.a && p.names.size() == 1) {
-      auto id = Delimited::star(p, head.b);
-      auto end = p.code[p.code[head.b].b];
-      if (id >= 0 && end.op == Op::end && end.a && !end.b) {
-        Bits dot;
-        dot.set(10);
-        dot.invert();
-        line_search = p.sets[id] == dot;
-      }
-    }
-    if (!p.straight && p.min_bytes && p.code.size() <= limit &&
-        p.code[1].op == Op::byte) {
-      Interval r(p.sets[p.code[1].a]);
-      if (r.hi > r.lo && r.hi - r.lo < 32) {
-        bool required = true;
-        for (size_t i = 2; i < p.code.size(); ++i) {
-          auto n = p.code[i];
-          if (!n.b || ((n.op == Op::alt || n.op == Op::lazy) && !n.a))
-            required = false;
-        }
-        if (required) final_range = r;
-      }
-    }
-    if (p.names.size() <= 1 || p.straight) return;
-    // A single, mandatory final pair can rule out a captured miss
-    // without allocating thread banks. Saves consume no input.
-    if (p.code.size() > limit) return;
-    int prev[limit]{};
-    for (int pc = 1; pc < int(p.code.size()); ++pc) {
-      auto n = p.code[pc];
-      auto add = [&](int i) { prev[i] = prev[i] ? -1 : pc; };
-      add(n.b);
-      if (n.op == Op::alt || n.op == Op::lazy) add(n.a);
-    }
-    auto incoming = [&](int pc) {
-      while (pc != p.entry && prev[pc] > 0) {
-        pc = prev[pc];
-        auto n = p.code[pc];
-        if (n.op != Op::save) return n.op == Op::byte ? pc : -1;
-      }
-      return -1;
-    };
-    int b = incoming(0);
-    if (b <= 0) return;
-    int a = incoming(b);
-    if (a <= 0) return;
-    Interval x(p.sets[p.code[a].a]), y(p.sets[p.code[b].a]);
-    if (x.lo >= 0 && x.lo == x.hi && y.lo >= 0 && y.lo == y.hi) {
-      key1 = x.lo;
-      key2 = y.lo;
-    }
-  }
 
   bool rejects(View text, size_t start) const {
     return text.size() > maximum_width ||
@@ -346,8 +234,10 @@ struct Compiled {
       if (at == View::npos) return {};
       return s.substr(at, 3);
     }
-    if (simple == Simple::masked) return fixed->search(s, start);
-    if (simple == Simple::keyed) return keys->search(program, s, start);
+    if (simple == Simple::masked)
+      return engine.get<FixedMask>()->search(s, start);
+    if (simple == Simple::keyed)
+      return engine.get<KeyChoices>()->search(program, s, start);
     if (simple == Simple::edge) return edge.search(program, s, start);
     if (simple == Simple::ending) {
       LiteralCursor cursor;
@@ -385,6 +275,22 @@ struct Compiled {
       return hit;
     }
     auto n = direct.length;
+#if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_AVX2)
+    // In a short tail, a dense leading byte can cause one comparison
+    // per lane. Test the opposite end before comparing the whole literal.
+    constexpr size_t lanes = Alternatives::PrefixFilter::width;
+    if (n > 1 && n < 16 && s.size() - start <= 2 * lanes &&
+        s[start] == literal[0]) {
+      if (n > s.size() - start) return {};
+      const auto last = s.size() - n;
+      for (; start <= last; ++start) {
+        if (s[start + n - 1] == literal[n - 1] &&
+            s.substr(start, n) == View(literal, n))
+          return s.substr(start, n);
+      }
+      return {};
+    }
+#endif
 #if defined(REXC_DETAIL_AVX2)
     if (s.size() - start <= 64 && s.size() - start >= 32 && n <= 32) {
       auto p = s.data() + start;
@@ -661,6 +567,32 @@ struct Compiled {
     }
   }
 
+  // A literal list that fits in the compact prefix filter needs no
+  // intermediate graph. Keep pairs on the fixed-width batch path.
+  bool literal_list(View s) {
+    if (s.size() < 5 || s.size() > limit || s.find('|') == View::npos)
+      return false;
+    auto separators = std::count(s.begin(), s.end(), '|');
+    if (separators < 2 ||
+        size_t(separators) >= std::size(alternatives.filter.offsets))
+      return false;
+    Alternatives plan;
+    size_t minimum = View::npos;
+    if (!Dictionary::literals(s, [&](View part) {
+          size_t first = plan.used;
+          std::copy(part.begin(), part.end(), plan.bytes + first);
+          plan.used += part.size();
+          minimum = std::min(minimum, part.size());
+          return plan.append(first, false);
+        }))
+      return false;
+    plan.prepare();
+    alternatives = plan;
+    simple = Simple::choices;
+    program.min_bytes = minimum;
+    return true;
+  }
+
   explicit Compiled(View s, bool native_enabled) {
     // A raw literal needs no graph expansion. Keep one search plan even
     // when its byte length exceeds the instruction budget.
@@ -677,6 +609,7 @@ struct Compiled {
         return;
       }
     }
+    if (literal_list(s)) return;
     Compiler cursor{s, true};
     if (direct.parse(cursor, filter, offsets)) {
       program.names = cursor.p.names;
@@ -765,31 +698,70 @@ struct Compiled {
         return;
       }
     }
-    bool chunks = parser.p.names.size() == 1 && edge.chunks(parser);
-    // For large, branching capture programs a second untagged DFA can
-    // cost more than the tagged plan itself. Keep the ordered bytecode
-    // as the general matcher when an extraction plan covers the search.
-    const auto& graph = parser.p;
-    // For a wide unanchored alternation, keep a single prioritized
-    // machine instead of expanding the Cartesian product of columns.
-    if (graph.names.size() == 1 && graph.code.size() <= limit &&
-        graph.code.size() >= 64 && graph.sets.size() >= 20 &&
-        graph.code[graph.entry].op == Op::alt && !parser.has_boundary &&
-        std::any_of(graph.code.begin(), graph.code.end(),
-                    [](Node n) { return n.op == Op::lazy; })) {
-      OrderedScan plan;
-      if (plan.build(graph, [&](int id) { return graph.sets[id]; }))
-        ordered = std::make_unique<OrderedScan>(std::move(plan));
+    if (plan_choices(parser.p)) {
+      program = std::move(parser.p);
+      return;
     }
-    bool tagged_graph = !graph.straight && graph.names.size() > 1 &&
-                        graph.code.size() >= 32 && graph.code.size() <= limit &&
-                        (graph.code[graph.entry].op == Op::begin ||
-                         (graph.sets.size() >= 5 && graph.names.size() > 2 &&
-                          graph.names.size() <= 9 && graph.min_bytes));
-    program = (tagged_graph || ordered) ? std::move(parser.p) : parser.finish();
-    if (chunks) simple = Simple::edge;
+    const Analysis facts(parser.p);
+    const Planner planner{facts};
+    static_cast<Bounds&>(*this) = facts.bounds;
+    prefilter.first = facts.first;
+    prefilter.second = facts.second;
+    bool chunks = parser.p.names.size() == 1 && edge.chunks(parser);
+    const auto& graph = parser.p;
+    if (engine.empty() && planner.prefer_ordered(parser.has_boundary))
+      plan_ordered(graph);
+    // finish() appends DFA rows and columns, preserving the lowered
+    // instruction and predicate indices used by the verifier.
+    program = (planner.prefer_tagged(graph) || engine.get<OrderedScan>())
+                  ? std::move(parser.p)
+                  : parser.finish();
+    if (chunks && simple == Simple::none) simple = Simple::edge;
     save_names(s);
-    bounds();
+    plan_search(planner, parser.has_boundary, parser.has_anchor, chunks,
+                native_enabled);
+    if (program.rows.empty()) {
+      large = std::make_unique<LargePlan>(program, engine.needs_entry());
+      if (native_enabled) native.build(program, direct);
+      return;
+    }
+    plan_table(native_enabled);
+  }
+
+  // Complete verifiers need neither graph analysis nor a separate
+  // batch scanner for fixed-width pairs. Reuse partial key analysis
+  // for a search-only plan if no literal list applies.
+  bool plan_choices(const Program& p) {
+    if (p.names.size() != 1 || p.code[p.entry].op != Op::alt) return false;
+    KeyChoices plan;
+    const bool keyed = plan.collect(p, p.entry) && plan.within_budget();
+    const bool complete = keyed && plan.standalone();
+    if (!complete) {
+      if (p.code.size() > limit) return false;
+      FixedPair pair;
+      if (pair.build(p, classes)) fixed_pair = std::make_unique<FixedPair>(pair);
+      alternatives = Alternatives(p);
+      if (alternatives.count) {
+        simple = Simple::choices;
+        return true;
+      }
+    }
+    if (!keyed) return false;
+    plan.refine(p);
+    simple = Simple::keyed;
+    engine.set(std::make_unique<KeyChoices>(plan));
+    return complete;
+  }
+
+  void plan_ordered(const Program& p) {
+    OrderedScan plan;
+    if (plan.build(p, [&](int id) { return p.sets[id]; }))
+      engine.set(std::make_unique<OrderedScan>(std::move(plan)));
+  }
+
+  void plan_search(const Planner& planner, bool boundary, bool anchor,
+                   bool chunks, bool native_enabled) {
+    const auto& facts = planner.facts;
     if (!program.straight && program.names.size() > 1 &&
         program.code[program.entry].op == Op::begin) {
       OnePass plan;
@@ -809,118 +781,59 @@ struct Compiled {
           word_choices = std::make_unique<WordChoices>(plan);
       }
     }
-    if (std::any_of(program.code.begin(), program.code.end(),
-                    [](auto n) { return n.op == Op::boundary; }))
-      keywords =
-          Keywords::build(program, [&](int id) { return program.sets[id]; });
-    if (!keywords && program.names.size() > 9) {
+    if (boundary && engine.empty())
+      engine.set(
+          Keywords::build(program, [&](int id) { return program.sets[id]; }));
+    if (engine.empty() && program.names.size() > 9) {
       TokenDfa plan;
       if (plan.build(program, program.sets))
-        tokens = std::make_unique<TokenDfa>(std::move(plan));
+        engine.set(std::make_unique<TokenDfa>(std::move(plan)));
     }
     universal = SpanPlan::universal(program);
-    if (program.code.size() <= limit && program.names.size() <= 9 &&
-        (program.names.size() > 1 || program.rows.empty())) {
-      int pc = program.entry;
-      while (program.code[pc].op == Op::save && !(program.code[pc].a & 1))
-        pc = program.code[pc].b;
-      if (program.code[pc].op == Op::alt) {
-        BranchFilter plan;
-        if (plan.collect(program, pc)) {
-          plan.prepare(program);
-          branches = std::make_unique<BranchFilter>(plan);
-        }
+    if (engine.empty() && facts.compact && program.names.size() <= 9 &&
+        program.code[facts.entry].op == Op::alt &&
+        (facts.captured || !alternatives.count)) {
+      BranchFilter plan;
+      if (plan.collect(program, facts.entry)) {
+        plan.prepare(program);
+        engine.set(std::make_unique<BranchFilter>(plan));
       }
     }
-    if (!branches && !one_pass && !keywords && program.names.size() > 1 &&
-        !program.straight) {
-      if ((program.code[program.entry].op == Op::alt ||
-           (program.code[program.entry].op == Op::byte &&
-            program.code.size() < 64)) &&
-          program.code.size() <= limit) {
-        SharedPrefix plan;
-        if (plan.collect(program, program.entry)) {
-          for (size_t i = 0; i < plan.length; ++i)
-            plan.filter.add((unsigned char)plan.text[i], i);
-          shared = std::make_unique<SharedPrefix>(plan);
-        }
-      }
-      if (!shared)
-        required.build(
-            program, [&](int id) { return Interval(program.sets[id]); },
-            [&](int id) { return program.sets[id]; });
-    }
-    if (program.names.size() == 1 && program.code.size() <= limit &&
-        program.code[program.entry].op == Op::alt) {
-      FixedPair pair;
-      if (pair.build(program, classes))
-        fixed_pair = std::make_unique<FixedPair>(pair);
-      alternatives = Alternatives(program);
-      if (!alternatives.count) {
-        KeyChoices plan;
-        if (plan.collect(program, program.entry)) {
-          plan.refine(program);
-          keys = std::make_unique<KeyChoices>(plan);
-          simple = Simple::keyed;
-        } else if (!branches) {
-          BranchFilter candidates;
-          if (candidates.collect(program, program.entry)) {
-            candidates.prepare(program);
-            branches = std::make_unique<BranchFilter>(candidates);
-          }
-        }
-      }
+    if (engine.empty() && !one_pass && facts.captured && !program.straight)
+      prefilter.build(program);
+    if (engine.empty() && !one_pass && program.names.size() == 2 &&
+        program.code[program.entry].op != Op::save) {
+      ChoiceWindow w;
+      if (w.build(program))
+        engine.set(std::make_unique<ChoiceWindow>(std::move(w)));
     }
     bool prefix_pair = false;
-    if (program.names.size() == 1 && program.code.size() >= 64 &&
-        program.code[program.entry].op == Op::alt && simple == Simple::none &&
-        !alternatives.count && !branches) {
-      auto n = program.code[program.entry];
-      TripleKeys keys;
-      prefix_pair = keys.add(program, n.a, 0) && keys.add(program, n.b, 1);
+    if (facts.alternatives() && simple == Simple::none && engine.empty()) {
+      TripleKeys pair;
+      prefix_pair = pair.add(program, facts.head.a, 0) &&
+                    pair.add(program, facts.head.b, 1);
     }
-    if (!chunks && program.min_bytes && !program.straight && !tokens &&
-        !keywords && !one_pass && !branches && !shared && !universal &&
-        (prefix_pair || program.code.size() > limit ||
-         (program.names.size() > 1 && program.code.size() >= 64))) {
-      // Large assertion-free programs need a search DFA only at the
-      // first unanchored scan. Full matches use the lowered program.
-      if (program.code.size() > limit && program.names.size() == 1 &&
-          std::none_of(program.code.begin(), program.code.end(), [](Node n) {
-            return n.op == Op::boundary || n.op == Op::begin || n.op == Op::end;
-          })) {
-        deferred = std::make_unique<Deferred>();
+    if (!engine.empty() || one_pass) return;
+    auto order = planner.extraction(program, prefilter);
+    if (order == Planner::Ordered::first) plan_ordered(program);
+    if (!chunks && program.min_bytes && !program.straight && engine.empty() &&
+        !prefilter.prefix && !universal &&
+        (prefix_pair || planner.bidirectional(program))) {
+      if (!facts.captured && !boundary && !anchor) {
+        engine.defer();
       } else if (auto plan = std::make_unique<Bidirectional>();
                  plan->build(program)) {
-        bidi = std::move(plan);
+        engine.set(std::move(plan));
         OnePass extract;
         if (extract.build(program, false))
           one_pass = std::make_unique<OnePass>(std::move(extract));
       }
     }
-    if (!one_pass && !bidi && !branches && !keywords && !tokens &&
-        !program.straight && program.names.size() > 1 &&
-        program.names.size() <= 9 &&
-        (program.code[program.entry].op == Op::begin ||
-         program.code[program.entry].op == Op::boundary || shared ||
-         (program.code.size() >= 16 && required.byte >= 0))) {
-      OrderedScan scan;
-      if (scan.build(program, [&](int id) { return program.sets[id]; }))
-        ordered = std::make_unique<OrderedScan>(std::move(scan));
-    }
-    if (program.rows.empty()) {
-      large =
-          std::make_unique<LargePlan>(program, !tokens && !bidi && !deferred);
-      if (native_enabled) native.build(program, direct);
-      return;
-    }
-    if (program.names.size() == 2 &&
-        program.code[program.entry].op != Op::save) {
-      ChoiceWindow w;
-      if (w.build(program))
-        choice = std::make_unique<ChoiceWindow>(std::move(w));
-    }
-    if (alternatives.count) simple = Simple::choices;
+    if (engine.empty() && order == Planner::Ordered::fallback)
+      plan_ordered(program);
+  }
+
+  void plan_table(bool native_enabled) {
     run = ClassRun(program);
     if (run.head < 0 && run.tail >= 0 && program.straight &&
         program.names.size() == 1)
@@ -973,11 +886,12 @@ struct Compiled {
         if (n == 3) simple = Simple::folded_triple;
       }
       if (program.length >= 4 && program.length <= 64 && filter.byte < 0 &&
-          simple == Simple::none && program.names.size() == 1) {
+          simple == Simple::none && engine.empty() &&
+          program.names.size() == 1) {
         auto plan = std::make_unique<FixedMask>();
         if (plan->build(
                 program, [&](int id) { return program.sets[id]; }, 256)) {
-          fixed = std::move(plan);
+          engine.set(std::move(plan));
           simple = Simple::masked;
         }
       }

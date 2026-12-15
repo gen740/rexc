@@ -7,15 +7,21 @@ reports failed validation and timeouts alongside the timings. The
 [original 50](benchmarks/full.html#latest) filters select subsets of the same results. See the
 [reproduction instructions](../bench/rebar/README.md).
 
-The full report attempts 310 workloads on each CPU in both static and
-dynamic modes. The first view counts the fastest valid engine on every
-row. A mismatch or timeout disqualifies that engine alone. Sole passes
+The report compares the same 310 workloads on each CPU in four views.
+[Compile time](benchmarks/full.html#compile) and [search time](benchmarks/full.html#scan)
+compare the four runtime engines. [Static compile time](benchmarks/full.html#build)
+and [static search time](benchmarks/full.html#search) compare rexc with CTRE.
+Both search views use the supplied validation text for the 38 upstream
+compile definitions. Regex-redux separates construction of 15 expressions
+from execution of the precompiled pipeline. A mismatch or timeout disqualifies that engine alone. Sole passes
 are listed separately and included in the score. Rows with no winner
 stay in the denominator. Select a workload for expected counts and errors.
 
 Static compile time measures compiler CPU time for one object build per
 distinct translation unit. Static search, runtime compilation and runtime
-search show medians of seven samples. Validation warms DFA caches, so the
+search show medians of seven samples. Those three measurements each
+allow 10 seconds per engine and workload, including validation and warm-up.
+The C++ compiler has a separate 60-second limit per translation unit. Validation warms DFA caches, so the
 first search may take longer. The static UTF-8 API lacks the runtime
 Unicode property tables. In particular, its ASCII word classes and
 boundaries can give different results on non-ASCII text. The [ICU check](../bench/rebar/README.md#checking-unicode-versions)
@@ -44,6 +50,9 @@ dynamic and portable matches with the unfiltered Thompson matcher.
 It checks capture offsets and nonzero search positions, including inputs
 around the 16-byte prefix and 32-byte block boundaries. A changed byte
 inside the prefix or immediately after it must still affect the match.
+An independent seed mixes 1,200 alternations with optional, lazy, captured
+and literal branches. The test compares each result with the ordered NFA
+in all three match modes, including the address of every captured span.
 
 The [CI workflow](../.github/workflows/ci.yml) covers Linux, macOS, a portable
 ASan/UBSan build and Emscripten. To run all 345 cases from the
@@ -93,6 +102,25 @@ estimates how many successful tests recover the cost of code generation.
 The [compilation benchmark](../bench/compile.cc) measures warm compilation
 latency, C++ heap allocations and generated instruction bytes separately
 from matching. See the [JIT results](benchmarks/index.html#cost).
+
+## Planner sensitivity
+
+The [planner sweep](../bench/planner.cc) varies greedy bounds from 1 to
+100, literal choice counts from 2 to 64 and valid UTF-8 subjects from
+16 to 65,536 bytes. Run it on a quiet host with GCC or Clang.
+
+```sh
+c++ -O3 -std=c++20 -Iinclude bench/planner.cc -o build/planner-sweep
+build/planner-sweep > build/planner-sweep.csv
+```
+
+Each point reports the median of seven timed batches. Compilation includes
+destruction. Searches measure a warmed miss. The input-size sweep reports
+nanoseconds per byte. Adjacent changes of at least 2× in either direction
+produce warnings on stderr. Repeat a warning before attributing it to a
+plan change. CI fails on incorrect matches. The search tests separately
+check hits, source order, starting addresses and full-match fallback
+against the ordered NFA.
 
 ## Documentation
 

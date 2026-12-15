@@ -4,11 +4,13 @@
 #include <re2/re2.h>
 #include <rure.h>
 
+#include <array>
 #include <chrono>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <rexc/unicode.hh>
 
 namespace {
@@ -60,6 +62,8 @@ struct Rex {
   }
 
   void prepare(bool) {}
+
+  size_t count_matching_lines(View s) { return re->count_matching_lines(s); }
 
   bool contains(View s) { return re->contains(s); }
 
@@ -251,6 +255,8 @@ template <class T>
 size_t scan(T& re, Model model, View text) {
   size_t total = 0;
   auto capture = [&](View, size_t groups) { total += groups; };
+  if constexpr (requires { re.count_matching_lines(text); })
+    if (model == Model::Grep) return re.count_matching_lines(text);
   if (model == Model::Grep || model == Model::GrepCaptures) {
     while (!text.empty()) {
       auto pos = text.find('\n');
@@ -274,44 +280,63 @@ size_t scan(T& re, Model model, View text) {
 
 // Follow rebar/shared/regexredux, including all intermediate assertions.
 template <class T>
-size_t redux(View input) {
-  string seq(input);
-  auto replace = [&](View p, View to) {
-    T re(p, {});
-    re.prepare(false);
-    string next;
-    next.reserve(seq.size());
-    size_t pos = 0;
-    re.template each<false>(seq, [&](View m, size_t) {
-      size_t at = m.data() - seq.data();
-      next.append(seq, pos, at - pos);
-      next.append(to);
-      pos = at + m.size();
-    });
-    next.append(seq, pos);
-    seq.swap(next);
-  };
-  verify(seq.size(), 1016745);
-  replace(R"(>[^\n]*\n|\n)", "");
-  verify(seq.size(), 1000000);
-  constexpr pair<View, size_t> variants[] = {
+struct Redux {
+  static constexpr pair<View, size_t> variants[] = {
       {"agggtaaa|tttaccct", 6},           {"[cgt]gggtaaa|tttaccc[acg]", 26},
       {"a[act]ggtaaa|tttacc[agt]t", 86},  {"ag[act]gtaaa|tttac[agt]ct", 58},
       {"agg[act]taaa|ttta[agt]cct", 113}, {"aggg[acg]aaa|ttt[cgt]ccct", 31},
       {"agggt[cgt]aa|tt[acg]accct", 31},  {"agggta[cgt]a|t[acg]taccct", 32},
       {"agggtaa[cgt]|[acg]ttaccct", 43}};
-  for (auto [p, n] : variants) {
-    T re(p, {});
-    re.prepare(false);
-    verify(scan(re, Model::Count, seq), n);
+  array<optional<T>, 15> steps;
+
+  Redux() {
+    size_t i = 0;
+    auto add = [&](View pattern) { steps[i++].emplace(pattern, Options{}); };
+    add(R"(>[^\n]*\n|\n)");
+    for (auto variant : variants) add(variant.first);
+    add("tHa[Nt]");
+    add("aND|caN|Ha[DS]|WaS");
+    add("a[NSt]|BY");
+    add("<[^>]*>");
+    add(R"(\|[^|][^|]*\|)");
   }
-  replace("tHa[Nt]", "<4>");
-  replace("aND|caN|Ha[DS]|WaS", "<3>");
-  replace("a[NSt]|BY", "<2>");
-  replace("<[^>]*>", "|");
-  replace(R"(\|[^|][^|]*\|)", "-");
-  return seq.size();
-}
+
+  void prepare() {
+    for (auto& step : steps) step->prepare(false);
+  }
+
+  size_t run(View input) {
+    size_t i = 0;
+    string seq(input);
+    auto replace = [&](View to) {
+      auto& re = *steps[i++];
+      string next;
+      next.reserve(seq.size());
+      size_t pos = 0;
+      re.template each<false>(seq, [&](View m, size_t) {
+        size_t at = m.data() - seq.data();
+        next.append(seq, pos, at - pos);
+        next.append(to);
+        pos = at + m.size();
+      });
+      next.append(seq, pos);
+      seq.swap(next);
+    };
+    verify(seq.size(), 1016745);
+    replace("");
+    verify(seq.size(), 1000000);
+    for (auto variant : variants) {
+      auto& re = *steps[i++];
+      verify(scan(re, Model::Count, seq), variant.second);
+    }
+    replace("<4>");
+    replace("<3>");
+    replace("<2>");
+    replace("|");
+    replace("-");
+    return seq.size();
+  }
+};
 
 template <class F>
 void time_scan(F fn, size_t expected, int rounds) {
@@ -339,21 +364,36 @@ void time_scan(F fn, size_t expected, int rounds) {
 template <class T>
 void measure(View model, View pattern, Options opts, View text, size_t expected,
              int rounds) {
-  if (model == "regex-redux")
-    return time_scan([&] { return redux<T>(text); }, expected, rounds);
-  if (model == "compile") {
-    for (int i = -1; i < rounds; ++i) {
-      auto start = Clock::now();
-      T re(pattern, opts);
-      auto ns = chrono::duration_cast<Ns>(Clock::now() - start).count();
-      re.prepare(false);
-      verify(scan(re, Model::Count, text), expected);
-      if (i >= 0) cout << ns << '\n';
+  const bool build = model.starts_with("build:");
+  const bool search = model.starts_with("search:");
+  if (build || search) model.remove_prefix(model.find(':') + 1);
+  if (model == "regex-redux") {
+    if (build) {
+      for (int i = -1; i < rounds; ++i) {
+        auto start = Clock::now();
+        Redux<T> re;
+        auto ns = chrono::duration_cast<Ns>(Clock::now() - start).count();
+        re.prepare();
+        verify(re.run(text), expected);
+        if (i >= 0) cout << ns << '\n';
+      }
+      return;
     }
-    return;
+    if (search) {
+      Redux<T> re;
+      re.prepare();
+      return time_scan([&] { return re.run(text); }, expected, rounds);
+    }
+    return time_scan(
+        [&] {
+          Redux<T> re;
+          re.prepare();
+          return re.run(text);
+        },
+        expected, rounds);
   }
   Model kind;
-  if (model == "count")
+  if (model == "count" || model == "compile")
     kind = Model::Count;
   else if (model == "count-spans")
     kind = Model::Spans;
@@ -365,8 +405,20 @@ void measure(View model, View pattern, Options opts, View text, size_t expected,
     kind = Model::GrepCaptures;
   else
     throw runtime_error("unknown model");
+  const bool caps = kind == Model::Captures || kind == Model::GrepCaptures;
+  if (build || (!search && model == "compile")) {
+    for (int i = -1; i < rounds; ++i) {
+      auto start = Clock::now();
+      T re(pattern, opts);
+      auto ns = chrono::duration_cast<Ns>(Clock::now() - start).count();
+      re.prepare(caps);
+      verify(scan(re, kind, text), expected);
+      if (i >= 0) cout << ns << '\n';
+    }
+    return;
+  }
   T re(pattern, opts);
-  re.prepare(kind == Model::Captures || kind == Model::GrepCaptures);
+  re.prepare(caps);
   time_scan([&] { return scan(re, kind, text); }, expected, rounds);
 }
 

@@ -140,7 +140,71 @@ unsigned spans() {
 
 // Use the unfiltered Thompson runner as an oracle for the optimized public
 // operations. Compare addresses as well as contents to catch shifted spans.
+// Mix compatible and incompatible branches to exercise both plan acceptance
+// and fallback. Keep a separate seed so new cases do not alter the other suites.
+unsigned mixed_choices() {
+  using namespace rexc::detail;
+  std::mt19937 rng(76231);
+  constexpr View arms[] = {"ab",           "ab(?:a|ab)",
+                           "ab.?a",        "ab(?:b?|c)",
+                           "abx{0,33}xy",  "abx{0,2}x{0,4}yx",
+                           "abx{0,2}?xy",  "ab.{0,40}cd",
+                           "ab.{0,10}bc",  "ab(?:bc|b)",
+                           "ab(?:b|bcd)",  "ab(ba)+",
+                           "ab[ab]*",      "ab.+",
+                           "ab.*",         "ab[bc]+",
+                           "ab[bc]+a",     "abx*?",
+                           "xy?",          "b*",
+                           "(ab)|(abc)",   "(ab.*)",
+                           "[ac]b(c+)",    "(?:cd)",
+                           "(?:[0-9]|bc)", "(ab)([bc]*)",
+                           "ab[b]{1,3}c",  "ab[a-z]{0,20}b",
+                           "ab.{0,1}c?d",  "a",
+                           "a?",           "x",
+                           "xy",           "ba",
+                           "cd",           "abc",
+                           "abcdef"};
+  unsigned checks = 0;
+  for (int trial = 0; trial < 1200; ++trial) {
+    std::string pattern;
+    for (int k = 2 + rng() % 7; k > 0; --k) {
+      if (!pattern.empty()) pattern += '|';
+      pattern += arms[rng() % std::size(arms)];
+    }
+    Compiler ref{pattern, true};
+    ref.parse();
+    auto re = rexc::compile(pattern);
+    if (!re) std::abort();
+    std::vector<size_t> scratch;
+    for (int j = 0; j < 16; ++j) {
+      std::string s(j % 3 ? "ab" : "");
+      for (int z = rng() % 60; z > 0; --z) s += "abcdbx!\n"[rng() % 8];
+      for (auto mode : {Mode::full, Mode::prefix, Mode::search}) {
+        Capture expected[33];
+        size_t pos = mode == Mode::search ? rng() % (s.size() + 1) : 0;
+        LargePlan::threads(ref.p, s, mode, pos, expected, scratch,
+                           LargePlan::Bytes{ref.p});
+        auto got = mode == Mode::full     ? re->match(s)
+                   : mode == Mode::prefix ? re->prefix(s)
+                                          : re->search_from(s, pos);
+        for (size_t i = 0; i < ref.p.names.size(); ++i) {
+          if (got[i] != expected[i] ||
+              (expected[i] && got[i]->data() != expected[i]->data())) {
+            std::cerr << "Mixed choice mismatch " << pattern << " at " << pos
+                      << " group " << i << '\n';
+            std::abort();
+          }
+        }
+        if (mode == Mode::full && re->test(s) != bool(expected[0])) std::abort();
+        ++checks;
+      }
+    }
+  }
+  return checks;
+}
+
 int main() {
+  std::cout << mixed_choices() << " mixed choice checks passed\n";
   using namespace rexc::detail;
   std::mt19937 rng(242);
   std::string atoms[]{"a", "b",   "[ab]", "[bc]",    "[^a]",

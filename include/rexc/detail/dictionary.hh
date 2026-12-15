@@ -21,6 +21,7 @@ class Dictionary {
   // Verification still follows the exact, case-sensitive trie.
   size_t gap = 1;
   unsigned char anchor = 0;
+  int single_lead = -1;
   int root[256]{};
   std::vector<std::uint16_t> pairs;
 
@@ -105,6 +106,12 @@ class Dictionary {
     if (pattern.size() < 256 &&
         std::count(pattern.begin(), pattern.end(), '|') < 8)
       return false;
+    return literals(pattern, [](View) { return true; });
+  }
+
+  // Both compact alternatives and the trie accept the same strict
+  // language. Consumers must discard partial output on failure.
+  static bool literals(View pattern, auto append) {
     static constexpr auto special = [] {
       std::array<bool, 256> mask{};
       for (unsigned char c : View(R"(\.[]()^$*+?{})")) mask[c] = true;
@@ -118,6 +125,7 @@ class Dictionary {
       if (part.empty()) return false;
       for (unsigned char c : part)
         if (special[c]) return false;
+      if (!append(part)) return false;
       if (end == View::npos) return true;
       pattern.remove_prefix(end + 1);
     }
@@ -147,6 +155,9 @@ class Dictionary {
       pattern.remove_prefix(end + 1);
     }
     if (common.size() >= 4 && result->keys.count == 1) {
+      int child = result->nodes[0].child;
+      if (!result->nodes[child].sibling)
+        result->single_lead = result->nodes[child].byte;
       result->gap = common.size() - 1;
       result->anchor = static_cast<unsigned char>(common.back()) | 32;
     }
@@ -260,6 +271,10 @@ class Dictionary {
 
   Capture run(View text, Mode mode, size_t pos) const {
     if (!dense.empty() && mode == Mode::search) return indexed(text, pos);
+    if (single_lead >= 0 && mode == Mode::search) {
+      pos = sparse_byte(text, pos, char(single_lead));
+      if (pos == View::npos) return {};
+    }
     int q = 0, best = 0;
     unsigned budget = 4;
     size_t start = View::npos;

@@ -14,6 +14,7 @@ struct TokenDfa {
 
   struct Edge {
     Id dest, group;
+    unsigned row;
   };
 
   std::unique_ptr<Edge[]> edges;
@@ -192,7 +193,7 @@ struct TokenDfa {
           c.saturated = true;
           return false;
         }
-        edges[id * width + j] = {dest, accept};
+        edges[id * width + j] = {dest, accept, unsigned(dest * width)};
         target.pcs.clear();
       }
     }
@@ -210,6 +211,7 @@ struct TokenDfa {
       auto prev = pos ? static_cast<unsigned char>(s[pos - 1]) : 0;
       if (ascii && prev >= 128) return false;
       auto id = start[word(prev)];
+      unsigned row = id * width;
       size_t i = pos, end = pos;
       for (;; ++i) {
         int col = width - 1;
@@ -220,12 +222,13 @@ struct TokenDfa {
         }
         if (!cache->ready[id].load(std::memory_order_acquire) && !fill(p, id))
           return false;
-        auto e = edges[id * width + col];
+        auto e = edges[row + col];
         if (e.group) {
           end = i;
           group = e.group;
         }
         if (!e.dest) break;
+        row = e.row;
         id = e.dest;
       }
       if (end != pos) {

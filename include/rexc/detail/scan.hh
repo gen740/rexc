@@ -28,22 +28,28 @@ struct Interval {
 // For sparse delimiters, reduce eight independent equality masks before
 // crossing from vector to scalar registers. Recheck a positive block in order.
 #ifdef REXC_DETAIL_NEON
+[[gnu::always_inline]] inline size_t skip_empty_blocks(View s, size_t i,
+                                                       uint8x16_t needle) {
+  for (; s.size() - i >= 128; i += 128) {
+    auto p = reinterpret_cast<const std::uint8_t*>(s.data() + i);
+    auto pair = [&](int k) {
+      return vorrq_u8(vceqq_u8(vld1q_u8(p + k), needle),
+                      vceqq_u8(vld1q_u8(p + k + 16), needle));
+    };
+    if (vmaxvq_u8(
+            vorrq_u8(vorrq_u8(pair(0), pair(32)), vorrq_u8(pair(64), pair(96)))))
+      break;
+  }
+  return i;
+}
+
 [[gnu::always_inline]]
 #endif
 constexpr size_t sparse_byte(View s, size_t i, char byte) {
 #ifdef REXC_DETAIL_NEON
   if (!std::is_constant_evaluated() && i < s.size()) {
     auto needle = vdupq_n_u8(byte);
-    for (; s.size() - i >= 128; i += 128) {
-      auto p = reinterpret_cast<const std::uint8_t*>(s.data() + i);
-      auto pair = [&](int k) {
-        return vorrq_u8(vceqq_u8(vld1q_u8(p + k), needle),
-                        vceqq_u8(vld1q_u8(p + k + 16), needle));
-      };
-      if (vmaxvq_u8(vorrq_u8(vorrq_u8(pair(0), pair(32)),
-                             vorrq_u8(pair(64), pair(96)))))
-        break;
-    }
+    i = skip_empty_blocks(s, i, needle);
     if (s.size() - i == 1) return s[i] == byte ? i : View::npos;
   }
 #endif

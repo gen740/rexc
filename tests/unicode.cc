@@ -46,7 +46,49 @@ void compare_static() {
   }
 }
 
+static_assert(u::regex<R"(^\pL{8}$)">.match("δδδδδδδδ"));
+static_assert(!u::regex<R"(^\pL{8}$)">.match("δδδδδδδδδ"));
+
 int main() {
+  compare_static<R"(\pL{2})">();
+  compare_static<R"(^\w{3}$)">();
+  compare_static<R"((\w+)@(\w+))">();
+  {
+    auto boundary = u::compile(R"(^(\S{8})(\S)\b)");
+    for (auto s : {"abcdefghx "sv, "δδδδδδδδδ."sv, "aa aaaaaa!"sv,
+                   "猫猫猫猫猫猫猫猫猫!"sv}) {
+      auto expected = boundary->search(s);
+      size_t hits = 0;
+      boundary->for_each_match(s, [&](auto const& m) {
+        ++hits;
+        assert(m[1] == expected[1] && m[2] == expected[2]);
+      });
+      assert(hits == size_t(bool(expected)));
+    }
+  }
+  {
+    auto words = u::compile(R"(\b\w{16,}\b)");
+    for (size_t i = 0; i < 64; ++i) {
+      auto text = std::string(i, ' ') + "猫" + std::string(15, 'a') + " " +
+                  std::string(17, 'b') + "\r\n" + std::string(15, 'c') + "\n" +
+                  std::string(15, 'd') + "δ";
+      assert(words->count_matching_lines(text) == 2);
+      assert(words->search(text).view() ==
+             std::string("猫") + std::string(15, 'a'));
+      assert(words->search_from(text, i + 3).view() == std::string(17, 'b'));
+    }
+    auto letters = u::compile(R"(\p{L}{32})");
+    for (auto scalar : {"a"sv, "δ"sv, "猫"sv, "𐐀"sv}) {
+      std::string run;
+      for (int j = 0; j < 32; ++j) run += scalar;
+      auto text = run.substr(scalar.size()) + "!" + run + "x";
+      auto m = letters->search(text);
+      auto fixed = u::regex<R"(\pL{32})">.search(text);
+      assert(fixed.view().data() == m.view().data() && fixed.view() == run);
+      assert(m.view() == run &&
+             m.view().data() == text.data() + run.size() - scalar.size() + 1);
+    }
+  }
   compare_static<R"(\b(\w+)\b)">();
   compare_static<R"((\p{Greek}+?)|(\pL+)(\d*))">();
   compare_static<R"((?i:[ksа-я]+))">();

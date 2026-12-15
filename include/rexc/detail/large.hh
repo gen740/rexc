@@ -86,6 +86,9 @@ struct LargePlan : ThreadMachine {
       straight_match(p, text, mode, pos, out, {});
       return;
     }
+    if (entry && mode == Mode::search && text.size() - pos <= 256 &&
+        entry->probe(p, text, pos, out))
+      return;
     threads(p, text, mode, pos, out, scratch, Bytes{p}, entry.get());
   }
 

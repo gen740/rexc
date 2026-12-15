@@ -135,7 +135,67 @@ void check_spans() {
   }
 }
 
+static_assert(
+    rexc::regex<"^[ab]{33}$">.match("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+static_assert(
+    !rexc::regex<"^[ab]{33}$">.search("baaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+static_assert(
+    rexc::regex<R"(\b(alpha|beta|gamma|delta)\b)">.search("!beta")[1] == "beta");
+
 int main() {
+  constexpr auto bounded = rexc::regex<R"(^((aaa)|(aa))$)">;
+  assert(bounded.find_all("a").begin() == std::default_sentinel);
+  assert(bounded.find_all("aaaaaa").begin() == std::default_sentinel);
+  assert((*bounded.find_all("aa").begin())[3] == "aa");
+  check_spans<R"(.*[^a]|a)">();
+  check_spans<R"([ab]*a|[^a])">();
+  {
+    constexpr auto greedy = rexc::regex<R"([ab]*a|[^a])">;
+    constexpr std::string_view text = "babb!bbaab!aaa";
+    size_t pos = 0;
+    for (auto m : greedy.find_all(text)) {
+      auto next = greedy.search_from(text, pos);
+      assert(m.view() == next.view() && m.view().data() == text.data() + pos);
+      pos += m.view().size();
+    }
+    assert(pos == text.size());
+  }
+  check_spans<R"(.abb|b)">();
+  check_spans<R"((a(b)??|b)b)">();
+  check_spans<R"(^.a(a|b))">();
+  check_spans<R"(^((a|aa)+)(b*?)$)">();
+  check_spans<R"(^((a|)+)(b*)$)">();
+  check_spans<R"(^([^!]+)!(.*?)(b*)$)">();
+  constexpr auto all_lines = rexc::regex<R"((?m)^.*$)">;
+  constexpr auto nonempty = rexc::regex<R"((?m)^.+$)">;
+  static_assert(all_lines.search_from("xy\n\nz", 1).view().empty());
+  static_assert(all_lines.search_from("xy\n", 3));
+  static_assert(!all_lines.search_from("xy\n", 4));
+  static_assert(nonempty.search_from("xy\n\nz\r\n", 1).view() == "z\r");
+  static_assert(!nonempty.search("\n\n"));
+  auto record = std::string(200, 'a') + "!b";
+  auto fields_hit = rexc::regex<R"(^([^!]+)!(.*?)(b*)$)">.search(record);
+  assert(fields_hit[1]->size() == 200 && fields_hit[2] == "" &&
+         fields_hit[3] == "b");
+
+  check_spans<R"(\b\w+a\b)">();
+  check_spans<R"(\b\w+\s+a\s+\w+\b)">();
+  check_spans<R"((a+)!(b+))">();
+  check_spans<R"(\b(a|bb|ab|baa|abab|aabb)\b)">();
+  {
+    constexpr auto fixed = rexc::regex<"[ab]{65}">;
+    std::array<char, 131> data;
+    data.fill('a');
+    std::string_view s(data.data(), data.size());
+    for (size_t i = 0; i < 65; ++i) {
+      data[i] = '!';
+      assert(fixed.search(s).view().data() == s.data() + i + 1);
+      assert(!fixed.prefix(s));
+      assert(!fixed.match(s.substr(0, 65)));
+      data[i] = 'a';
+    }
+    assert(!fixed.search_from(s, 132));
+  }
   assert(rexc::regex<maximum>.match("aa")[256] == "");
   // Exercise the frozen instruction path beyond the compact DFA bitset.
   char run[258];

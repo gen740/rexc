@@ -267,6 +267,59 @@ class StaticRegex {
   };
 
  private:
+  static constexpr auto required = [] {
+    detail::Required plan;
+    if constexpr (!g.mixed && g.code.size() <= detail::limit &&
+                  (g.names.size() > 1 ||
+                   g.code[g.entry].op == detail::Op::begin)) {
+      plan.build(
+          g,
+          [](int i) {
+            auto a = g.offsets[i], b = g.offsets[i + 1];
+            return a == b ? impl::Interval{-1, -1}
+                          : impl::Interval{g.ranges[a].lo, g.ranges[b - 1].hi};
+          },
+          [](int i) { return g.ascii[i]; });
+    }
+    return plan;
+  }();
+  static constexpr detail::UniformRepeat repeat{g};
+
+  static constexpr detail::Capture repeated(View s, size_t pos, Mode mode) {
+    if (repeat.begin && pos) return {};
+    const bool single = repeat.begin || mode != Mode::search;
+    size_t first = pos, count = 0;
+    while (pos < s.size() && s.size() - pos >= repeat.width - count) {
+      auto before = pos;
+      int c = utf8::impl::scalar(s, pos);
+      if (!impl::ScalarCursor<P>{pos, c}.accepts(repeat.id)) {
+        if (single) return {};
+        if (c < 0) pos = before + 1;
+        first = pos;
+        count = 0;
+        continue;
+      }
+      ++count;
+      if constexpr (repeat.width >= 8) {
+        size_t step = pos - before, copies = 1;
+        while (step <= s.size() - pos && copies <= repeat.width - count &&
+               s.substr(before, step) == s.substr(pos, step)) {
+          pos += step;
+          count += copies;
+          if (step < 32) {
+            step *= 2;
+            copies *= 2;
+          }
+        }
+      }
+      if (count == repeat.width) {
+        if ((repeat.end || mode == Mode::full) && pos != s.size()) return {};
+        return s.substr(first, pos - first);
+      }
+    }
+    return {};
+  }
+
   static constexpr bool fixed = [] {
     if (g.mixed || g.names.size() != 1 || !g.minimum || g.minimum > 128)
       return false;
@@ -285,7 +338,14 @@ class StaticRegex {
   static constexpr Match run(View s, Mode mode, size_t pos) {
     Match m;
     if (pos > s.size() || s.size() - pos < g.minimum) return m;
+    if constexpr (!g.mixed && repeat.id >= 0 && repeat.width >= 2) {
+      m.values[0] = repeated(s, pos, mode);
+      return m;
+    }
     if (mode == Mode::search) {
+      if constexpr (required.byte >= 0)
+        if (!std::is_constant_evaluated() && !required.possible(s, pos))
+          return m;
       if constexpr (keywords.count) {
         size_t group = 0;
         m.values[0] = keywords.search(s, pos, group, [&](size_t i) {

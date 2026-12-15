@@ -62,6 +62,17 @@ struct ScalarChain {
   };
 
   std::vector<Action> actions;
+  std::uint64_t excluded = 0;
+
+  // The first eight bytes of eight mandatory scalars cannot contain
+  // an excluded ASCII byte, including inside a multibyte encoding.
+  bool rejects_prefix(View s) const {
+    if (!excluded || s.size() < 8) return false;
+    std::uint64_t v;
+    std::memcpy(&v, s.data(), 8);
+    v ^= excluded;
+    return (v - 0x0101010101010101ULL) & ~v & 0x8080808080808080ULL;
+  }
 
   ScalarChain(const detail::Program& p, const Alphabet& a)
       : pages(a.sets.size()) {
@@ -88,6 +99,17 @@ struct ScalarChain {
         pc = p.code[pc].b;
       }
       actions.push_back(run);
+    }
+    for (auto action : actions) {
+      if (action.op == Op::save) continue;
+      if (action.op == Op::byte && action.minimum >= 8) {
+        for (unsigned c : {' ', '\t', ',', ';', ':', '/'})
+          if (!a.sets[action.id].ascii.has(c)) {
+            excluded = c * 0x0101010101010101ULL;
+            break;
+          }
+      }
+      break;
     }
     for (size_t i = 0; i < pages.size(); ++i) {
       auto& page = pages[i];

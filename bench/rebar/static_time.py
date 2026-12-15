@@ -12,6 +12,8 @@ import sys
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
+from full import MEASUREMENT_TIMEOUT
+
 root = Path("build/full")
 out = root / "templates"
 inputs = root / "inputs"
@@ -141,9 +143,9 @@ def run(c, key, status):
         return status, "", []
     try:
         p = subprocess.run([out / key, inputs / c["text"], c["rexc"]],
-                           capture_output=True, timeout=30)
+                           capture_output=True, timeout=MEASUREMENT_TIMEOUT)
     except subprocess.TimeoutExpired:
-        return "timeout", "30 s per engine and case", []
+        return "timeout", f"{MEASUREMENT_TIMEOUT} s including validation and samples", []
     if p.returncode == 3:
         return "mismatch", p.stderr.decode(errors="replace").strip(), []
     if p.returncode:

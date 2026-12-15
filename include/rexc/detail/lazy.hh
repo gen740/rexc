@@ -35,6 +35,7 @@ struct LazySearch {
   struct Edge {
     Byte origin[slots];
     Byte dest;
+    std::uint16_t row;
   };
 
   State state[states];
@@ -100,6 +101,7 @@ struct LazySearch {
     int next = intern(dst, p.width);
     if (next < 0) return false;
     e.dest = Byte(next);
+    e.row = std::uint16_t(next * p.width);
     return true;
   }
 
@@ -150,16 +152,17 @@ struct LazySearch {
                                       auto& hot) const {
     const Edge* path[4];
     Byte classes[4];
-    int next = id;
+    int next = id, row = id * p.width;
     unsigned length = 0;
     do {
       if (length >= std::size(path) || tail.size() < 4 * (length + 1)) return 0;
       auto cls = p.classes[Byte(tail[length])];
       if (cls >= p.width) return 0;
-      auto ix = lookup[next * p.width + cls];
+      auto ix = lookup[row + cls];
       if (!ix) return 0;
       path[length] = &edge[ix - 1];
       classes[length++] = cls;
+      row = edge[ix - 1].row;
       next = edge[ix - 1].dest;
     } while (next != id);
     // Avoid compiling a cycle unlikely to repeat on this input.
@@ -236,6 +239,7 @@ struct LazySearch {
       delimiter.byte = -1;
     int id = cache.intern(initial, p.width);
     if (id < 0) return false;
+    unsigned row = id * p.width;
     size_t offsets[2][slots + 1];
     std::fill_n(offsets[0], initial.count, start);
     size_t bank = 0, begin = View::npos, end = 0;
@@ -262,7 +266,7 @@ struct LazySearch {
       }
       auto c = static_cast<Byte>(s[pos]);
       if (p.classes[c] >= p.width) return false;
-      auto ix = cache.lookup + id * p.width + p.classes[c];
+      auto ix = cache.lookup + row + p.classes[c];
       if (!*ix) {
         // Keep state zero reserved for the initial closure. Intern the
         // ordered frontier again without touching its offset bank, any
@@ -294,6 +298,7 @@ struct LazySearch {
         *ix = static_cast<std::uint16_t>(++cache.transitions);
       }
       const auto& e = cache.edge[*ix - 1];
+      row = e.row;
       id = e.dest;
       offsets[bank][slots] = pos + 1;
       for (int j = 0; j < cache.state[id].count; ++j)

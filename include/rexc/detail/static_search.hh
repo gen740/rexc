@@ -1,9 +1,74 @@
 #pragma once
 #include "branch_filter.hh"
 #include "choice_window.hh"
+#include "edge_scan.hh"
+#include "keywords.hh"
+#include "required.hh"
 #include "static_plan.hh"
+#include "word_runs.hh"
 
 namespace rexc::detail {
+
+template <auto P>
+inline constexpr Keywords::Frozen frozen_keywords{
+    program<P>, [](int id) { return program<P>.sets[id]; }};
+
+// An exact repetition of one predicate needs a run counter, independent
+// of the expanded graph size. Only accept absolute anchors at the edges.
+struct UniformRepeat {
+  int id = -1;
+  size_t width = 0;
+  bool begin = false, end = false;
+
+  constexpr explicit UniformRepeat(const auto& p) {
+    if (p.names.size() != 1) return;
+    int pc = p.entry;
+    if (p.code[pc].op == Op::begin && !p.code[pc].a) {
+      begin = true;
+      pc = p.code[pc].b;
+    }
+    auto first = p.code[pc];
+    if (first.op != Op::byte) return;
+    while (p.code[pc].op == Op::byte && p.code[pc].a == first.a) {
+      ++width;
+      pc = p.code[pc].b;
+    }
+    if (p.code[pc].op == Op::end && !p.code[pc].a) {
+      end = true;
+      pc = p.code[pc].b;
+    }
+    if (!pc && (!end || begin)) id = first.a;
+  }
+
+  constexpr Capture bytes(View s, size_t pos, Mode mode, const Bits& set,
+                          [[maybe_unused]] const ClassRun& table) const {
+    if (pos > s.size() || s.size() - pos < width || (begin && pos)) return {};
+    const bool single = begin || mode != Mode::search;
+    if ((end || mode == Mode::full) && s.size() != width) return {};
+    size_t count = 0;
+    while (pos < s.size()) {
+      if (s.size() - pos < width - count) break;
+#if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_SSSE3) || \
+    defined(REXC_DETAIL_WASM)
+      if (!std::is_constant_evaluated() && width - count >= 32 &&
+          table.vector_test(s.substr(pos, 32))) {
+        pos += 32;
+        count += 32;
+        if (count == width) return s.substr(pos - width, width);
+        continue;
+      }
+#endif
+      if (set.has(static_cast<unsigned char>(s[pos++])))
+        ++count;
+      else {
+        if (single) break;
+        count = 0;
+      }
+      if (count == width) return s.substr(pos - width, width);
+    }
+    return {};
+  }
+};
 
 // An end anchor fixes every byte after the leading greedy loop. Once the
 // suffix is verified, walking left through the loop gives the earliest start.

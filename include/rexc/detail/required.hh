@@ -9,7 +9,7 @@ struct Required {
   int byte = -1, other = -1;
   static constexpr int digits = 128;
 
-  static int choose(Bits mask) {
+  static constexpr int choose(Bits mask) {
     for (int c : {'@', '#', ':', '/', '=', ';', '!', '-', '.'})
       if (mask.has(c)) return c;
     for (int i = 0; i < 2; ++i)
@@ -36,8 +36,10 @@ struct Required {
 
   Tail a, b;
 
-  void build(const Program& p, auto interval, auto ascii) {
-    if (p.straight || p.code.size() > 1024 ||
+  constexpr void build(const auto& p, auto interval, auto ascii) {
+    if constexpr (requires { p.straight; })
+      if (p.straight) return;
+    if (p.code.size() > 1024 ||
         (p.names.size() < 2 && p.code[p.entry].op != Op::begin))
       return;
     std::vector<Bits> needed(p.code.size());

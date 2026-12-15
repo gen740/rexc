@@ -9,6 +9,7 @@
 #include "detail/operations.hh"
 #include "detail/scan_alternatives.hh"
 #include "detail/span.hh"
+#include "detail/static_paths.hh"
 #include "detail/static_search.hh"
 #include "detail/window.hh"
 
@@ -109,6 +110,30 @@ struct StaticRegex {
   static constexpr detail::Window window{program};
   static constexpr detail::SpanPlan spans{program};
   static constexpr detail::Delimited delimited{program};
+  static constexpr detail::GreedyWindow greedy{program};
+  static constexpr detail::UniformRepeat repeat{program};
+  static constexpr auto required = [] {
+    detail::Required plan;
+    // A mandatory leading predicate at offset zero is already a cheap
+    // filter. Scan for an interior byte only after a variable prefix.
+    constexpr auto first = program.code[program.code[program.entry].b].op;
+    constexpr bool useful =
+        anchored ? first == detail::Op::alt || first == detail::Op::lazy
+                 : program.names.size() > 1;
+    if constexpr (useful && !program.straight &&
+                  program.code.size() <= detail::limit && !chain.has_value())
+      plan.build(
+          program, [](int i) { return detail::Interval(program.sets[i]); },
+          [](int i) { return program.sets[i]; });
+    return plan;
+  }();
+  static constexpr auto word_edge = [] {
+    detail::EdgeScan edge;
+    if constexpr (program.code[program.entry].op == detail::Op::boundary &&
+                  program.code.size() <= detail::limit)
+      edge.build(program);
+    return edge;
+  }();
   static constexpr bool specialize = program.straight && program.length <= 32;
   // Large programs, multiline assertions and DFA overflow retain the
   // frozen instruction stream. No runtime parser or heap is needed.
@@ -141,6 +166,10 @@ struct StaticRegex {
   [[gnu::always_inline]] constexpr void advance(
       std::string_view s, size_t start, StaticMatch<P>& m,
       detail::LiteralCursor& cursor) const {
+    if constexpr (greedy.loop >= 0) {
+      m.values[0] = greedy.search(program, s, start, cursor.resume);
+      return;
+    }
     if constexpr (threads) {
       m = search_from(s, start);
     } else {
@@ -285,6 +314,12 @@ constexpr StaticMatch<P> StaticRegex<P>::search_from(std::string_view text,
 template <Literal P>
 constexpr detail::Range<StaticRegex<P>> StaticRegex<P>::find_all(
     std::string_view text) const {
+  // Reject impossible lengths before constructing an iterator or entering
+  // the capture matcher. Both ends are absolute for a bounded program.
+  if constexpr (bounded) {
+    if (text.size() < program.min_bytes || text.size() > program.length)
+      return {std::nullopt, text};
+  }
   return {*this, text};
 }
 
@@ -323,6 +358,81 @@ constexpr StaticMatch<P> StaticRegex<P>::run(std::string_view s,
     if (start || s.size() < program.min_bytes ||
         (bounded && s.size() > program.length))
       return m;
+  }
+  if constexpr (greedy.loop >= 0) {
+    if (mode == detail::Mode::search) {
+      size_t resume = 0;
+      m.values[0] = greedy.search(program, s, start, resume);
+      return m;
+    }
+  }
+  if constexpr (detail::WholeLines::eligible(program)) {
+    if (mode == detail::Mode::search) {
+      m.values[0] = detail::WholeLines::search(s, start, program.min_bytes != 0);
+      return m;
+    }
+  }
+  if constexpr (detail::ShortPaths<P>::eligible() && !alternatives.count &&
+                !chain.has_value()) {
+    if (mode == detail::Mode::search && (anchored || s.size() <= 64)) {
+      detail::ShortPaths<P>::search(s, start, m.values.data());
+      return m;
+    }
+  }
+  if constexpr (anchored && !program.straight && !chain.has_value() &&
+                detail::RecordPaths::eligible(program)) {
+    if (mode == detail::Mode::search && !std::is_constant_evaluated() &&
+        s.size() <= 512 &&
+        detail::RecordPaths::search(program, s, m.values.data()))
+      return m;
+  }
+  if constexpr (repeat.id >= 0 && repeat.width > 32) {
+    constexpr auto table = [] {
+      detail::ClassRun t;
+      for (int i = 0; i < 128; ++i)
+        if (program.sets[repeat.id].has(i)) t.masks[i & 15] |= 1u << (i >> 4);
+      return t;
+    }();
+    m.values[0] = repeat.bytes(s, start, mode, program.sets[repeat.id], table);
+    return m;
+  }
+  if constexpr (required.byte >= 0) {
+    if (!std::is_constant_evaluated() && mode == detail::Mode::search &&
+        !required.possible(s, start))
+      return m;
+  }
+  if constexpr (program.code.size() >= 16 &&
+                program.code[program.entry].op == detail::Op::boundary) {
+    constexpr auto& words = detail::frozen_keywords<P>;
+    if constexpr (words.count) {
+      if (mode == detail::Mode::search) {
+        size_t group = 0;
+        m.values[0] = words.search(s, start, group, [](size_t) { return true; });
+        if (group < m.values.size()) m.values[group] = m.values[0];
+        return m;
+      }
+    }
+  }
+  if constexpr (word_edge.kind == detail::EdgeScan::word_run &&
+                program.min_bytes == word_edge.length && word_edge.length >= 8) {
+    if (!std::is_constant_evaluated() && mode == detail::Mode::search &&
+        !start) {
+      detail::WordRuns::each(s, word_edge.length, [&](size_t i, size_t n) {
+        m.values[0] = s.substr(i, n);
+        return true;
+      });
+      return m;
+    }
+  }
+  if constexpr ((word_edge.kind == detail::EdgeScan::word_run &&
+                 program.min_bytes == word_edge.length) ||
+                word_edge.kind == detail::EdgeScan::word_suffix ||
+                word_edge.kind == detail::EdgeScan::between_words) {
+    if (!std::is_constant_evaluated() && mode == detail::Mode::search &&
+        start <= s.size()) {
+      m.values[0] = word_edge.search(program, s, start);
+      return m;
+    }
   }
   if constexpr (program.empty_after) {
     if (mode != detail::Mode::full && start <= s.size() &&

@@ -33,6 +33,13 @@ jobs:
         run: |
           if [[ "${{ matrix.jit }}" == ON ]]; then export REXC_REQUIRE_JIT=1; fi
           ctest --test-dir build --output-on-failure
+      - name: Check adjacent planner cases
+        if: matrix.jit == 'ON'
+        env:
+          CXX: ${{ matrix.cxx }}
+        run: |
+          "$CXX" -O3 -std=c++20 -Iinclude bench/planner.cc -o build/planner-sweep
+          build/planner-sweep > build/planner-sweep.csv
       - name: Verify the standalone rebar protocol
         env:
           CXX: ${{ matrix.cxx }}
