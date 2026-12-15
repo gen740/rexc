@@ -14,7 +14,7 @@ struct ScalarShape {
 };
 
 template <Literal P>
-consteval auto compile_scalars() {
+constexpr auto compile_scalars() {
   Alphabet a;
   Compiler c{P.view(), true};
   c.parse(&a);
