@@ -1,11 +1,13 @@
 # Run the benchmarks
 
-Run commands from the repository root. Start with the local benchmarks
-to check a change, then use Rebar for comparisons with other engines.
+Run from the repository root. Use `nix develop` or `direnv allow` for the
+[development shell](../docs/testing.md#build-and-test).
 
-## Local checks
+## Match and compile costs (rexc only)
 
-Use Bash, CMake 3.20+ and a C++20 compiler with Make or Ninja.
+`quick` measures date validation and year extraction with static and dynamic
+patterns, then times runtime compilation of eight patterns. It needs Bash,
+CMake 3.20+ and a C++20 compiler with Make or Ninja.
 
 ```sh
 bash bench/run.sh quick
@@ -57,7 +59,7 @@ run the same revision on both CPUs and follow the
 
 | Directory | Purpose |
 | --- | --- |
-| [local/](local/) | Standalone matching, compilation and planner checks |
+| [local/](local/) | Date matching, compile costs and planner sweeps |
 | [rebar/](rebar/README.md) | Full comparison, selected byte workloads and report generation |
 | [comparison/](comparison/README.md) | Synthetic microbenchmarks, JIT costs and shared Nix dependencies |
 | [pressure/](pressure/README.md) | Repetition, state growth and capture stress tests |

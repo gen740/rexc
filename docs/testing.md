@@ -5,6 +5,10 @@ Start with the native test suite, then run the external checks or reproduce the
 
 ## Build and test
 
+With Nix flakes, run `nix develop` for Clang, CMake, Ninja, Git and Python
+with Markdown and Pygments. If your shell has the direnv hook, run
+`direnv allow` once to load the same tools on entry.
+
 Add `include/` to your include path. With CMake, you can also use
 `add_subdirectory(rexc)` and `target_link_libraries(app PRIVATE rexc::rexc)`.
 
@@ -45,8 +49,8 @@ For standalone Emscripten builds use `-fexceptions` and link with
 
 ## Run benchmarks
 
-From the repository root, use CMake 3.20+ and a C++20 compiler for a
-quick check of matching and runtime compilation.
+Measure date validation, year extraction and runtime compilation with rexc
+alone. Run from the repository root with CMake 3.20+ and a C++20 compiler.
 
 ```sh
 bash bench/run.sh quick

@@ -81,12 +81,6 @@ def static_times(file, cases):
     }
 
 
-def selection(name, cases):
-    selected = (HERE / (name + "-cases.txt")).read_text().splitlines()
-    assert len(selected) == len(set(selected)) and set(selected) <= cases.keys()
-    return set(selected)
-
-
 def patterns(rows, refresh):
     # The report must also build on CI without the upstream haystacks.
     # Keep one copy of each transformed pattern, keyed by its manifest digest.
@@ -139,8 +133,6 @@ def render(refresh=False):
     assert len(rows) == len(cases) == 310
     legacy = {r["suite"] + "/" + r["name"] for r in read("external-cases.csv")}
     assert len(legacy) == 50 and legacy <= cases.keys()
-    gaps = selection("gaps", cases)
-    assert len(gaps) == 54 and gaps.isdisjoint(legacy)
 
     expressions, redux, indices = patterns(rows, refresh)
     dataset = []

@@ -4,7 +4,6 @@ import sys
 import subprocess
 from html import escape
 from math import ceil
-from statistics import median as sample_median
 from pathlib import Path
 from collections import defaultdict
 
@@ -28,8 +27,9 @@ hosts = [("arm", "Apple M3 Max", ""), ("intel", "Intel Core i9-9880H", "x86-")]
 stats, patterns = {}, {}
 
 
+if sys.argv[1:] not in ([], ["--release"]):
+    sys.exit("Usage: python3 bench/comparison/report.py [--release]")
 release = "--release" in sys.argv
-history = "--history" in sys.argv
 snapshots = {"trace.csv"} | {
     prefix + name + ".csv"
     for prefix in ("", "x86-")
@@ -186,22 +186,6 @@ for arch, cpu, prefix in hosts:
     stress_tables += f'<a href="{prefix}stress.csv">Stress data ↓</a></div>'
 
 assert rows.count('<tr class="') == len(hosts) * len(engines)
-previous = defaultdict(list)
-with (out / "before.csv").open() as f:
-    for row in csv.DictReader(f):
-        assert patterns[row["case"]] == row["pattern"]
-        previous[row["case"], row["engine"]].append(float(row["ns_per_input"]))
-assert len(previous)==55 and all(len(v) == 9 for v in previous.values())
-changes = ""
-for k, (label, size, title, _) in cases.items():
-    if (k,engines[0]) not in previous:
-        continue
-    changes += f'<tr><th scope="row">{label} · {size}</th>'
-    for e in engines[:2]:
-        old, new = sample_median(previous[k, e]), median(k, e)
-        changes += f'<td>{duration(old)}</td><td>{duration(new)}</td><td><b>{num(old/new)}×</b></td>'
-    changes += "</tr>"
-
 def compile_results(variant):
     with (out / f"compile-{variant}.csv").open() as f:
         return {row["case"]: {k: int(v) for k, v in row.items() if k != "case"}
@@ -230,9 +214,9 @@ for k, label in labels.items():
 sys.path.insert(0,str(here.parent/'rebar'))
 from tables import render
 
-external, scan_changes, memory = render(hosts, read, stats, duration, table, cells, release=release)
-page = (here / ("history.html" if history else "report.html")).read_text()
-latest = not (release or history)
+external, memory = render(hosts, read, duration, table, cells, release=release)
+page = (here / "report.html").read_text()
+latest = not release
 if latest:
     page = page.replace("<h2>Rebar workloads</h2>",
                         '<h2>Rebar workloads</h2><a href="full.html">Explore all 310 workloads →</a>')
@@ -251,24 +235,21 @@ for key, value in {
     "SWITCH": ('<a href="index.html">View optimized build →</a>' if release else
                '<a href="v0.1.0.html">View v0.1.0 release →</a>'),
     "THEME": (here.parents[1] / "tools/theme.css").read_text(),
-    "MEMORY":memory, "EXTERNAL":external, "SCAN_CHANGES":scan_changes,
+    "MEMORY":memory, "EXTERNAL":external,
     "COST": cost_tables, "STRESS": stress_tables, "COMPILATION": compile_rows,
-    "CHANGES": changes, "HEADERS": headers, "ROWS": rows, "PANELS": panels,
+    "HEADERS": headers, "ROWS": rows, "PANELS": panels,
     "ARM_DATE": date_points["arm"], "INTEL_DATE": date_points["intel"]
 }.items():
     page = page.replace("{{" + key + "}}", value)
 assert "{{" not in page
-if history:
-    print(page)
+# The standalone report is also opened directly from a checkout.
+# Its navigation must lead to rendered docs even without tools/site.py.
+nav = page.split('<nav aria-label="Site">', 1)[1].split("</nav>", 1)[0]
+assert '.md"' not in nav and 'href="https://gen740.github.io/rexc/">Guide' in nav
+if release:
+    for name in snapshots:
+        page = page.replace(f'href="{name}"', f'href="v0.1.0-{name}"')
+    (out / "v0.1.0.html").write_text(page)
 else:
-    # The standalone report is also opened directly from a checkout.
-    # Its navigation must lead to rendered docs even without tools/site.py.
-    nav = page.split('<nav aria-label="Site">', 1)[1].split("</nav>", 1)[0]
-    assert '.md"' not in nav and 'href="https://gen740.github.io/rexc/">Guide' in nav
-    if release:
-        for name in snapshots:
-            page = page.replace(f'href="{name}"', f'href="v0.1.0-{name}"')
-        (out / "v0.1.0.html").write_text(page)
-    else:
-        subprocess.run([sys.executable, "-B", __file__, "--release"], check=True)
-        (out / "index.html").write_text(page)
+    subprocess.run([sys.executable, "-B", __file__, "--release"], check=True)
+    (out / "index.html").write_text(page)

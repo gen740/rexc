@@ -133,25 +133,12 @@ def native_metric(c):
     return "build" if c["model"] == "compile" else "search"
 
 
-def run(subset=None, complement=False):
+def run(complement=False):
     with (OUT / "cases.csv").open() as f:
         cases = list(csv.DictReader(f))
     for key in {c[k] for c in cases for k in ("pattern", "text")}:
         if hashlib.sha256((OUT / "inputs" / key).read_bytes()).hexdigest() != key:
             sys.exit("Input digest mismatch")
-    if subset:
-        def names_for(plan):
-            return set(Path(__file__).with_name(plan + "-cases.txt").read_text().splitlines())
-        if subset in ("iterator", "gaps", "cache"):
-            with Path("docs/benchmarks/external-cases.csv").open() as f:
-                names = {r["suite"] + "/" + r["name"] for r in csv.DictReader(f)}
-            names |= names_for(subset)
-            if subset == "iterator":
-                names |= names_for("prefix")
-        else:
-            names = names_for(subset)
-        cases = [c for c in cases if c["name"] in names]
-        assert len(cases) == len(names)
     rng = random.Random(20261215)
     out = csv.writer(sys.stdout, lineterminator="\n")
     extra = ["metric"] if complement else []
@@ -192,21 +179,10 @@ def run(subset=None, complement=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["prepare", "run"])
-    selection = parser.add_mutually_exclusive_group()
-    selection.add_argument("--complement", action="store_true",
+    parser.add_argument("--complement", action="store_true",
                            help="Time the missing metric and both phases of regex-redux")
-    selection.add_argument("--cache", dest="subset", action="store_const", const="cache",
-                           help="Check all eight lazy searches and repeat the original 50")
-    selection.add_argument("--gaps", dest="subset", action="store_const", const="gaps",
-                           help="Retest the 54 largest gaps and repeat the original 50")
-    selection.add_argument("--iterator", dest="subset", action="store_const", const="iterator",
-                           help="Check iterator scratch reuse and repeat the original 50")
-    selection.add_argument("--bounds", dest="subset", action="store_const", const="bounds",
-                           help="Repeat workloads with wide bounded repetitions")
-    selection.add_argument("--follow-up", dest="subset", action="store_const", const="prefix",
-                        help="Repeat the cases selected by the new prefix and span plans")
     args = parser.parse_args()
     if args.action == "prepare":
         prepare()
     else:
-        run(args.subset, args.complement)
+        run(args.complement)

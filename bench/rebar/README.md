@@ -167,7 +167,6 @@ Ordinary report builds verify every pattern digest without the input corpora.
 The generator checks 1,240 original, 1,244 complementary and 620 static
 records per CPU, including failures. The page links to all six result files.
 
-The [challenge set](gaps-cases.txt) and original 50 are development subsets.
 The report always ranks all 310 workloads.
 The dynamic byte and Unicode adapters use `find_all(text).count()` for
 match counts. Span lengths and capture counts use ordinary `find_all`
@@ -208,19 +207,9 @@ memory to `docs/benchmarks/memory.csv`. Prefix both names with `x86-` for
 the Intel run. Keep one copy of `cases.csv` as `external-cases.csv` and one
 of `trace.csv` as `trace.csv`. The trace counts depend on the algorithm
 and word size. The report uses the 64-bit ARM trace for both hosts.
-Retain the historical `external-before.csv`, `pre-lazy.csv`, `pre-pair.csv` and
-`pre-scan.csv` files for each host. Rebuild the report with `python3 -B bench/comparison/report.py`.
-
-The report generator also renders the frozen `v0.1.0.html` comparison
-from the `v0.1.0-*.csv` snapshots. Both versions use the same manifest.
-Keep the release inputs and `pre-padding-*.csv` cost snapshots unchanged
-when publishing a new optimized run. Update the measured revision in
-`bench/comparison/report.py` along with the current data. The assembly
-page also compares all Rebar and microbenchmarks with the
-`41a4425-*.csv` and `x86-41a4425-*.csv` snapshots. These are separate
-seven-round Rebar and nine-round microbenchmark runs on the same hosts.
-The ARM64 baseline used cb373d8, immediately before an AVX2-only change.
-Keep `41a4425-trace.csv` for comparison with the bounded prefix scan.
+Rebuild the report with `python3 -B bench/comparison/report.py`. Keep the
+`v0.1.0-*.csv` release inputs and `pre-padding-*.csv` cost snapshots unchanged.
+Update the measured revision in `bench/comparison/report.py` with the data.
 
 ## Paired regression check
 
@@ -235,11 +224,8 @@ python3 bench/rebar/paired.py build/external/ref41 build/external/compare > buil
 
 Each of eight rounds shuffles the 67 dynamic and static workloads and times
 the two binaries consecutively on each input. Their order alternates by round.
-The runner checks the expected count before and during timing. The report
-shows the median of the eight paired ratios alongside the number of slower
-pairs. The 5% flag is a review aid. It does not establish statistical
-significance. Copy these files to `docs/benchmarks/paired.csv` and
-`docs/benchmarks/x86-paired.csv` when publishing.
+The runner checks the expected count before and during timing. Compare `before_ns` and `after_ns`
+in the resulting CSV for each workload and engine.
 
 ## Standalone runner
 

@@ -6,7 +6,7 @@ usage() {
   cat <<'HELP'
 Usage: bash bench/run.sh COMMAND
 
-  quick     Run local match and compile benchmarks (CMake, C++20)
+  quick     Measure date matching, year extraction and compile costs (rexc only)
   planner   Sweep nearby patterns and input sizes (CMake, C++20)
   check     Prepare Rebar inputs and validate the dynamic adapters
   dynamic   Measure runtime compilation and search on all 310 workloads

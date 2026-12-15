@@ -1,8 +1,0 @@
-curated/10-bounded-repeat/letters-en
-imported/mariomka/ip
-imported/regex-redux/regex-redux
-imported/sherlock/holmes-coword-watson
-opt/accelerate/non-dna
-opt/reverse-inner/no-quadratic-backward
-opt/reverse-inner/no-quadratic-forward
-opt/reverse-suffix/no-quadratic
