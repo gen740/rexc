@@ -244,6 +244,7 @@ for key, value in {
     "PRESSURE": render_pressure(read, hosts) if latest else "",
     "PRESSURE_CSS": (ROOT / "panel.css").read_text() if latest else "",
     "PRESSURE_JS": (ROOT / "panel.js").read_text() if latest else "",
+    "NO_JIT_BACKEND": "portable" if release else "no_jit",
     "REPORT_LABEL": "v0.1.0" if release else "Rebar 2987a6c · Stress b1b879d",
     "REVISION": "v0.1.0" if release else "2987a6c",
     "REF": "v0.1.0" if release else "2987a6c5186efad8b36b9568c73d59a11fb78654",
