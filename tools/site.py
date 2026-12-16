@@ -127,7 +127,7 @@ def canonical_url(dest):
 def metadata(dest):
     title, description = map(escape, METADATA[dest])
     canonical = canonical_url(dest)
-    return f"""<title>{title}</title>
+    tags = f"""<title>{title}</title>
 <meta name="description" content="{description}">
 <link rel="canonical" href="{canonical}">
 <meta property="og:type" content="website">
@@ -135,6 +135,10 @@ def metadata(dest):
 <meta property="og:title" content="{title}">
 <meta property="og:description" content="{description}">
 <meta property="og:url" content="{canonical}">"""
+    if dest == "index.html":
+        # Keep Search Console verification on the project homepage across deployments.
+        tags += '\n<meta name="google-site-verification" content="gokLQ1gFNOdSL_VTedSKqCT6KneaD6DKcSeOSIEtGJk">'
+    return tags
 
 
 def write_sitemap():
