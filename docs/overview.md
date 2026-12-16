@@ -4,7 +4,7 @@
 <ul class="highlights" aria-label="Library features">
   <li>C++20</li><li>Header-only</li><li>Unicode 16.0</li>
 </ul>
-<p class="lead">Extract a timestamp and log level from a UTF‑8 message with one pattern.</p>
+<p class="lead">Use rexc to match UTF-8 text or raw bytes. Compile a regex at build time or at runtime with optional JIT.</p>
 <ol class="walkthrough">
   <li data-step="pattern"><a href="api.md#creating-a-pattern">Define a pattern.</a> Use <code>regex</code> for a fixed expression or <code>compile</code> for one supplied at runtime.</li>
   <li data-step="prefix"><a href="api.md#matching">Match the prefix.</a> Leave the rest of the message untouched.</li>

@@ -5,10 +5,12 @@ import posixpath
 import re
 import shutil
 import subprocess
+from html import escape
 from html.parser import HTMLParser
 from io import StringIO
 from pathlib import Path
 from urllib.parse import urldefrag
+from xml.etree import ElementTree as ET
 
 import markdown
 from pygments.formatters import HtmlFormatter
@@ -50,6 +52,100 @@ PAGES = {
 }
 
 
+SITE = "https://gen740.github.io/rexc/"
+# Search titles can be more specific than the short navigation labels.
+METADATA = {
+    "index.html": (
+        "rexc – Header-only C++20 regex library with optional JIT",
+        "Match UTF-8 text and raw bytes with compile-time or runtime regular expressions. rexc returns zero-copy captures and has no third-party dependencies.",
+    ),
+    "getting-started.html": (
+        "Getting started with rexc in C++20",
+        "Add rexc to a C++ project, compile your first pattern, extract named captures and iterate over matches with find_all.",
+    ),
+    "api.html": (
+        "rexc C++ regex API and pattern syntax",
+        "Look up match, prefix, search, contains and find_all, with examples of capture lifetimes, Unicode properties and byte mode.",
+    ),
+    "implementation.html": (
+        "How the rexc regex engine works and uses memory",
+        "Follow a pattern from compilation to a match. See how rexc chooses a search strategy, stores captures and bounds memory use.",
+    ),
+    "engine/compilation.html": (
+        "Compile-time and runtime regex compilation in rexc",
+        "See how rexc compiles C++20 string literals and runtime patterns into instructions, search plans and DFA transitions.",
+    ),
+    "engine/search.html": (
+        "SIMD regex search filters in rexc",
+        "Learn how literal filters, byte scans and word boundaries narrow the search before rexc verifies matches and extracts captures.",
+    ),
+    "engine/dfa.html": (
+        "Lazy DFA matching and caching in rexc",
+        "Explore how rexc caches transitions, searches in both directions and resumes matching when the DFA cache fills up.",
+    ),
+    "engine/captures.html": (
+        "Regex capture extraction in rexc",
+        "See how rexc records capture boundaries, derives groups from match spans and counts matches without materializing every capture.",
+    ),
+    "engine/stress.html": (
+        "Nested regex repetition and stress tests in rexc",
+        "Compare seven engines on nested quantifiers, empty matches and DFA cache pressure across nine input sizes.",
+    ),
+    "engine/unicode.html": (
+        "Unicode and UTF-8 regex matching in rexc",
+        "Read how rexc handles Unicode 16.0 character classes, word boundaries and UTF-8 input, and when it can use byte scans.",
+    ),
+    "engine/sets.html": (
+        "Dictionary search and regex alternatives in rexc",
+        "Learn how rexc searches large literal dictionaries with tries and preserves the order of competing regex alternatives.",
+    ),
+    "engine/jit.html": (
+        "Regex JIT compilation on ARM64 and x86-64 in rexc",
+        "Estimate when native matching pays for JIT compilation, check JIT status and compare repeated matches with no_jit.",
+    ),
+    "testing.html": (
+        "Testing rexc and reproducing regex benchmarks",
+        "Run the C++ test suites, check matching behavior and reproduce the Rebar search and compilation measurements.",
+    ),
+    "benchmarks/index.html": (
+        "C++ regex benchmarks – rexc, CTRE, RE2, PCRE2-JIT and Rust regex",
+        "Compare search and compile times on 310 Rebar workloads for ARM64 and x86-64. Inspect each pattern, validation result and timing sample.",
+    ),
+}
+
+
+def public_path(dest):
+    if posixpath.basename(dest) == "index.html":
+        return dest.removesuffix("index.html") or "./"
+    return dest
+
+
+def canonical_url(dest):
+    return SITE + public_path(dest).removeprefix("./")
+
+
+def metadata(dest):
+    title, description = map(escape, METADATA[dest])
+    canonical = canonical_url(dest)
+    return f"""<title>{title}</title>
+<meta name="description" content="{description}">
+<link rel="canonical" href="{canonical}">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="rexc">
+<meta property="og:title" content="{title}">
+<meta property="og:description" content="{description}">
+<meta property="og:url" content="{canonical}">"""
+
+
+def write_sitemap():
+    root = ET.Element("urlset", xmlns="http://www.sitemaps.org/schemas/sitemap/0.9")
+    for dest, _ in PAGES.values():
+        entry = ET.SubElement(root, "url")
+        ET.SubElement(entry, "loc").text = canonical_url(dest)
+    ET.indent(root)
+    ET.ElementTree(root).write(OUT / "sitemap.xml", encoding="utf-8", xml_declaration=True)
+
+
 def url(source, dest, href):
     path, anchor = urldefrag(href)
     if path.startswith("https://") or not path:
@@ -59,7 +155,7 @@ def url(source, dest, href):
         raise ValueError(f"{source} links to missing {name}")
     if name in PAGES or name.endswith(".csv"):
         target = PAGES[name][0] if name in PAGES else name.removeprefix("docs/")
-        href = posixpath.relpath(target, posixpath.dirname(dest) or ".")
+        href = public_path(posixpath.relpath(target, posixpath.dirname(dest) or "."))
     else:
         href = f"{REPO}/blob/main/{name}"
     return href + ("#" + anchor if anchor else "")
@@ -68,12 +164,18 @@ def url(source, dest, href):
 class Links(HTMLParser):
     def __init__(self, html):
         super().__init__()
+        self.canonicals = []
+        self.descriptions = []
         self.ids = set()
         self.links = []
         self.feed(html)
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
+        if tag == "link" and attrs.get("rel") == "canonical":
+            self.canonicals.append(attrs["href"])
+        if tag == "meta" and attrs.get("name") == "description":
+            self.descriptions.append(attrs["content"])
         if "id" in attrs:
             self.ids.add(attrs["id"])
         if tag == "script" and "src" in attrs:
@@ -84,18 +186,19 @@ class Links(HTMLParser):
 
 def navigation(dest, base, kind):
     items = []
+    home = base or "./"
     for target, label in PAGES.values():
         if target.startswith("engine/") and not dest.startswith("engine/"):
             continue
         current = ' aria-current="page"' if target == dest else ""
         if target.startswith("engine/"):
             current += ' class="chapter"'
-        items.append(f'<li><a href="{base}{target}"{current}>{label}</a></li>')
+        items.append(f'<li><a href="{public_path(base + target)}"{current}>{label}</a></li>')
     return f"""
 <a class="skip" href="#content">Skip to content</a>
 <div class="masthead" role="banner"><div class="mast-inner">
-  <a class="brand" href="{base}index.html">rexc</a>
-  <a class="doc-link" href="{base}index.html">Documentation</a>
+  <a class="brand" href="{home}">rexc</a>
+  <a class="doc-link" href="{home}">Documentation</a>
   <a class="repo" href="{REPO}">GitHub <span aria-hidden="true">↗</span></a>
 </div></div>
 <div class="{kind}">
@@ -174,7 +277,7 @@ def render():
     for asset in ("layout.css", "theme.css", "site.css", "guides.js"):
         shutil.copyfile(Path("tools") / asset, OUT / asset)
     pages = {}
-    for source, (dest, title) in PAGES.items():
+    for source, (dest, _) in PAGES.items():
         content = Path(source).read_text()
         if source.endswith(".md"):
             content, toc = guide(source, content)
@@ -196,7 +299,7 @@ def render():
             nav = navigation(dest, base, "shell" if toc else "shell overview")
             content = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{title} · rexc documentation</title>
+{metadata(dest)}
 <link rel="stylesheet" href="{base}theme.css">{layout}
 <link rel="stylesheet" href="{base}site.css"><script defer src="{base}guides.js"></script>
 </head><body>
@@ -205,6 +308,7 @@ def render():
 {toc}</div></body></html>"""
         else:
             # Keep the standalone report snapshots and their data unchanged.
+            content = re.sub(r"<title>.*?</title>", lambda _: metadata(dest), content, count=1)
             nav = navigation(dest, base, "shell report")
             content = re.sub(r'<div class="mast">.*?</div>\s*<main>',
                              lambda _: layout + nav + '<main id="content">', content, count=1)
@@ -212,6 +316,9 @@ def render():
         (OUT / dest).parent.mkdir(parents=True, exist_ok=True)
         (OUT / dest).write_text(content)
         pages[dest] = Links(content)
+        if (pages[dest].canonicals != [canonical_url(dest)]
+                or pages[dest].descriptions != [METADATA[dest][1]]):
+            raise ValueError(f"Incorrect search metadata in {dest}")
         if "content" not in pages[dest].ids or 'class="rail"' not in content:
             raise ValueError(f"Missing documentation layout in {dest}")
     for dest, page in pages.items():
@@ -224,8 +331,11 @@ def render():
                 if path
                 else dest
             )
+            if path.endswith("/"):
+                name = posixpath.normpath(posixpath.join(name, "index.html"))
             if not (OUT / name).is_file() or (anchor and anchor not in pages[name].ids):
                 raise ValueError(f"Broken link from {dest} to {href}")
+    write_sitemap()
     print(
         f"Checked {len(pages)} pages and {sum(len(p.links) for p in pages.values())} links"
     )
