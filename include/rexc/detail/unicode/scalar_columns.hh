@@ -81,6 +81,26 @@ struct ScalarColumns {
     }
   };
 
+  unsigned symbol(int value) const {
+    unsigned code = 128;
+    for (size_t i = 0; i < predicates.size(); ++i)
+      if (contains(predicates[i], value)) code |= 1u << i;
+    return code;
+  }
+
+  // Counts do not need byte-offset reconstruction or a growable string.
+  std::optional<size_t> count(View input) {
+    char bytes[512];
+    if (input.size() > sizeof(bytes)) return {};
+    size_t size = 0;
+    for (size_t i = 0; i < input.size();) {
+      int c = utf8::impl::scalar(input, i);
+      if (c < 0) return {};
+      bytes[size++] = char(c < 128 ? c : symbol(c));
+    }
+    return scanner.count(projected, View(bytes, size));
+  }
+
   bool project(View s, Cursor& cursor) const {
     auto& bytes = cursor.bytes;
     auto& cuts = cursor.cuts;
@@ -99,10 +119,7 @@ struct ScalarColumns {
       bytes.append(s.substr(base, pos - base));
       int value = utf8::impl::scalar(s, pos);
       if (value < 0) return false;
-      unsigned code = 128;
-      for (size_t i = 0; i < predicates.size(); ++i)
-        if (contains(predicates[i], value)) code |= 1u << i;
-      bytes.push_back(char(code));
+      bytes.push_back(char(symbol(value)));
       while (cuts.size() < pos - bytes.size()) cuts.push_back(bytes.size());
       base = pos;
     }

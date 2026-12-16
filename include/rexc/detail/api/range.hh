@@ -31,7 +31,11 @@ struct Range {
 
   constexpr Range(const Regex& re, View s) : regex(re), text(s) {}
 
-  // A proven miss needs no copy of the compiled expression.
+  // A resolved nonempty singleton needs no expression lifetime. With
+  // no regex, an empty view always means there are no matches.
+  constexpr explicit Range(View single) : text(single) {}
+
+  static constexpr bool resolved = requires { Regex::singleton(View{}); };
   std::optional<Regex> regex;
   View text;
 
@@ -53,11 +57,13 @@ struct Range {
     struct First {
       const Range* range;
       RangeCursor<Regex>& cursor;
+
       constexpr operator value_type() const { return range->first(cursor); }
     };
 
     constexpr explicit Iterator(const Range* r) : range(r) {
-      if (r->regex) current.emplace(First{r, cursor});
+      if (r->regex || (resolved && !r->text.empty()))
+        current.emplace(First{r, cursor});
     }
 
    public:
@@ -71,7 +77,7 @@ struct Range {
       if constexpr (requires { cursor.drain(current); })
         if (cursor.drain(current)) return *this;
       auto pos = next_offset(range->text, current->view());
-      if (pos == View::npos)
+      if (pos == View::npos || (resolved && !range->regex))
         current.reset();
       else
         range->advance(*current, pos, cursor);
@@ -82,7 +88,9 @@ struct Range {
   };
 
  private:
-  constexpr auto first(RangeCursor<Regex>& cursor) const {
+  [[gnu::always_inline]] constexpr auto first(RangeCursor<Regex>& cursor) const {
+    if constexpr (resolved)
+      if (!regex) return Regex::singleton(text);
     if constexpr (requires { regex->first(text, cursor); })
       return regex->first(text, cursor);
     else
@@ -102,8 +110,8 @@ struct Range {
     return Iterator(this);
   }
 
-  [[nodiscard]] constexpr size_t count() const {
-    if (!regex) return 0;
+  [[nodiscard, gnu::always_inline]] constexpr size_t count() const {
+    if (!regex) return resolved && !text.empty();
     if constexpr (requires { regex->bulk_count(text); })
       if (auto n = regex->bulk_count(text)) return *n;
     size_t total = 0;

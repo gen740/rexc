@@ -133,7 +133,10 @@ struct ScalarRun {
     return page < pages.size() && bits[pages[page]].has(c & 255);
   }
 
-  detail::Capture scalar(const Set& s, View text, size_t i) const {
+  // Both first-hit and bulk scans share the UTF-8 decoder and rejection
+  // filter. Keep the page lookup and cursor live across adjacent hits.
+  template <class Visit>
+  void scan_scalars(const Set& s, View text, size_t i, Visit visit) const {
     std::call_once(ready, [&] { index(s); });
     while (i < text.size()) {
 #if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_SSSE3) || \
@@ -159,7 +162,10 @@ struct ScalarRun {
             continue;
           }
         }
-        if (has(c)) return text.substr(begin, i - begin);
+        if (has(c)) {
+          if (visit(begin, i - begin)) return;
+          negative = false;
+        }
       }
       // Reuse a rejected block only when both ends are scalar boundaries.
       if (negative && i - block == 16) {
@@ -168,7 +174,15 @@ struct ScalarRun {
           i += 16;
       }
     }
-    return {};
+  }
+
+  detail::Capture scalar(const Set& s, View text, size_t i) const {
+    detail::Capture hit;
+    scan_scalars(s, text, i, [&](size_t start, size_t length) {
+      hit = text.substr(start, length);
+      return true;
+    });
+    return hit;
   }
 
   detail::Capture search(const Set& s, View text, size_t pos,
@@ -258,6 +272,24 @@ struct ScalarRun {
         count = 0;
       } else {
         if (++count == maximum) return result(pos);
+        if constexpr (LongBound) {
+          // A pair of UTF-8 bytes selects one 64-bit word in the page
+          // table. Consume consecutive members without repeated block
+          // comparisons when the scalars differ.
+          if (c >= 128 && c < 2048 && text.size() - pos >= 2 &&
+              std::memcmp(text.data() + before, text.data() + pos, 2)) {
+            while (text.size() - pos >= 2) {
+              auto a = static_cast<unsigned char>(text[pos]);
+              auto b = static_cast<unsigned char>(text[pos + 1]);
+              if (a < 194 || a >= 224 || (b & 192) != 128 ||
+                  !has((a - 192) * 64 + (b & 63)))
+                break;
+              pos += 2;
+              if (++count == maximum) return result(pos);
+            }
+            continue;
+          }
+        }
         // A byte-identical block of complete copies of an accepted scalar
         // advances the count without decoding or probing its property again.
         if constexpr (LongBound) {

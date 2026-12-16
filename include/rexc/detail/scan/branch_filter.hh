@@ -95,6 +95,7 @@ struct BranchFilter {
     return b.filter.gap != 0;
   }
 
+  template <bool Tagged>
   static bool verify(const auto& p, View s, size_t start, int pc, Capture* out) {
     size_t pos = start, offsets[18]{};
     while (pc) {
@@ -109,12 +110,13 @@ struct BranchFilter {
         if (pos && (!n.a || s[pos - 1] != '\n')) return false;
       } else if (n.op == Op::end) {
         if (pos < s.size() && (!n.a || s[pos] != '\n')) return false;
-      } else {
+      } else if constexpr (Tagged) {
         offsets[n.a] = pos - start + 1;
       }
       pc = n.b;
     }
     out[0] = s.substr(start, pos - start);
+    if constexpr (!Tagged) return true;
     for (size_t j = 1; j < p.names.size(); ++j) {
       auto end = offsets[2 * j + 1];
       // Outer opening tags can precede the top-level split.
@@ -124,6 +126,7 @@ struct BranchFilter {
     return true;
   }
 
+  template <bool Tagged = true>
   void search(const auto& p, View s, size_t start, Capture* out) const {
     if (triples.ready) {
       // A selective leading range can reject a whole region before
@@ -138,7 +141,7 @@ struct BranchFilter {
         start = hit - 1;
         for (size_t i = 0; i < count; ++i)
           if (branches[i].width <= s.size() - start &&
-              verify(p, s, start, branches[i].pc, out))
+              verify<Tagged>(p, s, start, branches[i].pc, out))
             return;
         ++start;
       }
@@ -150,7 +153,7 @@ struct BranchFilter {
         if (start == View::npos) return;
         for (size_t j = 0; j < count; ++j)
           if (branches[j].width <= s.size() - start &&
-              verify(p, s, start, branches[j].pc, out))
+              verify<Tagged>(p, s, start, branches[j].pc, out))
             return;
         ++start;
       }
@@ -194,7 +197,8 @@ struct BranchFilter {
         }
         if (best == stop) break;
         for (size_t i = 0; i < count; ++i)
-          if (at[i] == best && verify(p, s, best, branches[i].pc, out)) return;
+          if (at[i] == best && verify<Tagged>(p, s, best, branches[i].pc, out))
+            return;
         pos = best + 1;
       }
       base = stop;

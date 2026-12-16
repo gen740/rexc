@@ -127,6 +127,7 @@ struct BasicChain {
     if (boundary &&
         ((pos && word(at(pos - 1))) == (pos < s.size() && word(at(pos)))))
       return false;
+    if (!out) return true;
     out[0] = s.substr(0, pos);
     for (size_t i = 1; i < count; ++i) {
       if (omitted && (optional_tags & (1u << (2 * i)))) continue;

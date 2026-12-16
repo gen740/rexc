@@ -5,6 +5,24 @@ order for alternatives and greedy repetition within a match.
 The [SIMD configuration](../../include/rexc/detail/scan/simd.hh) selects the
 available intrinsics for all scanners.
 
+## Dynamic search results
+
+- **Existence.** The byte compiler selects a `contains()` kernel once.
+  A forward DFA can stop at the first accepting row. The general byte
+  and Unicode worklists skip capture writes and carry no tag banks.
+- **Ranges.** A required byte or a common branch prefix can reject a
+  subject before `find_all()` creates an iterator. For anchored one-pass
+  matches with 9–32 groups and fewer than 255 input bytes, the iterator
+  stores byte offsets and constructs views on access. Longer subjects
+  retain full-width positions. Both representations borrow the subject.
+  For an anchored, fixed-width byte sequence ending in `\b`, the engine
+  can check the final word boundary before filling any capture slots.
+  Unicode word scans can resume at a known boundary without decoding
+  the previous character again.
+- **Counts.** An anchored one-pass pattern can match at most once.
+  Fixed Unicode sequences and bounded ordered scans advance by the
+  previous match end without constructing a public `Match`.
+
 ## Search plans
 
 - **Search and captures.** The [matching engine](../../include/rexc/detail/engine/run.hh)
@@ -19,6 +37,9 @@ available intrinsics for all scanners.
   first delimiter byte, so successive candidates inspect disjoint runs.
   On ARM64 the single-byte delimiter scanner skips empty 128-byte blocks with NEON. It keeps the
   end of a positive block and resumes locally after each candidate.
+  For two greedy, capture-free class runs separated by one literal byte
+  excluded from the first run, the iterator expands each confirmed
+  delimiter directly to a span. It never rewinds past the previous match.
   If verification exceeds
   its work budget, it retries with the general matcher.
   At each input position, the general matcher keeps the
@@ -31,13 +52,30 @@ available intrinsics for all scanners.
   that byte first, then resolve matches by start position and source order.
   Otherwise a shared initial uses a single-byte search. Two branches with
   distinct initials use a vector scan for either byte.
+- **Counting matches.** On inputs up to 512 bytes, the dynamic
+  [bidirectional DFA](../../include/rexc/detail/engine/bidirectional.hh)
+  can count nonempty matches using only their end positions. Each end
+  becomes the next search offset. Cache exhaustion or contention falls
+  back to ordinary iteration. Span searches can also skip the reverse
+  walk when the match ends at the earliest possible offset.
+  For repeated counts on inputs up to 256 bytes, a bounded
+  [counting DFA](../../include/rexc/detail/engine/count_dfa.hh) also handles
+  line and word boundaries. It resolves assertions with the next byte or
+  an explicit end marker. The first count skips this cache. Both DFAs
+  store 32-bit row offsets so a cached transition needs no multiplication.
+  For dictionaries and single Unicode predicates, `find_all(s).count()`
+  counts hits inside the scanner. Range iteration still supplies a
+  complete match, including captures, for each hit.
 - **Static byte searches.** The [static search paths](../../include/rexc/detail/engine/static_paths.hh)
   expand small acyclic expressions into ordered branches. The compiler
   counts shared suffixes once per incoming path and limits expansion to
   32 operations. Each branch gets its own capture offsets. Unanchored
   searches use this path only on subjects of at most 64 bytes.
-  Whole-line repetitions that accept every byte except LF use direct
-  newline searches, preserving empty lines and carriage returns.
+  For capture-free multiline patterns such as `(?m)^[a-z]{2,}$`, the
+  dynamic engine scans LF-delimited lines when the repeated class excludes
+  LF. Byte-mode dot accepts every byte within each line. Unicode checks
+  scalar membership and counts code points. Empty lines, including the
+  one after a final LF, are candidates when the minimum is zero.
   For `X*Y|Z` with complementary byte classes `Y` and `Z`, the
   iterator remembers how far the greedy branch scanned. After the
   last reachable `Y`, only single-byte `Z` matches are possible in

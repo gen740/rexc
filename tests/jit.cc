@@ -87,6 +87,29 @@ void dynamic_paths() {
     compare(pat, input);
   compare("(a+)b", std::string(4096, 'a'));
   compare("(a+)b", std::string(4096, 'a') + "!aab");
+  // The first full test may race a status query, a size sample and a
+  // search on another copy. Searches alone need no full-match code.
+  auto pending = rexc::bytes::compile(R"(["'][^"']{0,30}[?!.]["'])");
+  assert(pending && pending->search(R"(a "hi!" b)"));
+  assert(rexc::diagnostics::code_size(*pending) == 0);
+  std::array<std::thread, 6> users;
+  for (size_t i = 0; i < users.size(); ++i)
+    users[i] = std::thread([re = *pending, i] {
+      for (int j = 0; j < 64; ++j) {
+        if (i == 0)
+          (void)re.jit_status();
+        else if (i == 1)
+          (void)rexc::diagnostics::code_size(re);
+        else if (i == 2)
+          assert(re.search(R"(a "hi!" b)").view() == R"("hi!")");
+        else
+          assert(re.test(R"("hi!")") && !re.test(R"("hi")"));
+      }
+    });
+  for (auto& t : users) t.join();
+  if (std::getenv("REXC_REQUIRE_JIT"))
+    assert(rexc::diagnostics::code_size(*pending) > 0);
+
   auto shared = rexc::bytes::compile("(?:[a-z]+!|[0-9]+#)");
   auto initial = rexc::diagnostics::code_size(*shared);
   std::string run = ".." + std::string(8192, 'x') + "!";

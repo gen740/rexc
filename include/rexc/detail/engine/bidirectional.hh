@@ -1,61 +1,21 @@
 #pragma once
-#include <atomic>
-#include <unordered_map>
-
 #include "../scan/inner_literal.hh"
-#include "run.hh"
 #include "../scan/triple_keys.hh"
+#include "lazy_rows.hh"
+#include "run.hh"
 
 namespace rexc::detail {
 
 // Search without tags. The forward frontier keeps Thompson priority: after
 // an acceptance only the threads ahead of it may improve the end. At that
 // end a reverse, anchored walk finds the earliest possible start.
-class Bidirectional {
-  using Id = std::uint16_t;
-  static constexpr Id hit = 0x4000, stop = 0x8000, mask = hit - 1;
-  static_assert(program_limit <= hit);
-
-  struct Hash {
-    size_t operator()(const std::vector<Id>& key) const {
-      size_t h = key.size();
-      for (Id x : key) h = (h ^ x) * 16777619;
-      return h;
-    }
-  };
-
-  struct Dfa {
-    // key[0] records acceptance and whether starting new threads is forbidden.
-    std::unordered_map<std::vector<Id>, Id, Hash> index;
-    std::vector<const std::vector<Id>*> states{nullptr};
-    std::vector<Id> edges;
-    size_t stored = 0;
-    Id initial = 0;
-
-    Id intern(std::vector<Id>& key, int width) {
-      auto found = index.find(key);
-      if (found != index.end()) return found->second;
-      if (states.size() >= 8192 || stored + key.size() > (1u << 20)) return 0;
-      Id id = Id(states.size());
-      if (key.front() & hit) id |= hit;
-      if (key.size() == 1) id |= stop;
-      if (states.size() == states.capacity()) states.reserve(states.size() * 2);
-      edges.resize((states.size() + 1) * width);
-      auto entry = index.emplace(key, id).first;
-      states.push_back(&entry->first);
-      stored += key.size();
-
-      return id;
-    }
-  };
-
+class Bidirectional : private LazyRows {
   Dfa forward, reverse;
   InnerLiteral inner;
   TripleKeys prefixes;
   std::atomic_flag busy = ATOMIC_FLAG_INIT;
   unsigned char classes[256]{};
   int width = 0;
-  int shift = -1;
 
   // Intrusive adjacency lists for the reverse program.
   struct Edge {
@@ -113,17 +73,16 @@ class Bidirectional {
   }
 
   template <bool Back>
-  Id step(const Program& p, Dfa& d, Id state, unsigned char c) {
-    auto row = state & mask;
-    auto edge = (shift >= 0 ? (row << shift) : row * width) + classes[c];
-    if (Id next = d.edges[edge]) return next;
+  Row step(const Program& p, Dfa& d, Row state, unsigned char c) {
+    auto edge = (state & offset) + classes[c];
+    if (Row next = d.edges[edge]) return next;
     return fill<Back>(p, d, state, c, edge);
   }
 
   template <bool Back>
-  [[gnu::noinline]] Id fill(const Program& p, Dfa& d, Id state, unsigned char c,
-                            int edge) {
-    auto& active = *d.states[state & mask];
+  [[gnu::noinline]] Row fill(const Program& p, Dfa& d, Row state,
+                             unsigned char c, int edge) {
+    auto& active = *d.states[(state & offset) / width];
     reset(active[0] & stop);
     for (size_t i = 1; i < active.size(); ++i) {
       auto pc = active[i];
@@ -134,7 +93,7 @@ class Bidirectional {
       }
     }
     if (!Back && !(key[0] & stop)) close<false>(p, p.entry);
-    Id next = d.intern(key, width);
+    Row next = d.intern(key, width);
     d.edges[edge] = next;
     return next;
   }
@@ -185,13 +144,6 @@ class Bidirectional {
     std::fill(classes + last, classes + 256,
               static_cast<unsigned char>(width++));
     if (width > 32) width = partition_bytes(classes, p.sets, 256, false, 256);
-    // For large programs, trade at most 25% extra row space for
-    // a shift in the dependent transition chain.
-    int stride = std::bit_ceil(unsigned(width));
-    if (p.code.size() > 4096 && stride * 4 <= width * 5) {
-      width = stride;
-      shift = std::countr_zero(unsigned(width));
-    }
     forward.initial = forward.intern(key, width);
     return true;
   }
@@ -218,12 +170,6 @@ class Bidirectional {
 
   // Readers never wait on the cache.
   // Cache exhaustion falls back once at the current search offset.
-  struct Lease {
-    std::atomic_flag& flag;
-
-    ~Lease() { flag.clear(std::memory_order_release); }
-  };
-
   // A window can contain several hits. Drain it before looking for the
   // next disjoint window, even when the mandatory pair is very dense.
   template <class F>
@@ -249,6 +195,26 @@ class Bidirectional {
     return out;
   }
 
+  // Existence needs no reverse walk. Stop at the first accepting row.
+  std::optional<bool> contains(const Program& p, View text) {
+    auto i = inner.next(text, 0);
+    if (i == View::npos) return false;
+    if (busy.test_and_set(std::memory_order_acquire)) return {};
+    Lease lease{busy};
+    Row state = forward.initial;
+    for (; i < text.size(); ++i) {
+      if (prefixes.ready && state == forward.initial) {
+        i = prefixes.next(text, i);
+        if (i == View::npos) break;
+      }
+      state = step<false>(p, forward, state, text[i]);
+      if (!state) return {};
+      if (state & accept) return true;
+      if (state & terminal) break;
+    }
+    return false;
+  }
+
   bool search(const Program& p, View text, size_t start, Capture& out) {
     start = inner.next(text, start);
     if (start == View::npos) {
@@ -260,37 +226,71 @@ class Bidirectional {
     return walk(p, text, start, out);
   }
 
+  // The forward DFA rejects nullable programs at construction. For counts
+  // each winning end is the next start, even with ordered alternatives.
+  std::optional<size_t> count(const Program& p, View text) {
+    if (busy.test_and_set(std::memory_order_acquire)) return {};
+    Lease lease{busy};
+    size_t total = 0, start = 0;
+    while (start < text.size() && text.size() - start >= p.min_bytes) {
+      start = inner.next(text, start);
+      if (start == View::npos) break;
+      size_t end;
+      if (!forward_end(p, text, start, end)) return {};
+      if (end == View::npos) break;
+      ++total;
+      start = end;
+    }
+    return total;
+  }
+
  private:
-  bool walk(const Program& p, View text, size_t start, Capture& out) {
-    Id state = forward.initial;
-    size_t end = View::npos;
+  bool forward_end(const Program& p, View text, size_t start, size_t& end) {
+    Row state = forward.initial;
+    end = View::npos;
+    // Short spans seldom amortize prefix or repeated-block detection.
+    if (text.size() - start < 16 && !prefixes.ready) {
+      for (size_t i = start; i < text.size(); ++i) {
+        state = step<false>(p, forward, state, text[i]);
+        if (!state) return false;
+        if (state & accept) end = i + 1;
+        if (state & terminal) break;
+      }
+      return true;
+    }
     for (size_t i = start; i < text.size(); ++i) {
       if (prefixes.ready && state == forward.initial) {
         i = prefixes.next(text, i);
         if (i == View::npos) break;
       }
-      Id prev = state;
+      Row prev = state;
       state = step<false>(p, forward, state, text[i]);
       if (!state) return false;
       if (state == prev && text.size() - i >= 16 && text[i + 1] == text[i] &&
           text[i + 15] == text[i])
         i += repeated_bytes(text.substr(i), 1) - 1;
-      if (state & hit) end = i + 1;
-      if (state & stop) break;
+      if (state & accept) end = i + 1;
+      if (state & terminal) break;
     }
+    return true;
+  }
+
+  bool walk(const Program& p, View text, size_t start, Capture& out) {
+    size_t end;
+    if (!forward_end(p, text, start, end)) return false;
     if (end == View::npos) {
       out.reset();
       return true;
     }
-    if (end == start + 1) {
-      out = text.substr(start, 1);
+    if (end - start == 1 || end - start == p.min_bytes) {
+      out = text.substr(start, end - start);
       return true;
     }
     if (!reverse.initial) build_reverse(p);
-    state = reverse.initial;
+    Row state = reverse.initial;
     size_t first = View::npos;
     for (size_t i = end; i > start;) {
-      Id prev = state;
+      Row prev = state;
       state = step<true>(p, reverse, state, text[--i]);
       if (!state) return false;
       if (state == prev && i - start >= 16 && text[i - 1] == text[i] &&
@@ -300,8 +300,8 @@ class Bidirectional {
           i -= 16;
         while (i > start && text[i - 1] == text[i]) --i;
       }
-      if (state & hit) first = i;
-      if (state & stop) break;
+      if (state & accept) first = i;
+      if (state & terminal) break;
     }
     if (first == View::npos) return false;
     out = text.substr(first, end - first);

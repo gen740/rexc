@@ -148,6 +148,7 @@ struct ScalarChain {
     int left = -1;
     for (auto& action : actions) {
       if (action.op == Op::save) {
+        if (!out) continue;
         auto i = action.id / 2;
         if (action.id & 1)
           out[i] = s.substr(begin[i], pos - begin[i]);
@@ -208,7 +209,7 @@ struct ScalarChain {
       }
     }
     if (full && pos != s.size()) return false;
-    out[0] = s.substr(0, pos);
+    if (out) out[0] = s.substr(0, pos);
     return true;
   }
 };

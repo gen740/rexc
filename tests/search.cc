@@ -311,6 +311,11 @@ void interval_search() {
            "((a?)*)",
            "(.)(.)()()()()()()()()|$",
            "(?m)^([ab]{1,99})$",
+           "(?m)^.+$",
+           "(?m)^[ab]{2,}$",
+           "(?m)^a[ab]*$",
+           "(?m)^[^!]*$",
+           "(?m)^[ab]*$",
            "\\b([ab]{1,99})\\b"}) {
     Compiler parser{pat, true};
     parser.parse();
@@ -502,6 +507,34 @@ void interval_search() {
 // Compare the bounded probe with an unseeded ordered closure, including
 // failed captures, lazy splits, nullable loops and budget exhaustion.
 void short_subjects() {
+  // Compare disjoint repeated fields, including failed records, against
+  // the unoptimized ordered closure. Vary the maximum and trailing field.
+  for (auto pattern :
+       {R"((?:[AX][a-z]+[ ]*){1,3})", R"((?:[AX][a-z]+[ ]*){2,4})"}) {
+    Compiler compiler{pattern, true};
+    compiler.parse();
+    auto& p = compiler.p;
+    auto re = rexc::bytes::compile(pattern);
+    std::vector<size_t> scratch;
+    for (View text : {"", "A", "AAX", "AaBbXc", "Aaa Xbb XXcc Ad ",
+                      "AaXaAbXcAdAe", "AaaA Ax Xy A", "Aa\xffXb Ab"}) {
+      size_t pos = 0, count = 0;
+      auto range = re->find_all(text);
+      auto it = range.begin();
+      while (pos < text.size()) {
+        Capture ref[1]{};
+        LargePlan::threads(p, text, Mode::search, pos, ref, scratch,
+                           LargePlan::Bytes{p});
+        if (!ref[0]) break;
+        assert(it != range.end() && (*it).view() == *ref[0] &&
+               (*it).view().data() == ref[0]->data());
+        ++it;
+        ++count;
+        pos = match_end(text, *ref[0]);
+      }
+      assert(it == range.end() && count == range.count());
+    }
+  }
   auto records = rexc::bytes::compile("(?:[A-Z][a-z]+\\s*){10,100}");
   std::string row;
   for (int i = 0; i < 10; ++i) row += "Word ";
@@ -546,13 +579,16 @@ void short_subjects() {
                              LargePlan::Bytes{p});
           return ref[0];
         };
+        size_t hits = 0;
         for (const auto& result : re->find_all(input)) {
+          ++hits;
           auto v = result.view();
           auto ref = next();
           assert(ref && *ref == v && ref->data() == v.data());
           start = size_t(v.data() - input.data()) + v.size();
         }
         assert(!next());
+        assert(re->find_all(input).count() == hits);
       }
     }
   }
@@ -699,6 +735,198 @@ void check_count() {
 }
 
 int main() {
+  // Test boundaries at EOF and before another byte, including chains
+  // whose last field is fixed but an earlier run changes its position.
+  for (const std::string text : {"", "a", "a!", "abc", "abc_", "abc ", "ab!",
+                                 "aaaabc!", "aaaabcZ", "a!b", "ab\xff"}) {
+    compare_range<R"(^(a)(.)\b)">(text);
+    compare_range<R"(^(a+)(bc)\b)">(text);
+    compare_range<R"(^(a)(b)(c)\b)">(text);
+  }
+  for (size_t n : {0, 1, 8, 9, 15, 32, 33, 88, 255, 256}) {
+    std::string pattern, text(n, 'a');
+    for (size_t i = 0; i < n; ++i) pattern += "(a)";
+    auto re = rexc::bytes::compile(pattern);
+    assert(re && re->capture_count() == n);
+    auto m = *re->find_all(text).begin();
+    assert(m && m[0] == text && !m[n + 1] && !m[View::npos]);
+    for (size_t i = 1; i <= n; ++i)
+      assert(m[i] == "a" && m[i]->data() == text.data() + i - 1);
+  }
+  {
+    auto saved =
+        *rexc::bytes::compile("^(a+);(b);(c);(d);(e);(f);(g);(h);(i);(j)?$")
+             ->find_all("aa;b;c;d;e;f;g;h;i;")
+             .begin();
+    assert(saved[1] == "aa" && saved[9] == "i");
+    assert(!saved[10] && !saved[11] && !saved[View::npos]);
+  }
+  for (auto pattern :
+       {"aa", "x", "[ac]", ".abb|b", "(?:[A-Za-z]ab)?b", "a|aa", "aa|a"}) {
+    for (size_t n : {0, 1, 31, 32, 63, 64, 95, 96, 97}) {
+      std::string text(n, '-');
+      for (auto tail :
+           {"", "x", "aa", "aaa", "aaxxaa", "zabb", "zabbb", "bzabb"}) {
+        auto s = text + tail;
+        auto hits = rexc::bytes::compile(pattern)->find_all(s);
+        auto re = rexc::bytes::compile(pattern);
+        size_t pos = 0, count = 0;
+        for (auto m : hits) {
+          auto expected = re->search(s, pos);
+          assert(expected && expected.view() == m.view() &&
+                 expected.view().data() == m.view().data());
+          pos = match_end(s, expected.view());
+          ++count;
+        }
+        assert(!re->search(s, pos) && hits.count() == count);
+      }
+    }
+  }
+  for (auto pattern :
+       {R"(^(?<first>[a-z]+);(b);(c);(d);(e);(f);(g);(h);(i);(j)$)",
+        R"(^(?<first>[a-z]+);(b);(c);(d);(e);(f);(g);(h);(i);(j)?$)"}) {
+    for (auto re : {rexc::bytes::compile(pattern),
+                    rexc::bytes::compile(pattern, rexc::no_jit)}) {
+      assert(re);
+      for (size_t n : {1, 235, 236, 237, 238, 256}) {
+        for (auto tail :
+             {";b;c;d;e;f;g;h;i;j", ";b;c;d;e;f;g;h;i;", ";b;c;d;e;f;g;h;i;!"}) {
+          auto text = std::string(n, 'a') + tail;
+          auto ref = re->match(text);
+          auto matches = re->find_all(text);
+          assert(re->contains(text) == bool(ref));
+          assert(matches.count() == size_t(bool(ref)));
+          auto it = matches.begin();
+          if (!ref) {
+            assert(it == matches.end());
+            continue;
+          }
+          auto saved = *it;
+          ++it;
+          assert(it == matches.end());
+          assert(saved["first"] == ref[1]);
+          for (size_t g = 0; g <= 11; ++g) {
+            assert(saved[g] == ref[g]);
+            if (saved[g]) assert(saved[g]->data() == ref[g]->data());
+          }
+        }
+      }
+    }
+  }
+  for (auto pat : {R"(\b(?:(?<six>\w{6})|(?<five>\w{5}))\b)",
+                   R"((?:abc|abcd)([a-z]*))", R"((\s*)#\s*(data|code))",
+                   R"((?m)^.*$)", R"(([^ @]+)@([^ @]+))", R"(^(a*?)(b*)$)"}) {
+    auto re = rexc::bytes::compile(pat);
+    assert(re);
+    for (auto text : {"", "12345 123456 1234567", "abcabcd # data # code",
+                      "abc@x", "!!!\n"}) {
+      auto range = re->find_all(text);
+      auto expected = re->search(text);
+      assert(re->contains(text) == bool(expected));
+      size_t n = 0;
+      for (auto m : range) {
+        assert(expected && expected.view().data() == m.view().data());
+        for (size_t i = 0; i <= re->capture_count(); ++i)
+          assert(expected[i] == m[i]);
+        auto next = next_offset(text, m.view());
+        expected = re->search(text, next);
+        ++n;
+      }
+      assert(!expected && n == range.count());
+    }
+  }
+  {
+    std::mt19937 random(1323);
+    for (auto pattern :
+         {R"(\b(a+)\b|ab)", R"((?m)^a+|b+$)", "a.*b|a", "(ab|a)+?", "a|ab",
+          "a$|b", "a.*?b|a", "a(b|a)*b", "(?:a+)+b", "a*bc|b+d", "a[^a]*a|ab"}) {
+      Compiler parser{pattern, true};
+      parser.parse();
+      auto& p = parser.p;
+      assert(p.min_bytes);
+      CountDfa dfa;
+      std::vector<size_t> scratch;
+      auto accepts = [&](int id, int c) { return p.sets[id].has(c); };
+      assert(!dfa.count(p, std::string(257, 'a'), accepts));
+      for (unsigned n = 0; n < 514; ++n) {
+        std::string input(n % 257, 'a');
+        for (auto& c : input) c = "aaabb_!\n\x80\0"[random() % 10];
+        size_t expected = 0, pos = 0;
+        while (pos < input.size()) {
+          Capture ref[3]{};
+          LargePlan::threads(p, input, Mode::search, pos, ref, scratch,
+                             LargePlan::Bytes{p});
+          if (!ref[0]) break;
+          ++expected;
+          pos = match_end(input, *ref[0]);
+        }
+        assert(dfa.count(p, input, accepts) == expected);
+      }
+    }
+    for (auto pattern : {R"(\w+@\w+)", "[ab]+:[bc]+", "a+:b+?", "a+:[b:]+",
+                         "[a:]+:b+", "a:b+", "(a+):(b+)"}) {
+      auto re = rexc::bytes::compile(pattern);
+      assert(re);
+      for (size_t n : {0, 15, 16, 31, 127, 128, 129, 255, 256}) {
+        auto text = std::string(n, ' ') + "a@bb@c a:bb:bbb aa:bb abc@d " +
+                    std::string(299, 'a') + ":bb a:b";
+        size_t pos = 0;
+        for (auto& hit : re->find_all(text)) {
+          auto ref = re->search(text, pos);
+          assert(ref && ref.view() == hit.view() &&
+                 ref.view().data() == hit.view().data());
+          for (size_t i = 1; i <= re->capture_count(); ++i)
+            assert(ref[i] == hit[i]);
+          pos = match_end(text, ref.view());
+        }
+        assert(!re->search(text, pos));
+      }
+    }
+    auto universal = rexc::bytes::compile("(?s)^(?<body>.*)()$");
+    assert(universal);
+    for (auto text : {""sv, "abc"sv, "ab\nc"sv}) {
+      auto range = universal->find_all(text);
+      assert(range.count() == 1);
+      auto match = *range.begin();
+      assert(match["body"] == text && match[2] == ""sv);
+      assert(match[2]->data() == text.data() + text.size());
+    }
+    auto whole = rexc::bytes::compile("^a*b$");
+    assert(whole && whole->find_all("aaab").count() == 1);
+    assert(!whole->find_all("aaabx").count());
+    assert(!whole->find_all("xaaab").count());
+    for (auto pattern : {"^ab", "ab$", "^ab$"}) {
+      auto range = rexc::bytes::compile(pattern)->find_all("ab");
+      auto copy = range;
+      assert(copy.count() == 1 && (*copy.begin()).view() == "ab");
+      assert(rexc::bytes::compile(pattern)->find_all("xaby").count() == 0);
+    }
+  }
+  // Counting only needs winning ends. Verify priority, lookahead, and
+  // the transition from bounded counting to ordinary range iteration.
+  for (auto pattern : {"ab|a", "a|ab", "a.*z|a", "a+?b|ab+", "ab+c"}) {
+    auto program = Compiler{pattern}.build();
+    Bidirectional scanner;
+    assert(scanner.build(program));
+    for (size_t length : {0, 1, 17, 511, 512, 513}) {
+      std::string text;
+      while (text.size() < length) text += "abbbcaa";
+      text.resize(length);
+      auto re = rexc::bytes::compile(pattern);
+      size_t expected = 0;
+      for (auto m : re->find_all(text)) ++expected;
+      assert(scanner.count(program, text) == expected);
+      assert(re->find_all(text).count() == expected);
+    }
+  }
+  {
+    auto many = rexc::bytes::compile("(z{300})|(a)(b)(c)(d)(e)(f)(g)(h)(i)");
+    assert(many);
+    for (size_t n : {0, 235, 236, 237, 238, 300}) {
+      std::string text = std::string(n, '!') + "abcdefghi!abcdefghi";
+      assert(many->find_all(text).count() == 2);
+    }
+  }
   check_count<"[a-z]">();
   check_count<R"([\x00-\x07a-zA-Z\x80-\x91\xFF])">();
   check_count<"[^x]">();
@@ -852,6 +1080,10 @@ int main() {
     assert(re && re->test("dictionary999") && !re->test("dictionaryx"));
     auto expected = View(prefix).substr(0, View(prefix).find('|'));
     assert(re->prefix("longwordz").view() == expected);
+    auto single = re->find_all("!longwordz");
+    assert(single.count() == 1 && (*single.begin()).view() == expected);
+    assert(!re->find_all("!xongwor").count());
+    assert(re->find_all("longwordzlongwordz").count() == 2);
     std::string text = "!longwordz  !dictionary999";
     auto m = re->search(text);
     assert(m && m.view() == expected && m.view().data() == text.data() + 1);
@@ -914,6 +1146,17 @@ int main() {
     assert(index < 4 && m.view() == expected[index++]);
   }
   assert(index == 4);
+  assert(lines->find_all("x\n\nabc\n").count() == 4);
+  assert(lines->find_all("").count() == 1);
+  auto repeated = rexc::bytes::compile("(?m)^[ab]{2,}$");
+  auto sample = "x\na\naba\n\naaa!\nbb"sv;
+  assert(repeated && repeated->find_all(sample).count() == 2);
+  assert(repeated->search(sample, 5).view() == "bb");
+  assert(
+      rexc::bytes::compile("(?m)^a[ab]*$")->find_all("b\nab\nbbb\na").count() ==
+      2);
+  assert(rexc::bytes::compile("(?m)^(?s:.+)$")->search("a\nb\n").view() ==
+         "a\nb\n");
   assert(lines->search("xy\nzz", 1).view() == "zz");
   for (size_t i = 0; i < 224; ++i) {
     auto text = std::string(4544 + i, '-') + "ABCDEFGHIJKLMNOPQRSTUVWXYZ";

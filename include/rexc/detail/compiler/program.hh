@@ -77,9 +77,14 @@ struct Names {
   static constexpr size_t capacity = 257;
   std::array<Name, compact> entries{};
   std::vector<Name> extra{};
-  size_t count = 1;
+  // Slot zero is implicit. Keep the public capture count directly so
+  // group walks have a bounded, unsigned limit without a subtraction.
+  static_assert(capacity - 1 <= UINT16_MAX);
+  std::uint16_t captured = 0;
 
-  constexpr size_t size() const { return count; }
+  constexpr size_t size() const { return size_t(captured) + 1; }
+
+  constexpr std::uint16_t captures() const { return captured; }
 
   constexpr const Name* begin() const { return entries.data(); }
 
@@ -92,12 +97,13 @@ struct Names {
   }
 
   constexpr void push_back(Name name) {
+    const size_t count = size();
     if (count >= capacity) throw Error{0, "capture limit exceeded"};
     if (count < compact)
       entries[count] = name;
     else
       extra.push_back(name);
-    ++count;
+    ++captured;
   }
 };
 

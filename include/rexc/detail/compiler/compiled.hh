@@ -1,30 +1,89 @@
 #pragma once
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <string>
 
 #include "../engine/capture_chain.hh"
-#include "../scan/edge_scan.hh"
-#include "../scan/fixed_pair.hh"
-#include "../jit/hot.hh"
-#include "../jit/jit.hh"
 #include "../engine/large.hh"
 #include "../engine/one_pass.hh"
-#include "planner.hh"
 #include "../engine/run.hh"
-#include "../scan/scan_alternatives.hh"
 #include "../engine/span.hh"
-#include "../scan/suffix.hh"
+#include "../jit/hot.hh"
+#include "../jit/jit.hh"
 #include "../jit/tagged.hh"
+#include "../scan/edge_scan.hh"
+#include "../scan/fixed_pair.hh"
+#include "../scan/scan_alternatives.hh"
+#include "../scan/suffix.hh"
 #include "../scan/window.hh"
 #include "../scan/word_runs.hh"
+#include "planner.hh"
 
 namespace rexc::detail {
 
 struct Compiled : Bounds {
+  // Select the existence kernel once, after all early compilation exits.
+  enum class Probe : unsigned char {
+    simple,
+    direct,
+    separator,
+    branch,
+    ordered,
+    dictionary,
+    literal,
+    whole,
+    chain,
+    one_pass,
+    lines,
+    end_run,
+    window,
+    general
+  };
+  Probe probe;
+  enum class RangeStart : unsigned char {
+    normal,
+    fixed_boundary,
+    short_pair,
+    dictionary,
+    short_literal,
+    short_class,
+    required,
+    branch,
+    fixed,
+    compact,
+    whole
+  };
+  RangeStart range_start;
+
   std::string group_names;
   Program program;
-  Native native;
+  mutable Native native;
+#ifdef REXC_DETAIL_NATIVE
+  mutable std::once_flag native_once;
+  mutable std::atomic<bool> pending_native{false};
+#endif
+
+  // Only full tests need the general Boolean verifier. Search windows
+  // and straight-line plans use eager code and never race its publication.
+  const Native& verifier() const {
+#ifdef REXC_DETAIL_NATIVE
+    if (pending_native.load(std::memory_order_acquire))
+      std::call_once(native_once, [&] {
+        native.build(program, direct);
+        pending_native.store(false, std::memory_order_release);
+      });
+#endif
+    return native;
+  }
+
+  size_t native_size() const {
+#ifdef REXC_DETAIL_NATIVE
+    if (pending_native.load(std::memory_order_acquire)) return 0;
+#endif
+    return native.size();
+  }
+
   Direct direct;
   Filter filter;
   // Zero disables this guard. Only anchored plans with proven width
@@ -274,7 +333,11 @@ struct Compiled : Bounds {
     }
     if (scan.is(Scan::Direct::masked))
       return engine.get<FixedMask>()->search(s, start);
-    if (scan.is(Scan::Direct::edge)) return edge.search(program, s, start);
+    if (scan.is(Scan::Direct::edge)) {
+      if (edge.kind == EdgeScan::records)
+        return edge.record_search(program, s, start, classes);
+      return edge.search(program, s, start);
+    }
     if (scan.is(Scan::Direct::fields)) {
       auto hit = delimited.search(program, s, start, classes);
       if (hit.empty()) return {};
@@ -604,6 +667,58 @@ struct Compiled : Bounds {
   }
 
   explicit Compiled(View s, bool native_enabled) {
+    compile(s, native_enabled);
+    if (edge.kind == EdgeScan::records && scan.is(Scan::Direct::edge))
+      edge.classify(program, classes);
+    probe = select_probe();
+    range_start = select_range_start();
+  }
+
+  RangeStart select_range_start() const {
+    if (direct.active && (direct.begin || direct.end) && !direct.run &&
+        direct.length && program.names.size() == 1)
+      return RangeStart::fixed;
+    if (whole_search) return RangeStart::whole;
+    if (compact) return RangeStart::compact;
+    if (program.names.size() == 1 && probe == Probe::simple) {
+      if (scan.is(Scan::Class::byte_class)) return RangeStart::short_class;
+      if (scan.is(Scan::Literal::plain) && direct.length)
+        return RangeStart::short_literal;
+    }
+    if (chain && chain->boundary && chain->optional == View::npos &&
+        std::none_of(chain->fields.begin(), chain->fields.end(),
+                     [](const auto& field) { return field.loop; })) {
+      size_t width = 0;
+      for (const auto& field : chain->fields) width += field.minimum;
+      if (width && width == program.min_bytes) return RangeStart::fixed_boundary;
+    }
+    if (probe == Probe::dictionary) return RangeStart::dictionary;
+    if (fixed_pair && fixed_pair->length == 1 && scan.general())
+      return RangeStart::short_pair;
+    if (probe == Probe::branch) return RangeStart::branch;
+    if (probe == Probe::ordered && prefilter.required.byte >= 0)
+      return RangeStart::required;
+    return RangeStart::normal;
+  }
+
+  Probe select_probe() const {
+    if (separator.byte >= 0) return Probe::separator;
+    if (!scan.general()) return Probe::simple;
+    if (direct.active || verify_fixed) return Probe::direct;
+    if (large && large->dictionary) return Probe::dictionary;
+    if (large && !large->failure.empty()) return Probe::literal;
+    if (sequence.end_run.length) return Probe::end_run;
+    if (window.length) return Probe::window;
+    if (lines.set >= 0) return Probe::lines;
+    if (chain) return Probe::chain;
+    if (one_pass && one_pass->anchored) return Probe::one_pass;
+    if (whole_search && !large) return Probe::whole;
+    if (engine.get<BranchFilter>()) return Probe::branch;
+    if (engine.get<OrderedScan>()) return Probe::ordered;
+    return Probe::general;
+  }
+
+  void compile(View s, bool native_enabled) {
     // A raw literal needs no graph expansion. Keep one search plan even
     // when its byte length exceeds the instruction budget.
     if (s.size() >= limit &&
@@ -921,7 +1036,12 @@ struct Compiled : Bounds {
       if (edge.kind != EdgeScan::none) scan.kernel = Scan::Direct::edge;
     }
     if (native_enabled) {
-      native.build(program, direct);
+#ifdef REXC_DETAIL_NATIVE
+      if (!program.straight && !window.length && program.names.size() == 1)
+        pending_native.store(true, std::memory_order_relaxed);
+      else
+#endif
+        native.build(program, direct);
 #ifdef REXC_DETAIL_NATIVE
       if (program.width <= 64 && program.names.size() == 1 &&
           !program.straight && !sequence.valid && sequence.candidate.byte < 0 &&

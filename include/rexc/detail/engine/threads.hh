@@ -7,22 +7,46 @@ namespace rexc::detail {
 struct ThreadMachine {
   // The same ordered closure works for byte and scalar alphabets. Capture
   // registers and assertion positions are always byte offsets in the input.
-  template <class Cursor>
+  template <bool Tagged = true, class Cursor>
   static constexpr void threads(const auto& p, View text, Mode mode, size_t pos,
                                 Capture* out, auto& scratch, Cursor cursor,
                                 const Entry* entry = nullptr) {
-    size_t width = p.code.size(), stride = 2 * p.names.size();
-    if (!width || width > program_limit || !stride ||
+    size_t width = p.code.size(), stride = Tagged ? 2 * p.names.size() : 0;
+    if (!width || width > program_limit || (Tagged && !stride) ||
         stride > 2 * Names::capacity)
       throw Error{0, "invalid large program"};
     size_t lanes = width;
     if constexpr (requires { p.lanes; }) lanes = p.lanes;
     auto required = 3 * width + 2 * lanes * (stride + 1) + stride;
-    if constexpr (requires { scratch.resize(required); })
+    if constexpr (requires { scratch.resize(required); }) {
+      // Small worklists only need the generation and initial tags cleared.
+      // Keep the stack buffer out of the large-program path.
+      if (required <= inline_words && scratch.capacity() < required)
+        return on_stack([&](size_t* data) {
+          walk<Tagged>(p, text, mode, pos, out, data, cursor, entry, width,
+                       stride, lanes);
+        });
       scratch.resize(required);
-    else if (scratch.size() < required)
+    } else if (scratch.size() < required) {
       throw Error{0, "insufficient thread storage"};
-    auto seen = scratch.data();
+    }
+    walk<Tagged>(p, text, mode, pos, out, scratch.data(), cursor, entry, width,
+                 stride, lanes);
+  }
+
+ private:
+  static constexpr size_t inline_words = 256;
+
+  [[gnu::noinline]] static void on_stack(auto use) {
+    size_t local[inline_words];
+    use(local);
+  }
+
+  template <bool Tagged>
+  static constexpr void walk(const auto& p, View text, Mode mode, size_t pos,
+                             Capture* out, size_t* seen, auto cursor,
+                             const Entry* entry, size_t width, size_t stride,
+                             size_t lanes) {
     std::fill_n(seen, width, 0);
     auto todo = seen + width;
     auto current = todo + 2 * width;
@@ -42,13 +66,14 @@ struct ThreadMachine {
       size_t count = 0;
       bool seed = !found && (mode == Mode::search || !pos);
       bool stop = false;
-      for (size_t i = 0; i < active + (seed && !entry) && !stop; ++i) {
+      for (size_t i = 0; i < active + (seed && (!Tagged || !entry)) && !stop;
+           ++i) {
         auto regs = current + i * (stride + 1);
         size_t pc;
         if (i == active) {
           pc = p.entry;
           regs = init;
-          init[0] = pos;
+          if constexpr (Tagged) init[0] = pos;
         } else
           pc = *regs++;
         if constexpr (requires { cursor.delay(0); }) {
@@ -70,6 +95,11 @@ struct ThreadMachine {
             switch (n.op) {
               case Op::accept:
                 if (mode != Mode::full || pos == text.size()) {
+                  if constexpr (!Tagged) {
+                    // Existence has no priority or span to resolve.
+                    out[0] = View{};
+                    return;
+                  }
                   found = stop = true;
                   out[0] = text.substr(regs[0], pos - regs[0]);
                   for (size_t j = 2; j < stride; j += 2) {
@@ -101,6 +131,10 @@ struct ThreadMachine {
                 pc = n.op == Op::alt ? n.a : n.b;
                 continue;
               case Op::save:
+                if constexpr (!Tagged) {
+                  pc = n.b;
+                  continue;
+                }
                 if (top >= 2 * width || !valid_tag(n.a, p.names.size()))
                   throw Error{0, "invalid saved tag"};
                 todo[top++] = width + n.a;
@@ -140,7 +174,8 @@ struct ThreadMachine {
           pc = todo[top];
         }
       }
-      if constexpr (std::is_same_v<std::remove_cvref_t<decltype(p)>, Program>)
+      if constexpr (Tagged &&
+                    std::is_same_v<std::remove_cvref_t<decltype(p)>, Program>)
         if (entry && seed && !found)
           entry->seed(p, text, pos, seen, stride, next, count);
       if (pos == text.size() || (!count && (found || mode != Mode::search)))

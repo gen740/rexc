@@ -116,6 +116,107 @@ void check_capture_storage(Compile compile, Buffer caps) {
 }
 
 int main() {
+  for (auto pattern : {R"(\b\w+\b)", R"(\b\w{2,}\b)", R"(\b\w{7,}\b)",
+                       R"(\b\w{8,}\b)", R"(^ *(\w+) +(\w+) +(\w+))"}) {
+    auto re = u::compile(pattern);
+    assert(re);
+    for (size_t n : {0, 1, 7, 8, 15, 16, 31, 32, 33, 128}) {
+      for (auto suffix : {"a α β", "犬猫 x русский a",
+                          "a\x80"
+                          "b猫\xff x",
+                          " слово!я 123 ", "€😀_я", "a\u0301 b c"}) {
+        auto text = std::string(n, 'z') + suffix;
+        check_range(*re, text);
+      }
+    }
+  }
+  // An ASCII continuation filter must admit non-ASCII candidates and
+  // preserve the exact groups when switching back from scalar decoding.
+  for (auto pattern : {R"([^,\s](\s*)(?:[-+]+|:=)(\s*))",
+                       R"((\p{L})(\s*)(\p{N}+))", R"(\b(\w)( *)(!))"}) {
+    auto re = u::compile(pattern);
+    assert(re);
+    for (size_t n :
+         {0, 1, 14, 15, 16, 17, 30, 31, 32, 33, 63, 64, 65, 255, 512}) {
+      for (auto tail : {"", "a  + x:=", "猫  + x--", "α ９ x 3", "a\xff+ x !",
+                        "x !猫 !", "A + "}) {
+        auto text = std::string(n, 'a') + tail;
+        check_range(*re, text);
+      }
+    }
+  }
+  for (auto pattern :
+       {R"(x\p{L}+|\p{N}+)", R"(\b(\p{L}+?)\b)", R"((?m)^\p{L}+$)"}) {
+    auto re = u::compile(pattern);
+    assert(re);
+    for (int round = 0; round < 3; ++round)
+      for (auto text : {"xabc 122 xz", "x猫 123", "abc\n123\nz", "x\xff!", ""}) {
+        size_t count = 0;
+        for ([[maybe_unused]] auto m : re->find_all(text)) ++count;
+        assert(re->find_all(text).count() == count);
+      }
+  }
+  // A non-ASCII lead or an ASCII member at any lane must stop the skip.
+  {
+    auto re = u::compile(R"(\p{Sm})");
+    assert(re);
+    for (size_t lane = 0; lane < 64; ++lane) {
+      auto text = std::string(lane, 'a') + "≤+" + std::string(65, 'b');
+      auto range = re->find_all(text);
+      assert(range.count() == 2);
+      auto it = range.begin();
+      assert(it != range.end() && (*it).view() == "≤");
+      ++it;
+      assert(it != range.end() && (*it).view() == "+");
+      ++it;
+      assert(it == range.end());
+    }
+  }
+  // Exercise ASCII batch boundaries, malformed sequences and the return
+  // from an ASCII token DFA to Unicode matching.
+  for (auto pattern : {R"(\p{L})", "(?s:.)", "[a-z]+", "[a-z]*",
+                       "(a+)|(b)|(c)|(d)|(e)|(f)|(g)|(h)|(i)|(猫)"}) {
+    auto re = u::compile(pattern);
+    assert(re);
+    for (size_t n : {0, 1, 63, 64, 65, 129}) {
+      auto text = std::string(n, 'a') + "b猫!\xff" + std::string(n, 'i');
+      check_range(*re, text);
+    }
+  }
+  {
+    auto pair = u::compile("^..$");
+    assert(pair && pair->find_all("🌱🌱").count() == 1);
+    assert(pair->find_all("🌱🌱a").count() == 0);
+    assert(pair->find_all("a").count() == 0);
+    assert(u::compile("..")->find_all("🌱🌱a").count() == 1);
+  }
+  {
+    auto re = u::compile("(?:[あ-ん]{1,300}z|あ+)");
+    assert(re);
+    for (auto text : {"ああいずあ"sv, "ああzあ"sv, "あ\xffあ"sv, "abc"sv}) {
+      size_t expected = 0;
+      for (auto m : re->find_all(text)) ++expected;
+      assert(re->find_all(text).count() == expected);
+    }
+  }
+  {
+    auto lines = u::compile("(?m)^.{2,}$");
+    auto s = "猫\n\xff!\n猫🦊\n\nabc\n"sv;
+    assert(lines && lines->search(s).view() == "猫🦊");
+    assert(lines->search(s, s.find("🦊")).view() == "abc");
+    assert(lines->find_all(s).count() == 2);
+    size_t hits = 0;
+    for (auto m : lines->find_all(s)) {
+      assert(m.view() == (hits == 0 ? "猫🦊" : "abc"));
+      ++hits;
+    }
+    assert(hits == 2);
+    assert(!lines->match(s) && !lines->prefix(s));
+    auto kana = u::compile("(?m)^[ぁ-ん]+$");
+    assert(kana && kana->find_all("あ\nえz\nあい\n").count() == 2);
+    assert(u::compile("(?m)^.*$")->find_all("\n猫\n\xff\n").count() == 3);
+    assert(u::compile("(?ms)^.+$")->search(s.substr(7)).view() == s.substr(7));
+  }
   check_capture_storage([](auto s) { return u::compile(s); }, u::Captures{});
   check_capture_storage([](auto s) { return u::bytes::compile(s); },
                         u::bytes::Captures{});
@@ -269,6 +370,8 @@ int main() {
     rexc::unicode::impl::Plan p(pat);
     assert(p.singles);
     auto re = u::compile(pat);
+    for (auto input : {"ab", "ab", "猫犬ab!a\xcc\x81", "a\xff", "\r\nab"})
+      check_range(*re, input);
     std::string text(4100, 'x');
     text += "\r\n猫犬ab!a\xcc\x81\xff🦊a";
     check_range(*re, text);
@@ -288,6 +391,18 @@ int main() {
     assert(range.count() == n - 1);
     assert((*other)[2] == "x" && (*other).view().data() == input.data());
     assert(std::ranges::distance(range) == std::ptrdiff_t(n - 1));
+  }
+  // The lookahead byte of a long ASCII batch may start a longer match.
+  for (size_t seam : {31, 32, 63, 64, 95, 96, 126, 127, 128}) {
+    std::string input(4096, 'x');
+    input.replace(seam, 2, "ab");
+    auto re = u::compile(R"((ab)|(x)|\p{Any})");
+    auto range = re->find_all(input);
+    assert(range.count() == input.size() - 1);
+    auto it = range.begin();
+    for (size_t i = 0; i < seam; ++i) ++it;
+    assert((*it)[1] == "ab" && (*it).view().data() == input.data() + seam);
+    assert(std::ranges::distance(range) == std::ptrdiff_t(input.size() - 1));
   }
   check_range(*u::compile("^"), "猫");
   check_range(*u::compile(R"(^ *(\w+) +(\w+) +(\w+))"), "  один два три");
@@ -352,6 +467,19 @@ int main() {
         pos = m.view().data() - s.data() + m.view().size();
       }
       assert(!re->search(s, pos));
+    }
+  }
+  for (auto pattern :
+       {R"(/// \p{L} )", R"(猫[ぁ-ん])", R"(\w{50,70})", R"(\b(猫|word)+\b)",
+        R"((?m)^\p{L}+$)", R"((\p{L}+)#(\d+))"}) {
+    auto re = u::compile(pattern);
+    assert(re);
+    for (auto s : {"", "猫あ猫い", "/// 猫 /// a ",
+                   "a\xff"
+                   "b",
+                   "猫#１２", "a\n猫\n"}) {
+      assert(re->contains(s) == bool(re->search(s)));
+      check_range(*re, s);
     }
   }
   assert(rexc::unicode::impl::Plan(R"(^ *(\w+) +(\w+) +(\w+))").chain);

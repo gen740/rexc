@@ -1,8 +1,8 @@
 #pragma once
 #include "../scan/delimited.hh"
 #include "../scan/fixed_mask.hh"
-#include "unicode_set.hh"
 #include "../scan/word_runs.hh"
+#include "unicode_set.hh"
 
 namespace rexc::unicode::impl {
 
@@ -58,13 +58,13 @@ struct ScalarWords {
   }
 
   template <class F>
-  void each(View s, size_t pos, F emit) const {
+  void each(View s, size_t pos, F emit, bool at_boundary = false) const {
     if (!pos && ascii_only(s)) {
       detail::WordRuns::each(s, minimum, emit);
       return;
     }
     bool skip = false;
-    if (pos) {
+    if (pos && !at_boundary) {
       auto left = pos - 1;
       while (left && pos - left < 4 && (s[left] & 0xc0) == 0x80) --left;
       skip = member(utf8::impl::scalar(s.substr(0, pos), left)) && left == pos;

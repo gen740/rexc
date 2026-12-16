@@ -6,6 +6,7 @@
 #include <variant>
 
 #include "../engine/bidirectional.hh"
+#include "../engine/token_dfa.hh"
 #include "../scan/branch_filter.hh"
 #include "../scan/choice_window.hh"
 #include "../scan/delimited.hh"
@@ -14,7 +15,6 @@
 #include "../scan/keywords.hh"
 #include "../scan/ordered_scan.hh"
 #include "../scan/required.hh"
-#include "../engine/token_dfa.hh"
 
 namespace rexc::detail {
 
@@ -59,9 +59,78 @@ struct Prefilter {
   }
 };
 
+// A whole-line repetition can only match one complete LF-delimited
+// slice. Keep decoding and character membership specific to the alphabet.
+struct LineRun {
+  int set = -1;
+  size_t minimum = 0;
+
+  static LineRun detect(const Program& p, auto accepts_lf) {
+    auto head = p.code[p.entry];
+    if (head.op != Op::begin || !head.a || p.names.size() != 1) return {};
+    int pc = head.b;
+    size_t count = 0;
+    while (p.code[pc].op == Op::byte) {
+      ++count;
+      pc = p.code[pc].b;
+    }
+    int id = Delimited::star(p, pc);
+    if (id < 0 || accepts_lf(id)) return {};
+    auto end = p.code[p.code[pc].b];
+    if (end.op != Op::end || !end.a || end.b) return {};
+    for (int i = head.b; i != pc; i = p.code[i].b)
+      if (p.code[i].a != id) return {};
+    return {id, count};
+  }
+
+  template <class Accept, class Emit>
+  void each(View s, size_t start, Accept accept, Emit emit) const {
+    if (start && s[start - 1] != '\n') {
+      start = s.find('\n', start);
+      if (start == View::npos) return;
+      ++start;
+    }
+    for (;;) {
+      auto stop = s.find('\n', start);
+      auto line = s.substr(start, stop - start);
+      if (line.size() >= minimum && accept(line) && emit(line)) return;
+      if (stop == View::npos) return;
+      start = stop + 1;
+    }
+  }
+
+  Capture search(View s, size_t start, auto accept) const {
+    Capture hit;
+    each(s, start, accept, [&](View line) {
+      hit = line;
+      return true;
+    });
+    return hit;
+  }
+
+  size_t count(View s, auto accept) const {
+    size_t hits = 0;
+    each(s, 0, accept, [&](View) {
+      ++hits;
+      return false;
+    });
+    return hits;
+  }
+};
+
 struct Bounds {
   size_t maximum_width = View::npos;
-  bool whole_search = false, line_search = false;
+  bool whole_search = false, any_line_byte = false;
+  LineRun lines;
+
+  bool accepts_line(const Program& p, View line) const {
+    if (any_line_byte) return true;
+    const auto& set = p.sets[lines.set];
+    for (unsigned char c : line)
+      if (!set.has(c)) return false;
+    return true;
+  }
+
   Interval final_range{Bits{}};
 };
 
@@ -117,13 +186,13 @@ struct Analysis {
     if (final_anchor && !cyclic) bounds.maximum_width = p.length;
     bounds.whole_search = final_anchor && !captured && !p.straight;
     if (head.op == Op::begin && head.a && !captured) {
-      auto id = Delimited::star(p, head.b);
-      auto end = p.code[p.code[head.b].b];
-      if (id >= 0 && end.op == Op::end && end.a && !end.b) {
+      bounds.lines =
+          LineRun::detect(p, [&](int id) { return p.sets[id].has(10); });
+      if (bounds.lines.set >= 0) {
         Bits dot;
         dot.set(10);
         dot.invert();
-        bounds.line_search = p.sets[id] == dot;
+        bounds.any_line_byte = p.sets[bounds.lines.set] == dot;
       }
     }
     if (compact && mandatory_last && p.min_bytes && p.code[1].op == Op::byte) {

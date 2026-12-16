@@ -1,6 +1,6 @@
 #pragma once
-#include "ascii_tags.hh"
 #include "../api/bytes_dynamic.hh"
+#include "ascii_tags.hh"
 #include "scalar_chain.hh"
 #include "scalar_choices.hh"
 #include "scalar_columns.hh"
@@ -135,10 +135,13 @@ struct Plan {
   std::optional<bytes::Regex> byte_plan;
   detail::SearchEngine engine;
 
+  bool fits(size_t bytes) const {
+    return bytes >= program.min_bytes && bytes <= max_width;
+  }
+
   bool possible(View text) const {
     auto ordered = engine.get<detail::OrderedScan>();
-    return text.size() >= program.min_bytes && text.size() <= max_width &&
-           (!ordered || ordered->possible(text));
+    return fits(text.size()) && (!ordered || ordered->possible(text));
   }
 
   std::unique_ptr<Interior> interior;
@@ -157,11 +160,21 @@ struct Plan {
   std::unique_ptr<ScalarPrefix> prefix;
   std::unique_ptr<ScalarSingle> singles;
   std::unique_ptr<ScalarColumns> columns;
+  std::unique_ptr<detail::CountDfa> ascii_counter;
   int last_ascii = -1;
   int excluded = -1;
   bool non_ascii_tail = false;
   detail::Filter pair;
   size_t pair_width = 0;
+  detail::LineRun lines;
+
+  bool accepts_line(View line) const {
+    const auto& set = alphabet.sets[lines.set];
+    size_t count = 0;
+    for (size_t i = 0; i < line.size(); ++count)
+      if (!set.has(utf8::impl::scalar(line, i))) return false;
+    return count >= lines.minimum;
+  }
 
   // If every scalar at a position uses the same UTF-8 width, its last
   // byte has a fixed offset. A bit shared by all simple case variants
@@ -335,6 +348,9 @@ struct Plan {
     }
     c.lower_tree();
     program = std::move(c.p);
+    if (c.line_anchors && !alphabet.mixed)
+      lines = detail::LineRun::detect(
+          program, [&](int id) { return alphabet.sets[id].has(10); });
     const detail::Analysis facts(program, alphabet.sets.size());
     const detail::Planner planner{facts};
     auto& required = prefilter.required;
@@ -428,6 +444,10 @@ struct Plan {
               program, [&](int id) { return alphabet.sets[id].ascii; }, 128))
         mask = std::move(m);
     }
+    if (!alphabet.mixed && !singles && !columns && !mask && !pair_width &&
+        last_ascii < 0 && !words.minimum && run.set < 0 && lines.set < 0 &&
+        program.min_bytes)
+      ascii_counter = std::make_unique<detail::CountDfa>();
     anchored = facts.anchored;
     if (!alphabet.mixed && engine.empty() && !choices && !mask && !interior &&
         (facts.captured || anchored))

@@ -127,12 +127,15 @@ struct OnePass {
     return true;
   }
 
-  bool match(const Program& p, View s, Capture* out) const {
+  template <bool TaggedOutput = true>
+  bool match(const Program& p, View s, Capture* out,
+             unsigned char* offsets = nullptr) const {
     size_t tags[2 * Names::compact];
     if (native) {
       if (!native->k(s, native->tables, tags)) return false;
     } else {
-      std::fill_n(tags, 2 * p.names.size(), View::npos);
+      if constexpr (TaggedOutput)
+        std::fill_n(tags, 2 * p.names.size(), View::npos);
       size_t pos = 0;
       int bounded = -1;
       int pc = anchored ? p.code[p.entry].b : p.entry;
@@ -143,9 +146,9 @@ struct OnePass {
               !p.sets[n.a].has(static_cast<unsigned char>(s[pos])))
             return false;
           ++pos;
-        } else if (n.op == Op::save)
-          tags[n.a] = pos;
-        else if (n.op == Op::alt || n.op == Op::lazy) {
+        } else if (n.op == Op::save) {
+          if constexpr (TaggedOutput) tags[n.a] = pos;
+        } else if (n.op == Op::alt || n.op == Op::lazy) {
           const auto& r = runs[pc];
           if (r.excluded >= 0) {
             if (r.delimiter < 0) {
@@ -192,7 +195,14 @@ struct OnePass {
       }
       if (pos != s.size()) return false;
     }
+    if constexpr (!TaggedOutput) return true;
     out[0] = s;
+    if (offsets) {
+      // The caller reserves 255 as the non-participation marker.
+      for (size_t i = 2; i < p.names.size() * 2; ++i)
+        offsets[i] = static_cast<unsigned char>(tags[i]);
+      return true;
+    }
     for (size_t i = 1; i < p.names.size(); ++i)
       if (tags[i * 2] != View::npos)
         out[i] = s.substr(tags[2 * i], tags[2 * i + 1] - tags[2 * i]);

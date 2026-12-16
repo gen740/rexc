@@ -97,6 +97,8 @@ class Dictionary {
   }
 
  public:
+  size_t min_width() const { return minimum; }
+
   // A strict syntax subset. All other input goes to the ordinary parser,
   // including malformed wrappers, escaped metacharacters and empty branches.
   static bool supported(View pattern) {
@@ -221,13 +223,20 @@ class Dictionary {
     return {};
   }
 
+#if defined(__APPLE__) && defined(__aarch64__) && defined(__clang__)
+  // Stabilize the alignment of the reverse alphabet scan on Apple Silicon.
+  [[gnu::aligned(32)]]
+#endif
   Capture indexed(View text, size_t pos) const {
     auto data = reinterpret_cast<const unsigned char*>(text.data());
     if (minimum > text.size()) return {};
     auto last = text.size() - minimum;
+    // A short subject has too few candidate starts to amortize the
+    // reverse alphabet check. Decide once before walking the trie.
+    const bool filter = minimum >= 5 && text.size() / 2 >= minimum;
     size_t known = pos;
     while (pos <= last) {
-      if (minimum >= 5) {
+      if (filter) {
         auto end = pos + minimum;
         size_t i = end;
         while (i > known && alphabet[data[i - 1]]) --i;

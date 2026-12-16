@@ -170,8 +170,12 @@ records per CPU, including failures. The page links to all six result files.
 The report always ranks all 310 workloads.
 The dynamic byte and Unicode adapters use `find_all(text).count()` for
 match counts. Span lengths and capture counts use ordinary `find_all`
-iteration. The published December 15 results used the earlier
-callback adapter available at `8ac3b43`. Both rexc adapters
+iteration. The December 16 dynamic runs on both CPUs use the public API
+and split grep input into lines for all engines. The latest refresh covers all 310
+searches per CPU across all four engines. The compile measurements and
+the original combined regex-redux timing come from earlier runs. ARM64
+system load varied, so treat its ranking as provisional.
+The current rexc adapters
 check each capture with `m[i].has_value()`. Counts include group zero and
 empty groups that participated in the match. Validation warms the compiled
 pattern and lazy tables before measurement.

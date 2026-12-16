@@ -25,7 +25,8 @@ struct CaptureSlots {
   }
 
   Capture alternative(size_t i) const {
-    return i == single && i != View::npos ? small[0] : Capture{};
+    if (i != single || i == View::npos) return {};
+    return small[0];
   }
 
   Capture slot(size_t i) const {

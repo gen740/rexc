@@ -6,7 +6,7 @@ Run from the repository root. Use `nix develop` or `direnv allow` for the
 ## Match and compile costs (rexc only)
 
 `quick` measures date validation and year extraction with static and dynamic
-patterns, then times runtime compilation of eight patterns. It needs Bash,
+patterns, then times runtime compilation and first use. It needs Bash,
 CMake 3.20+ and a C++20 compiler with Make or Ninja.
 
 ```sh
@@ -17,8 +17,11 @@ bash bench/run.sh planner
 | Output in `build/bench-local/` | What to read |
 | --- | --- |
 | `match.txt` | Nanoseconds per full match or year extraction, excluding compilation |
-| `compile.csv` | Runtime compile latency, C++ allocations and native code size |
+| `compile.csv` | Compile latency, allocations, native code size and first use |
 | `planner.csv` | Timing changes across adjacent bounds, alternatives and input lengths |
+
+`compile_search_ns` and `compile_test_ns` each include compilation of a fresh
+expression plus its first successful operation. Both exclude destruction.
 
 The planner warns on changes of 2× or more. Repeat on an idle host before
 attributing a jump to the engine. Timing warnings do not fail the run.

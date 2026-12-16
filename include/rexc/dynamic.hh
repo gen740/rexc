@@ -30,20 +30,20 @@ class Match : private detail::CaptureSlots {
   friend struct detail::RangeCursor<Regex>;
   friend class Regex;
   std::shared_ptr<const impl::Plan> plan;
-  Match resolve() const;
+  detail::Capture resolve_slot(size_t i) const;
   std::string_view subject;
   std::array<unsigned char, 32> offsets{};
 
  public:
-  detail::Capture operator[](std::size_t i) const {
+  [[gnu::always_inline]] detail::Capture operator[](std::size_t i) const {
+    if (single) return i ? alternative(i) : small[0];
     if (!plan || i >= plan->program.names.size()) return {};
-    if (i && deferred) return resolve()[i];
+    if (i && deferred) return resolve_slot(i);
     if (i && !subject.empty()) {
       auto a = offsets[2 * i], b = offsets[2 * i + 1];
       if (b == 255 || a > b) return {};
       return std::string_view(subject.data() + a, b - a);
     }
-    if (single && i) return alternative(i);
     return slot(i);
   }
 
@@ -97,6 +97,12 @@ class Regex {
       return m;
     }
     const auto& p = plan->program;
+    if (mode == Mode::search && plan->lines.set >= 0) {
+      m.plan = plan;
+      m.small[0] = plan->lines.search(
+          s, pos, [&](View line) { return plan->accepts_line(line); });
+      return m;
+    }
     if (p.code.size() == 1 && plan->run.set >= 0 && mode != Mode::search) {
       auto& r = plan->run;
       size_t end = 0, count = 0;
@@ -217,7 +223,7 @@ class Regex {
       : plan(std::make_shared<impl::Plan>(pattern, false)) {}
 
  public:
-  std::size_t capture_count() const { return plan->program.names.size() - 1; }
+  std::size_t capture_count() const { return plan->program.names.captures(); }
 
   JitStatus jit_status() const {
     if (!plan->allow_jit) return JitStatus::disabled;
@@ -259,8 +265,39 @@ class Regex {
       plan->words.each(s, 0, [&](size_t, size_t) { return found = true; });
       return found;
     }
+    auto pos = plan->start_offset(s, 0);
+    if (pos > s.size() || (plan->anchored && pos)) return false;
+    if (plan->lines.set >= 0)
+      return bool(plan->lines.search(
+          s, pos, [&](View line) { return plan->accepts_line(line); }));
+    if (plan->mask) return bool(plan->mask->search(plan->alphabet, s, pos));
+    if (plan->pair_width) return bool(plan->fixed(s, pos));
+    if (plan->last_ascii >= 0) return bool(plan->suffix(s, pos));
+    if (plan->run.set >= 0 && !plan->anchored) {
+      size_t group = 0;
+      return bool(
+          plan->run.search(plan->alphabet.sets[plan->run.set], s, pos, group));
+    }
+    if (!plan->prefilter.required.possible(s, pos)) return false;
+    if (plan->chain)
+      return plan->chain->match(plan->alphabet, s, false, nullptr);
+    if (plan->prefix) {
+      pos = plan->prefix->start(plan->alphabet, s, pos);
+      if (pos == View::npos) return false;
+    }
+    detail::Capture hit;
+    const auto& p = plan->program;
+    if (auto ordered = plan->engine.get<detail::OrderedScan>())
+      if (ordered->search<true, false>(p, s, pos, &hit)) return bool(hit);
     Scratch scratch;
-    return bool(run(s, Mode::search, plan->start_offset(s, 0), scratch));
+    auto mode = plan->anchored ? Mode::prefix : Mode::search;
+    if (plan->alphabet.mixed)
+      detail::LargePlan::threads<false>(p, s, mode, pos, &hit, scratch,
+                                        impl::MixedCursor{{plan->alphabet}});
+    else
+      detail::LargePlan::threads<false>(p, s, mode, pos, &hit, scratch,
+                                        impl::Cursor{plan->alphabet});
+    return bool(hit);
   }
 
   using Range = detail::Range<Regex>;
@@ -277,18 +314,32 @@ class Regex {
 // Scalar projection rejects assertions, and the single-scalar plan
 // only admits byte predicates, saves and ordered alternatives. Both
 // can replay on the winning interval without losing surrounding context.
-inline Match Match::resolve() const { return Regex(plan).match(view()); }
+inline detail::Capture Match::resolve_slot(size_t i) const {
+  return Regex(plan).match(view())[i];
+}
 
-inline Regex::Range Regex::find_all(View input) const { return {*this, input}; }
+[[gnu::always_inline]] inline Regex::Range Regex::find_all(View input) const {
+  // A failed width check needs neither a shared plan nor an iterator.
+  if (!plan->fits(input.size())) return {};
+  return {*this, input};
+}
 
 inline Match Regex::first(View s, Cursor& cursor) const {
   const auto& p = *plan;
   if (!p.possible(s) || (p.chain && p.chain->rejects_prefix(s)) ||
       !p.prefilter.required.possible(s, 0))
     return {};
+  if (auto ordered = p.engine.get<detail::OrderedScan>();
+      ordered && ordered->missing_continuation(s))
+    return {};
   // Anchored chains have only one candidate and no iterator-local state.
-  if (p.chain) return run(s, Mode::search, p.start_offset(s, 0), cursor.scratch);
   Match current;
+  if (p.chain) {
+    if (!p.start_offset(s, 0) &&
+        p.chain->match(p.alphabet, s, false, current.small.data()))
+      current.plan = plan;
+    return current;
+  }
   current.plan = plan;
   cursor.singles = p.single_scanner(s);
   cursor.ascii_words = p.words.ascii_only(s);
@@ -307,12 +358,68 @@ inline void Regex::advance(View s, size_t pos, Match& current,
                            Cursor& cursor) const {
   const auto& p = *plan;
   if (pos && p.anchored) {
-    current = {};
+    if (current.large.empty())
+      current.small[0].reset();
+    else
+      current.large[0].reset();
+    return;
+  }
+  if (auto ordered = p.engine.get<detail::OrderedScan>();
+      ordered && ordered->skip_run &&
+      p.program.names.size() <= current.small.size()) {
+    pos = p.start_offset(s, pos);
+    current.small[0].reset();
+    if (ordered->search<true>(p.program, s, pos, current.small.data())) return;
+    current = run(s, Mode::search, pos, cursor.scratch);
+    return;
+  }
+  if (cursor.ascii_words) {
+    current.small[0] = detail::WordRuns::next(s, pos, p.words.minimum);
     return;
   }
   pos = p.start_offset(s, pos);
-  if (cursor.ascii_words) {
-    current.small[0] = detail::WordRuns::next(s, pos, p.words.minimum);
+  if (p.words.minimum && p.words.minimum < 8) {
+    // A previous whole word ended at a proven scalar and word boundary.
+    // Keep the match and its plan alive across subsequent words.
+    current.small[0].reset();
+    p.words.each(
+        s, pos,
+        [&](size_t at, size_t length) {
+          current.small[0] = s.substr(at, length);
+          return true;
+        },
+        true);
+    return;
+  }
+  if (p.byte_plan) {
+    current.small[0] = p.byte_plan->span(s, pos);
+    return;
+  }
+  if (cursor.excluded) {
+    auto end = std::min(s.size(), s.find(char(p.excluded), pos));
+    current.small[0] = s.substr(pos, end - pos);
+    return;
+  }
+  if (p.run.set >= 0) {
+    // An ASCII run can be drained one byte at a time without another
+    // dispatch or a repeated Unicode page initialization check.
+    if (p.run.minimum == 1 && p.run.maximum == 1 && p.run.groups.empty()) {
+      auto limit = pos + std::min<size_t>(s.size() - pos, 64);
+      while (pos < limit && static_cast<unsigned char>(s[pos]) < 128) {
+        if (p.run.table[static_cast<unsigned char>(s[pos])]) {
+          size_t end = pos + 1;
+          while (end < limit && static_cast<unsigned char>(s[end]) < 128 &&
+                 p.run.table[static_cast<unsigned char>(s[end])])
+            ++end;
+          current.small[0] = s.substr(pos, 1);
+          cursor.ascii_remaining = end - pos - 1;
+          return;
+        }
+        ++pos;
+      }
+    }
+    current.small[0] =
+        p.run.search(p.alphabet.sets[p.run.set], s, pos, current.single);
     return;
   }
   if (cursor.columns) {
@@ -334,11 +441,6 @@ inline void Regex::advance(View s, size_t pos, Match& current,
     current.small[0] = p.word_alts->next(p.alphabet, s, pos, current.single);
     return;
   }
-  if (cursor.excluded) {
-    auto end = std::min(s.size(), s.find(char(p.excluded), pos));
-    current.small[0] = s.substr(pos, end - pos);
-    return;
-  }
   if (cursor.singles && pos < s.size()) {
     auto end = cursor.singles->next(s, pos, cursor.ascii_remaining);
     if (end != pos) {
@@ -347,6 +449,10 @@ inline void Regex::advance(View s, size_t pos, Match& current,
       return;
     }
   }
+  if (auto tokens = p.engine.get<detail::TokenDfa>();
+      tokens && current.large.empty() && !p.anchored &&
+      tokens->search(p.program, s, pos, current.small[0], current.single))
+    return;
   current = run(s, Mode::search, pos, cursor.scratch);
   // A fallback may use a large capture bank. Subsequent fast hits
   // must not inherit any slots from it.
@@ -361,7 +467,27 @@ inline void Regex::advance(View s, size_t pos, Match& current,
 inline std::optional<size_t> Regex::bulk_count(View input) const {
   const auto& p = *plan;
   if (p.byte_plan) return p.byte_plan->find_all(input).count();
+
+  if (input.size() <= 512 && p.columns) {
+    return p.columns->count(input);
+  }
+  if (p.lines.set >= 0)
+    return p.lines.count(input, [&](View line) { return p.accepts_line(line); });
   size_t total = 0;
+  // These scanners consume a nonempty, fixed number of scalars.
+  // Count directly from successive end positions without building Match.
+  if (p.mask || p.pair_width || p.last_ascii >= 0) {
+    size_t pos = 0;
+    while (pos < input.size() && input.size() - pos >= p.program.min_bytes) {
+      auto span = p.mask         ? p.mask->search(p.alphabet, input, pos)
+                  : p.pair_width ? p.fixed(input, pos)
+                                 : p.suffix(input, pos);
+      if (!span) break;
+      ++total;
+      pos = detail::match_end(input, *span);
+    }
+    return total;
+  }
   if (p.words.minimum) {
     p.words.each(input, 0, [&](size_t, size_t) {
       ++total;
@@ -369,6 +495,38 @@ inline std::optional<size_t> Regex::bulk_count(View input) const {
     });
     return total;
   }
+  if (p.run.set >= 0 && p.run.minimum == 1 && p.run.maximum == 1 &&
+      p.run.groups.empty()) {
+    p.run.scan_scalars(p.alphabet.sets[p.run.set], input, 0,
+                       [&](size_t, size_t) {
+                         ++total;
+                         return false;
+                       });
+    return total;
+  }
+  if (p.singles && input.size() <= 256 && p.singles->counter.reused()) {
+    auto& single = *p.singles;
+    std::call_once(single.once, [&] { single.build(p.program, p.alphabet); });
+    if (single.ids.empty()) return {};
+    char symbols[256];
+    size_t count = 0;
+    for (size_t i = 0; i < input.size();) {
+      int c = utf8::impl::scalar(input, i);
+      if (c < 0) return {};
+      symbols[count++] = char(single.ids[c]);
+    }
+    return single.counter.count(
+        p.program, View(symbols, count),
+        [&](int id, int c) { return single.classes[c].bits & (1u << id); });
+  }
+  // On ASCII input scalar boundaries and word assertions coincide with
+  // byte semantics. Never share these transitions with encoded scalar IDs.
+  if (p.ascii_counter && input.size() <= 256 && p.ascii_counter->reused() &&
+      std::all_of(input.begin(), input.end(),
+                  [](unsigned char c) { return c < 128; }))
+    return p.ascii_counter->count(p.program, input, [&](int id, int c) {
+      return p.alphabet.sets[id].ascii.has(c);
+    });
   // The single-scalar classifier guarantees progress and has no assertions.
   // Consume its entire ASCII batch without materializing individual matches.
   auto singles = p.single_scanner(input);

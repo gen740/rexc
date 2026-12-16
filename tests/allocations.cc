@@ -34,6 +34,11 @@ int main() {
       "()()()()()()()()()()()()()()()()(?<tail>a+)">;
   for (auto m : static_wide.find_all("aaa!aaa")) assert(m[33] == "aaa");
   assert(allocations == start);
+  auto anchored = rexc::bytes::compile("(?m)^([a-z]+)$");
+  assert(anchored);
+  start = allocations;
+  assert(anchored->search("1\ncat\n")[1] == "cat");
+  assert(allocations == start);
   auto direct = rexc::bytes::compile("ERROR-[0-9]{4}");
   assert(direct && direct->search("msg ERROR-1234"));
   assert(allocations - start == 1);  // shared ownership only
@@ -75,7 +80,17 @@ int main() {
     assert(count == 2);
   };
   scan();
+  auto fields =
+      rexc::bytes::compile("^([a-z]+);(b);(c);(d);(e);(f);(g);(h);(i);(j)$");
+  auto filtered = rexc::bytes::compile(R"((\s*)# *([a-z]+))");
+  assert(fields && filtered);
   auto before = allocations;
+  assert(!filtered->contains("a line without a comment"));
+  assert(!filtered->find_all("a line without a comment").count());
+  assert(fields->contains("a;b;c;d;e;f;g;h;i;j"));
+  auto wide_range = fields->find_all("a;b;c;d;e;f;g;h;i;j");
+  auto saved = *wide_range.begin();
+  assert(saved[10] == "j" && wide_range.count() == 1);
   assert(letters->find_all(long_input).count() > 0);
   assert(records_with_group->find_all("a://b bb://c").count() == 2);
   scan();
@@ -91,10 +106,12 @@ int main() {
   for (auto m : letters->find_all("abcabc")) spans += m.view().size();
   assert(spans == 12);
   assert(choices->search(long_input).view() == "Holms");
-  assert(rexc::bytes::regex<"Sherlock|Holms|Watson|Adler">.search(long_input).view() ==
-         "Holms");
+  assert(
+      rexc::bytes::regex<"Sherlock|Holms|Watson|Adler">.search(long_input).view() ==
+      "Holms");
   assert(ambiguous->search(long_input).view() == "abac");
-  assert(rexc::bytes::regex<"(?:ab|a)+c|ab">.search(long_input).view() == "abac");
+  assert(rexc::bytes::regex<"(?:ab|a)+c|ab">.search(long_input).view() ==
+         "abac");
   assert(rexc::bytes::regex<"[a-z]+ing">.search(long_input).view() == "singing");
   assert(rexc::bytes::regex<"Sher[a-z]+|Hol[a-z]+">.search(long_input).view() ==
          "Holms");

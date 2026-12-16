@@ -1,4 +1,5 @@
 #pragma once
+#include <optional>
 #include "../scan/scan_literal.hh"
 
 namespace rexc::detail {
@@ -84,6 +85,7 @@ struct Candidate {
 // has an assertion-free empty path. Capture saves do not affect existence.
 struct Separator {
   int byte = -1;
+  bool exact = false;
   Bits left, right;
   int loop = -1;
   char marker[8]{};
@@ -124,6 +126,13 @@ struct Separator {
       if (!tail && length) {
         right = p.sets[n.a];
         byte = static_cast<unsigned char>(marker[0]);
+        // Greedy, untagged runs on each side of a disjoint separator
+        // determine both endpoints without replaying the matcher.
+        if (length == 1 && p.names.size() == 1 && !left.has(byte)) {
+          int middle = Candidate::plus(p, p.entry);
+          exact = middle > 0 && p.code[middle].op == Op::byte &&
+                  Candidate::plus(p, p.code[middle].b) == 0;
+        }
         return;
       }
       Interval r(p.sets[n.a]);
@@ -150,9 +159,16 @@ struct Separator {
       }
       return false;
     }
+    size_t stop = 0;
+    return locate<false>(s, 0, stop).has_value();
+  }
+
+  template <bool Span>
+  std::optional<View> locate(View s, size_t start, size_t& stop) const {
+    if (s.size() - start < 3) return {};
 #ifdef REXC_DETAIL_NEON
     // Search positive blocks locally until both neighbors qualify.
-    size_t stop = 0;
+
     auto needle = vdupq_n_u8(byte);
     auto next = [&](size_t i) {
       while (i < s.size()) {
@@ -174,8 +190,10 @@ struct Separator {
       }
       return View::npos;
     };
+#else
+    (void)stop;
 #endif
-    for (size_t i = 1; i < s.size();) {
+    for (size_t i = start + 1; i < s.size();) {
 #ifdef REXC_DETAIL_NEON
       i = next(i);
 #else
@@ -183,11 +201,20 @@ struct Separator {
 #endif
       if (i == View::npos || i + 1 == s.size()) break;
       if (left.has(static_cast<unsigned char>(s[i - 1])) &&
-          right.has(static_cast<unsigned char>(s[i + 1])))
-        return true;
+          right.has(static_cast<unsigned char>(s[i + 1]))) {
+        if constexpr (!Span) return s.substr(i, 1);
+        auto first = i - 1;
+        while (first > start &&
+               left.has(static_cast<unsigned char>(s[first - 1])))
+          --first;
+        auto end = i + 2;
+        while (end < s.size() && right.has(static_cast<unsigned char>(s[end])))
+          ++end;
+        return s.substr(first, end - first);
+      }
       ++i;
     }
-    return false;
+    return {};
   }
 };
 

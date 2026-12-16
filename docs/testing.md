@@ -80,9 +80,14 @@ Select a row to see its pattern, expected counts and failures.
 | Runtime | [Warm search](benchmarks/full.html#scan) | [Pattern and JIT setup](benchmarks/full.html#compile) |
 | Static | [Precompiled search](benchmarks/full.html#search) | [Compiler CPU time](benchmarks/full.html#build) |
 
-The published run predates the public API migration. Current adapters split
-lines consistently, call `contains(line)` for grep and inspect optional
-captures. Rerun all engines together for a new comparison.
+The December 16 dynamic search run matched all 310 expected counts on
+each CPU. rexc was fastest on 274 workloads on ARM64 and 301 on x86-64.
+System load varied on ARM64, so treat that ranking as provisional.
+
+The dynamic runs use public APIs. All engines split grep input into lines.
+rexc uses `contains(line)` and checks optional captures individually.
+Compilation was measured separately and excludes work deferred to the first search. The static views
+retain measurements from before the API migration.
 
 [Timing and scoring](benchmarks/full.html#method) ·
 [Reproduction steps](../bench/rebar/README.md) ·

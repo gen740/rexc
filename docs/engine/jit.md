@@ -32,6 +32,9 @@ SIMD path in both modes.
   never changes permissions to accommodate another image.
 - **Dispatch.** `re->jit_status() == rexc::JitStatus::ready` reports whether native code is available.
   `rexc::diagnostics::code_size(*re)` reports emitted bytes, or zero without a JIT image.
+  Capture-free variable-width plans without a search window defer the native
+  full-match verifier until a full test needs it or a caller queries JIT
+  status. Copies share the result. Sampling code size does not trigger compilation.
   Fixed-width searches filter candidates before invoking the native check.
   Fixed-width captures use precomputed offsets. For deterministic sequences
   with disjoint loop exits and up to eight captures, a native verifier

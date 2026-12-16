@@ -74,7 +74,7 @@ summary{cursor:pointer;color:var(--accent);font-weight:600;padding:.7rem 0}
 <button id="build" data-view="build">Static compile time<small>310 workloads</small></button>
 </div>
 <p id="description"></p>
-<div class="flex"><small>Historical results · Measured before the switch to public APIs.</small><small id="host"></small></div>
+<div class="flex"><small id="adapter"></small><small id="host"></small></div>
 <div class="cards">
 <div>rexc validated<strong id="valid"></strong><small><span id="coverage"></span></small></div>
 <div>rexc fastest<strong id="wins"></strong><small><span id="winNote"></span></small></div>
@@ -124,12 +124,12 @@ Ties and cases with no valid result give no win. Speedup divides the fastest val
 <p><a href="https://github.com/BurntSushi/rebar/tree/{{REV}}/benchmarks/definitions">Rebar 463d00f</a> defines 271 searches, 38 compilations and one regex-redux pipeline. We excluded 50 diagnostics and kept <code>opt/backtrack</code>. The 21 sets use ordered alternation.</p>
 <p>We measured the other phase separately. Searches on the 38 compile cases use short validation texts. Regex-redux builds 15 patterns together, then runs the precompiled pipeline separately.</p></details>
 <details><summary>Timing, limits and first-use costs</summary>
-<p>Search and runtime compilation use seven samples per engine, with a {{TIMEOUT}} s total limit including validation and warm-up. Search excludes setup. Compilation includes JIT generation but excludes validation and teardown. Neither captures first-search costs such as building lazy DFA transitions.</p>
+<p>Search and runtime compilation use seven samples per engine, with a {{TIMEOUT}} s total limit including validation and warm-up. Search excludes setup. Compilation includes eager JIT work and excludes validation and teardown. Deferred JIT and lazy DFA setup during warm-up are outside both timings.</p>
 <p>Static builds use one CPU measurement per distinct C++20 translation unit at <code>-O3</code>, excluding linking. The limit is 60 s. Apple used six workers and Intel five, with a 3,500,000 KiB memory limit on Intel. Small differences may be noise.</p>
 <p>Static search measures the requested result. Constant capture counts and anchored suffixes can avoid reading most of the input, so time per call need not reflect streaming throughput.</p></details>
-<details><summary>Validation and differences from the current harness</summary>
+<details><summary>Validation and coverage</summary>
 <p>Failed builds, wrong counts, incompatible expectations and timeouts disqualify only that engine. Static builds must pass search validation. The 2× score requires a valid competitor. Aggregate counts cannot prove identical capture spans.</p>
-<p>The 15 December 2026 dynamic run used the <a href="https://github.com/gen740/rexc/blob/8ac3b43/bench/rebar/full.cc">callback adapter</a>. For grep without captures, rexc could scan across lines while peers searched each line. The current harness splits lines uniformly and uses public capture accessors. Static results come from a separate run.</p>
+<p>Both dynamic runs use the public API and split grep input into lines for every engine. All 310 warmed searches were measured together on each CPU. Runtime compilation and static results come from separate runs.</p>
 <p>ICU 76.1 verified Unicode 16.0 spans for <code>letters-one</code>, <code>letters-alt</code> and <code>wild/grapheme/codepoints</code>. CTRE 3.11.0 used its UTF-8 header and multiline mode for unanchored dot patterns without dot-all flags.</p></details>
 </main>
 <script>
@@ -141,7 +141,7 @@ const dynamic=['rexc','Rust regex','RE2','PCRE2-JIT'];
 const descriptions={
   build:'Compiler CPU time per C++ translation unit, excluding linking.',
   search:'Search with precompiled rexc and CTRE patterns.',
-  compile:'Runtime compilation including JIT generation, excluding validation.',
+  compile:'Runtime compilation including eager JIT work, excluding first use.',
   scan:'Search after warm-up, excluding compilation.'
 };
 let view='scan', engines=dynamic;
@@ -346,7 +346,12 @@ function buildDetails(ranked){
 }
 function render(){
   for(const id of ['arm','intel'])$(id).setAttribute('aria-pressed',String(id===arch));
-  $('host').textContent=arch==='arm'?'Apple M3 Max · Apple Clang 21':'Intel Core i9-9880H · GCC 16.2';
+  $('adapter').textContent=fixed()?'Historical static results · Earlier adapter':'Dynamic results · Public API';
+  const cpu=arch==='arm'?'Apple M3 Max':'Intel Core i9-9880H';
+  const compiler=arch==='intel'?'GCC 16.2':fixed()?'Apple Clang 21':'Clang 21.1.8';
+  const run=fixed()?'Separate static run':view==='scan'?'16 Dec 2026':'Separate compile run';
+  $('host').textContent=[cpu,compiler,run].join(' · ');
+  if(arch==='arm' && view==='scan') $('host').textContent+=' · Variable system load, provisional results';
   engines=fixed()?['rexc static','CTRE']:dynamic;
   for(const button of $('metrics').children)button.setAttribute('aria-pressed',String(button.dataset.view===view));
   const link=document.createElement('a');

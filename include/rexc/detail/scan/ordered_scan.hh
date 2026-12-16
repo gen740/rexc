@@ -1,5 +1,6 @@
 #pragma once
 #include "../engine/run.hh"
+#include "scan_class.hh"
 
 namespace rexc::detail {
 
@@ -13,6 +14,7 @@ struct OrderedScan {
   };
 
   std::vector<First> first;
+  ClassRun rejected;
   bool anchored = false, skip_run = false;
   bool word_start = false, leading_run = false;
   unsigned char starts[256]{};
@@ -80,6 +82,9 @@ struct OrderedScan {
         }
       }
     }
+    if (skip_run)
+      for (unsigned c = 0; c < 128; ++c)
+        if (!(starts[c] & 16)) rejected.masks[c & 15] |= 1u << (c >> 4);
     if (anchored && first[pc].loop) {
       leading_run = true;
       for (int i = 0; i < 128; ++i) {
@@ -97,6 +102,20 @@ struct OrderedScan {
     return !first[p.entry].empty;
   }
 
+  // A disjoint run must be followed by a member of its continuation
+  // set. Only reject wholly ASCII blocks. A high byte needs scalar decoding.
+  bool missing_continuation(View s) const {
+    if (!skip_run || s.empty()) return false;
+    s.remove_prefix(1);
+#if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_SSSE3) || \
+    defined(REXC_DETAIL_WASM)
+    if (s.size() >= 16) return rejected.vector_test(s);
+#endif
+    for (unsigned char c : s)
+      if (c >= 128 || (starts[c] & 16)) return false;
+    return true;
+  }
+
   bool possible(View s) const {
     if (!anchored || s.empty()) return true;
     unsigned c = static_cast<unsigned char>(s[0]);
@@ -111,7 +130,7 @@ struct OrderedScan {
     return starts[c] & 64;
   }
 
-  template <bool Ascii>
+  template <bool Ascii, bool Tagged = true>
   bool search(const Program& p, View s, size_t start, Capture* out) const {
     if (start > s.size() || s.size() - start < p.min_bytes ||
         (anchored && start))
@@ -163,13 +182,14 @@ struct OrderedScan {
       }
       size_t top = 0, i = start;
       int pc = p.entry;
-      std::fill_n(regs, 2 * p.names.size(), View::npos);
+      if constexpr (Tagged) std::fill_n(regs, 2 * p.names.size(), View::npos);
       for (;;) {
         if (!budget-- || top == std::size(stack)) return false;
         auto n = p.code[pc];
         switch (n.op) {
           case Op::accept:
             out[0] = s.substr(start, i - start);
+            if constexpr (!Tagged) return true;
             for (size_t j = 1; j < p.names.size(); ++j) {
               auto a = regs[j * 2], b = regs[j * 2 + 1];
               if (a <= b && b != View::npos)
@@ -179,6 +199,10 @@ struct OrderedScan {
             }
             return true;
           case Op::save:
+            if constexpr (!Tagged) {
+              pc = n.b;
+              continue;
+            }
             if (top) stack[top++] = {-1 - n.a, regs[n.a]};
             regs[n.a] = i;
             pc = n.b;

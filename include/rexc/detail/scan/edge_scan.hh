@@ -1,7 +1,7 @@
 #pragma once
 #include "../compiler/compiler.hh"
-#include "delimited.hh"
 #include "../engine/run.hh"
+#include "delimited.hh"
 
 namespace rexc::detail {
 
@@ -65,6 +65,49 @@ struct EdgeScan {
     upper = root.c;
     kind = records;
     return true;
+  }
+
+  enum Field : unsigned char { outside, lead, body, separator };
+
+  void classify(const Program& p, unsigned char* table) const {
+    for (unsigned i = 0; i < 256; ++i)
+      table[i] = p.sets[head].has(i)       ? lead
+                 : p.sets[tail].has(i)     ? body
+                 : p.sets[fallback].has(i) ? separator
+                                           : outside;
+  }
+
+  Capture record_search(const Program& p, View s, size_t pos,
+                        const unsigned char* table) const {
+    Interval leads(p.sets[head]);
+    auto field = [&](size_t i) {
+      return i < s.size() ? table[static_cast<unsigned char>(s[i])]
+                          : static_cast<unsigned char>(outside);
+    };
+    while (pos < s.size()) {
+      // Keep the vector skip for sparse records. The lookup table is
+      // faster once a candidate starts or the lead set has gaps.
+      if (leads.hi >= 0) {
+        pos = next_in(s, pos, leads);
+        if (pos == View::npos) break;
+      } else {
+        while (pos < s.size() && field(pos) != lead) ++pos;
+        if (pos == s.size()) break;
+      }
+      const auto start = pos;
+      size_t end = pos, count = 0;
+      do {
+        ++pos;
+        if (field(pos) != body) break;
+        do {
+          ++pos;
+        } while (field(pos) == body);
+        while (field(pos) == separator) ++pos;
+        end = pos;
+      } while (++count < upper && field(pos) == lead);
+      if (count >= lower) return s.substr(start, end - start);
+    }
+    return {};
   }
 
   constexpr void build(const auto& p) {
@@ -223,33 +266,6 @@ struct EdgeScan {
       if (end == View::npos) return {};
       auto begin = std::min(end, s.substr(0, end).find(char(head), start));
       return s.substr(begin, end + 1 - begin);
-    }
-    if (kind == records) {
-      auto in = [&](int id, size_t i) {
-        return i < s.size() && p.sets[id].has(static_cast<unsigned char>(s[i]));
-      };
-      Interval heads(p.sets[head]);
-      while (start < s.size()) {
-        if (heads.hi >= 0) {
-          start = next_in(s, start, heads);
-          if (start == View::npos) break;
-        } else
-          while (start < s.size() && !in(head, start)) ++start;
-        size_t i = start, end = start, count = 0;
-        while (count < upper && in(head, i)) {
-          ++i;
-          if (!in(tail, i)) break;
-          do {
-            ++i;
-          } while (in(tail, i));
-          while (in(fallback, i)) ++i;
-          ++count;
-          end = i;
-        }
-        if (count >= lower) return s.substr(start, end - start);
-        start = i;
-      }
-      return {};
     }
     if (kind == fallback_run) {
       size_t resume = start;

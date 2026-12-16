@@ -12,6 +12,12 @@ use the runtime compiler's per-class traversal to account for left and right
 context. Only the used entries go into the final arrays. The
 [runtime plan](../../include/rexc/detail/compiler/compiled.hh) owns the compiled program, search filters and native code.
 
+For dynamic byte patterns without word boundaries, a branching program of
+up to 64 instructions fits in one machine word. Each byte class selects the
+active instructions that can consume it. A shift advances adjacent successors,
+and explicit jumps handle the rest. Wider programs accumulate destinations
+per class and reuse the state ID for adjacent identical destinations.
+
 ## Allocation
 
 Static byte matching needs no heap allocation. Dynamic matches hold up to
@@ -20,12 +26,9 @@ For repeated byte searches, declare `rexc::bytes::Captures caps;` outside
 the loop and call `re->search(text, caps)`. Consume each borrowed result
 before reusing or destroying `caps`.
 
-The dynamic Thompson runner keeps 512 words of capture scratch on the stack
-(4 KiB on 64-bit systems). Larger banks and large-program worklists use
-heap storage. Apple Clang on ARM64 at `-O3 -fstack-usage` reported 4,576
-bytes for the simulation wrapper and 4,272 bytes for the separate execution
-frame. The old combined frame used 78,016 bytes. These figures exclude
-other callees such as the lazy cache.
+The compact Thompson runner keeps up to 512 words of capture scratch on
+the stack. The byte and Unicode worklist engines use up to 256 stack words
+when no reusable buffer fits. Larger worklists use heap storage.
 
 ## Byte plans
 

@@ -1,7 +1,7 @@
 #pragma once
-#include "chain.hh"
 #include "../scan/edge_scan.hh"
 #include "../scan/word_runs.hh"
+#include "chain.hh"
 
 namespace rexc::detail {
 
@@ -10,6 +10,18 @@ namespace rexc::detail {
 struct WordChoices {
   unsigned char group[limit]{};
   size_t minimum = limit;
+
+  // Only start at a word boundary or immediately after a complete hit.
+  Capture next(View text, size_t start, size_t& index) const {
+    Capture hit;
+    WordRuns::each(text.substr(start), minimum, [&](size_t at, size_t len) {
+      if (len >= limit || !group[len]) return false;
+      index = group[len];
+      hit = text.substr(start + at, len);
+      return true;
+    });
+    return hit;
+  }
 
   bool collect(const Program& p, int pc) {
     auto n = p.code[pc];

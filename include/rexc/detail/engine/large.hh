@@ -3,6 +3,7 @@
 #include <string>
 
 #include "../scan/dictionary.hh"
+#include "count_dfa.hh"
 #include "history.hh"
 #include "run.hh"
 #include "threads.hh"
@@ -13,6 +14,7 @@ namespace rexc::detail {
 // enters the closure once per input position. A saved tag restoration and a
 // deferred alternative each occupy one pair of words on the explicit stack.
 struct LargePlan : ThreadMachine {
+  mutable CountDfa counter;
   std::unique_ptr<Entry> entry;
   std::unique_ptr<Dictionary> dictionary;
   std::unique_ptr<History> history;

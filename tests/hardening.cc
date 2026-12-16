@@ -97,7 +97,9 @@ void bounds() {
     if (n.op == Op::save) n.a = 18;
   assert(!Tagged{}.build(p));
   Names names;
-  names.count = Names::capacity;
+  for (size_t i = 1; i < Names::capacity; ++i) names.push_back({});
+  assert(names.size() == Names::capacity &&
+         names.captures() == Names::capacity - 1);
   try {
     names.push_back({});
     std::abort();

@@ -212,7 +212,31 @@ unsigned mixed_choices() {
   return checks;
 }
 
+// Compare every transition, including rejecting rows and jumps across
+// word boundaries, against the independent per-column construction.
+static void compare_tables() {
+  using namespace rexc::detail;
+  for (int n : {1, 28, 29, 30, 31, 32, 33, 60, 90, 116}) {
+    auto repeat = "[0-9]{0," + std::to_string(n) + "}";
+    for (auto pattern : {"a" + repeat + "bc", "(ab|c)+" + repeat + "$",
+                         "^" + repeat + "(xyz|[a-z])*", repeat + "a?"}) {
+      Compiler compiler{pattern, true};
+      compiler.parse();
+      auto reference = compiler;
+      reference.dynamic = false;
+      auto a = compiler.finish();
+      auto b = reference.finish();
+      if (a.rows.empty() || a.rows.size() != b.rows.size() ||
+          a.classes != b.classes || a.edges != b.edges)
+        std::abort();
+      for (size_t i = 0; i < a.rows.size(); ++i)
+        if (a.rows[i].accept != b.rows[i].accept) std::abort();
+    }
+  }
+}
+
 int main() {
+  compare_tables();
   std::cout << mixed_choices() << " mixed choice checks passed\n";
   using namespace rexc::detail;
   std::mt19937 rng(242);
@@ -240,6 +264,31 @@ int main() {
     for (int i = 0; i < 50; i++) {
       std::string s;
       for (int j = rng() % 30; j > 0; --j) s += "abcc "[rng() % 5];
+      // A Boolean probe can stop before a greedy or higher-priority thread
+      // finishes. Compare existence and all range spans with the tagged VM.
+      size_t expected = 0, pos = 0;
+      auto range = native->find_all(s);
+      auto it = range.begin();
+      while (pos <= s.size()) {
+        Capture ref[33]{};
+        execute(p, s, Mode::search, pos, scratch.data(), ref);
+        if (!ref[0]) break;
+        if (it == range.end()) std::abort();
+        for (size_t g = 0; g < p.names.size(); ++g) {
+          auto v = (*it)[g];
+          if (v != ref[g] || (v && v->data() != ref[g]->data())) std::abort();
+        }
+        pos = next_offset(s, *ref[0]);
+        ++expected;
+        ++it;
+      }
+      if (it != range.end() || range.count() != expected ||
+          re->find_all(s).count() != expected ||
+          native->contains(s) != bool(expected) ||
+          re->contains(s) != bool(expected)) {
+        std::cerr << "Range mismatch " << pat << " on '" << s << "'\n";
+        return 1;
+      }
       for (auto mode : {Mode::search, Mode::prefix, Mode::full}) {
         size_t start = mode == Mode::search ? rng() % (s.size() + 1) : 0;
         Capture out[33]{};

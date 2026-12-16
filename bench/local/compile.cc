@@ -27,6 +27,11 @@ constexpr Case cases[] = {
     {"identifier", "[A-Za-z_][A-Za-z0-9_]*", "a123"},
     {"alternation",
      "WARN:|ERROR:|FATAL:|PANIC:|DENY:|RETRY:|TIMEOUT:|DROP:", "DROP:"},
+    {"bounded", R"(["'][^"']{0,30}[?!.]["'])", R"("OK!")"},
+    {"overlap", "[ -~]*ABCDEFGHIJKLMNOPQRSTUVWXYZ.*",
+     "xxABCDEFGHIJKLMNOPQRSTUVWXYZ"},
+    {"wide", "([a-z]+|[0-9]+):[^;]{0,72};", "item:42;"},
+    {"lines", "(?m)^.+$", "one line"},
     {"nested", "(ab|a)+[0-9]*", "aba123"}};
 
 }  // namespace
@@ -43,9 +48,20 @@ void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 
 int main() {
   using Clock = std::chrono::steady_clock;
-  std::cout << "case,median_ns,p25_ns,p75_ns,new_calls,code_bytes\n";
+  std::cout << "case,median_ns,p25_ns,p75_ns,new_calls,code_bytes,compile_"
+               "search_ns,compile_test_ns\n";
   for (auto c : cases) {
-    std::array<long long, 1001> times;
+    std::array<long long, 1001> times, search, test;
+    // Each first operation gets a fresh expression. Stop before destruction.
+    auto combined = [&](bool full) {
+      auto begin = Clock::now();
+      auto re = rexc::bytes::compile(c.pattern);
+      if (!re || !(full ? re->test(c.good) : bool(re->search(c.good))))
+        std::abort();
+      return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() -
+                                                                  begin)
+          .count();
+    };
     std::size_t alloc = 0, bytes = 0;
     for (int i = -32; i < int(times.size()); ++i) {
       auto before = calls;
@@ -55,12 +71,20 @@ int main() {
       alloc = calls - before;
       if (!re || !re->test(c.good) || re->test("")) return 1;
       bytes = rexc::diagnostics::code_size(*re);
-      if (i >= 0)
+      auto first_search = combined(false);
+      auto first_test = combined(true);
+      if (i >= 0) {
+        search[i] = first_search;
+        test[i] = first_test;
         times[i] = std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed)
                        .count();
+      }
     }
     std::sort(times.begin(), times.end());
+    std::sort(search.begin(), search.end());
+    std::sort(test.begin(), test.end());
     std::cout << c.name << ',' << times[500] << ',' << times[250] << ','
-              << times[750] << ',' << alloc << ',' << bytes << '\n';
+              << times[750] << ',' << alloc << ',' << bytes << ',' << search[500]
+              << ',' << test[500] << '\n';
   }
 }

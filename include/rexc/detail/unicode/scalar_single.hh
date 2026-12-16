@@ -1,4 +1,5 @@
 #pragma once
+#include "../engine/count_dfa.hh"
 #include "../scan/fixed_mask.hh"
 #include "unicode_set.hh"
 
@@ -30,6 +31,7 @@ struct ScalarSingle {
     Mask bits, longer;
   };
 
+  detail::CountDfa counter;
   std::once_flag once;
   std::vector<Class> classes;
   std::vector<unsigned char> ids;
@@ -96,8 +98,15 @@ struct ScalarSingle {
     if (exception < 128 && s.size() - pos >= 32 &&
         detail::FixedMask::ascii_block(s.data() + pos) &&
         (exception < 0 || !std::memchr(s.data() + pos, exception, 31))) {
-      // Consume the first lane now and leave the last for lookahead.
+      // Keep the last byte for lookahead. On long ASCII runs amortize
+      // the exception check over three more blocks, including lane 31.
       remaining = 30;
+      if (s.size() - pos >= 128 &&
+          detail::FixedMask::ascii_block(s.data() + pos + 32) &&
+          detail::FixedMask::ascii_block(s.data() + pos + 64) &&
+          detail::FixedMask::ascii_block(s.data() + pos + 96) &&
+          (exception < 0 || !std::memchr(s.data() + pos + 31, exception, 96)))
+        remaining = 126;
       return pos + 1;
     }
     auto end = pos;

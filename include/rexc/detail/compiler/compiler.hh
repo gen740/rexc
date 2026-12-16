@@ -591,6 +591,30 @@ struct Compiler {
       index[slot] = static_cast<std::uint16_t>(id);
       return int(id);
     };
+    // Lowering emits most consuming instructions immediately after their
+    // successor. Intersect a row with each column and shift all such PCs
+    // together. Only jumps to non-adjacent successors need a scatter.
+    std::uint64_t columns[256];
+    std::uint64_t jumps = 0;
+    const bool packed =
+        dynamic && !has_boundary && p.code.size() <= 64 && !p.straight;
+    if (packed) {
+      std::fill_n(columns, p.width, 0);
+      for (size_t j = 1; j < p.code.size(); ++j) {
+        auto n = p.code[j];
+        if (n.op != Op::byte) continue;
+        auto bit = std::uint64_t{1} << j;
+        if (n.b != int(j) - 1) jumps |= bit;
+        auto mask = p.sets[n.a];
+        for (int w = 0; w < 4; ++w) mask.words[w] &= boundaries.words[w];
+        for_each(mask, [&](int c) { columns[p.classes[c]] |= bit; });
+      }
+    }
+    std::vector<Bits> targets;
+    if (!has_boundary &&
+        (std::is_constant_evaluated() || (dynamic && !p.straight && !packed)))
+      targets.resize(p.width);
+    int dead = 0;
     size_t work = 0;
     for (size_t i = 0; !overflow && i < states.size(); ++i) {
       // Leave constexpr budget for freezing and matching. Branch-heavy
@@ -607,13 +631,36 @@ struct Compiler {
       for_each(states[i], [&](int j) {
         close(active, j, i == 0, false, false);
         if (has_boundary) close(crossing, j, i == 0, false, true);
-        close(final, j, i == 0, true, previous[i]);
+        if (has_anchor || has_boundary)
+          close(final, j, i == 0, true, previous[i]);
       });
-      p.rows.push_back({final.has(0)});
-      // At compile time visit only the classes accepted by each active
-      // instruction. Keep the original class order for state numbering.
-      if (std::is_constant_evaluated() && !has_boundary) {
-        Bits targets[256]{};
+      p.rows.push_back({(has_anchor || has_boundary ? final : active).has(0)});
+      if (packed) {
+        std::uint64_t last = 0;
+        int dest = 0;
+        for (int k = 0; k < p.width; ++k) {
+          auto hits = active.words[0] & columns[k];
+          if (!hits) {
+            if (!dead) dead = intern(Bits{}, false);
+            emit_edge(dead);
+            continue;
+          }
+          if (hits != last) {
+            Bits raw;
+            raw.words[0] = (hits & ~jumps) >> 1;
+            for (auto w = hits & jumps; w; w &= w - 1)
+              raw.set(p.code[std::countr_zero(w)].b);
+            dest = intern(raw, false);
+            last = hits;
+          }
+          emit_edge(dest);
+        }
+        continue;
+      }
+      // Transpose wider rows once, visiting only the classes accepted
+      // by each active instruction. Preserve class order for state IDs.
+      if (!targets.empty()) {
+        if (i) std::fill(targets.begin(), targets.end(), Bits{});
         for_each(active, [&](int j) {
           auto n = p.code[j];
           if (n.op != Op::byte) return;
@@ -621,7 +668,12 @@ struct Compiler {
           for (int w = 0; w < 4; ++w) mask.words[w] &= boundaries.words[w];
           for_each(mask, [&](int c) { targets[p.classes[c]].set(n.b); });
         });
-        for (int k = 0; k < p.width; ++k) emit_edge(intern(targets[k], false));
+        int dest = 0;
+        for (int k = 0; k < p.width; ++k) {
+          if (!k || targets[k] != targets[k - 1])
+            dest = intern(targets[k], false);
+          emit_edge(dest);
+        }
         continue;
       }
       for (int k = 0; k < p.width; ++k) {
