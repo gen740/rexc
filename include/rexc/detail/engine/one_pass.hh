@@ -122,10 +122,15 @@ struct OnePass {
       f.status = 2;
       return true;
     };
-    for (int i = 1; i <= p.entry - int(whole); ++i)
+    // A leading star emits the split before its body. Instructions beyond
+    // entry still need lookahead, including splits after a consuming edge.
+    const int end = int(p.code.size());
+    for (int i = 1; i < end; ++i) {
+      if (whole && i == p.entry) continue;  // The caller handles the anchor.
       if (!visit(visit, i)) return false;
+    }
     runs.resize(p.code.size());
-    for (int i = 1; i < p.entry; ++i) accelerate(p, i);
+    for (int i = 1; i < end; ++i) accelerate(p, i);
     if (jit && whole && !speculative) native = Tagged::anchored(p, false);
     return true;
   }

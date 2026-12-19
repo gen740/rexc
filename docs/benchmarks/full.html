@@ -149,7 +149,7 @@ Select a workload for its pattern and validation results. Filters affect only th
 <tr><td>Dynamic · other phase</td><td><a href="complement.csv" download>ARM64 ↓</a></td><td><a href="x86-complement.csv" download>x86-64 ↓</a></td></tr>
 <tr><td>Static · both phases</td><td><a href="static-time.csv" download>ARM64 ↓</a></td><td><a href="x86-static-time.csv" download>x86-64 ↓</a></td></tr>
 </tbody></table></div>
-<p><a href="rounds.zip" download>Runtime logs and schedule (ZIP) ↓</a> · <a href="full-cases.csv">Inputs and counts</a> · <a href="https://github.com/gen740/rexc/tree/main/bench#full-rebar-comparison">Run locally</a></p>
+<p><a href="rounds.zip" download>Runtime logs and schedule (ZIP) ↓</a> · <a href="full-cases.csv">Inputs and counts</a> · <a href="https://github.com/gen740/rexc/tree/78cd296d371758b4376c8309fdf234a958758ce8">Measured runtime revision 78cd296</a> · <a href="https://github.com/gen740/rexc/tree/main/bench#full-rebar-comparison">Run locally</a></p>
 <details><summary>Which inputs did we use?</summary>
 <p><a href="https://github.com/BurntSushi/rebar/tree/463d00f31887e84c38467805b9e3122c314b9521/benchmarks/definitions">Rebar 463d00f</a> defines 271 searches, 38 compilations and one regex-redux pipeline. We excluded 50 diagnostics and kept <code>opt/backtrack</code>. The 21 sets use ordered alternation.</p>
 <p>Searches on the 38 compile cases use the supplied validation texts. Regex-redux builds 15 patterns together, then runs the precompiled pipeline separately.</p></details>

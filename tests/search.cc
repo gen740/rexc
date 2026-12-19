@@ -79,6 +79,12 @@ void compare_range(const std::string& text) {
 // Compare accelerated searches with the unfiltered ordered closure.
 // Check offsets explicitly because equal text can occur at multiple starts.
 void search_plans() {
+  // A leading lazy star can enter a greedy split after its first byte.
+  // The capture must cover all four a's, even with another valid split.
+  compare<R"(((?i:a)+[^b]\d*|(?:a|ab){1,3}(?i:a){0})*?b{1,3})">("aaaababb!123",
+                                                                0);
+  for (size_t start = 0; start <= 5; ++start)
+    compare<"(a+a)*?b">("aaaab", start);
   // The compact compiler retains independent optional splits and provides
   // an oracle for the dynamic shared-exit lowering of wide greedy bounds.
   for (View pattern :
@@ -87,7 +93,8 @@ void search_plans() {
         "(a){1,34}?ab", "(?:a-?){0,34}a!", "((?:ab|a)+){2,9}?b",
         "(?:(a*)*?){8}b", "(?:(a|aa)?){0,10}a!", "(?:()){8,9}a",
         "(?:a{0}){8,9}a", "(?:(a+)()){8}a!", "(?:aa|a){7,8}b",
-        "(?:(a+?){2}){8}a!", "(?:a(?:b|a?)){2,8}b"}) {
+        "(?:(a+?){2}){8}a!", "(?:a(?:b|a?)){2,8}b", "(a+a)*?b",
+        "(a+[^b]|a)*?b{1,3}"}) {
     Compiler reference{pattern};
     reference.parse();
     auto re = rexc::bytes::compile(pattern);
