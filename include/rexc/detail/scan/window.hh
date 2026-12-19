@@ -14,8 +14,8 @@ struct Window {
 
   constexpr Window() = default;
 
-  constexpr explicit Window(const auto& p) {
-    if (p.code.size() > limit || p.straight ||
+  constexpr explicit Window(const auto& p, bool fixed = false) {
+    if (p.code.size() > limit || (p.straight && !fixed) ||
         p.names.size() > std::size(tags) / 2 || p.names.size() <= 1)
       return;
     auto entry = p.entry;

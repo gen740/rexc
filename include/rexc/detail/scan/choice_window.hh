@@ -1,7 +1,7 @@
 #pragma once
 #include "../engine/run.hh"
-#include "scan_alternatives.hh"
 #include "../engine/sequence.hh"
+#include "scan_alternatives.hh"
 
 namespace rexc::detail {
 
@@ -42,6 +42,28 @@ struct ChoiceWindow {
     // No optional or repeated tail is admitted into this fixed window.
     if (!words.count || words.extended) return false;
     return true;
+  }
+
+  // Try the greedy prefix widths in descending order, then use source
+  // priority within a width. A shorter literal can win a prefix match
+  // even when only a later branch can satisfy the full match.
+  bool anchored(View text, bool full, Capture* out) const {
+    size_t end = 0;
+    while (end < maximum && end < text.size() &&
+           lead.has(static_cast<unsigned char>(text[end])))
+      ++end;
+    if (end < minimum) return false;
+    for (;;) {
+      if (auto tail = words.anchored(text.substr(end), full)) {
+        if (out) {
+          out[0] = text.substr(0, end + tail->size());
+          out[1] = tail;
+        }
+        return true;
+      }
+      if (end == minimum) return false;
+      --end;
+    }
   }
 
   void search(View text, size_t start, Capture* out) const {

@@ -2,9 +2,9 @@
 #undef NDEBUG
 #endif
 #include <cassert>
-#include <hosq/format/json/simple_reader.hh>
-#include <hosq/hosq.hh>
-#include <rexc/rexc.hh>
+#include <hosq/document.hh>
+#include <hosq/format/json/reader.hh>
+#include <rexc/static.hh>
 
 using namespace hosq;
 using Code =
@@ -14,9 +14,9 @@ using Code =
          encode::value>;
 
 int main() {
-  Code code;
-  auto good = hosq::detail::parse_value<json::SimpleReader>(code, R"("JP")");
-  assert(!good);
-  auto bad = hosq::detail::parse_value<json::SimpleReader>(code, R"("jP")");
-  assert(bad);
+  Document<Code> code;
+  code.assign(R"("JP")");
+  assert(!parse<json::Reader<>>(code));
+  code.assign(R"("jP")");
+  assert(parse<json::Reader<>>(code));
 }

@@ -1,5 +1,6 @@
 #pragma once
 #include <atomic>
+#include <cassert>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -12,9 +13,11 @@
 #include "../jit/hot.hh"
 #include "../jit/jit.hh"
 #include "../jit/tagged.hh"
+#include "../scan/direct_literal.hh"
 #include "../scan/edge_scan.hh"
 #include "../scan/fixed_pair.hh"
 #include "../scan/scan_alternatives.hh"
+#include "../scan/scan_cursor.hh"
 #include "../scan/suffix.hh"
 #include "../scan/window.hh"
 #include "../scan/word_runs.hh"
@@ -38,12 +41,14 @@ struct Compiled : Bounds {
     lines,
     end_run,
     window,
+    choice,
     general
   };
   Probe probe;
   enum class RangeStart : unsigned char {
     normal,
     fixed_boundary,
+    suffix,
     short_pair,
     dictionary,
     short_literal,
@@ -64,17 +69,50 @@ struct Compiled : Bounds {
   mutable std::atomic<bool> pending_native{false};
 #endif
 
-  // Only full tests need the general Boolean verifier. Search windows
-  // and straight-line plans use eager code and never race its publication.
+  // Full tests and status queries may request a deferred verifier.
+  // Independent search plans never read it during publication.
   const Native& verifier() const {
 #ifdef REXC_DETAIL_NATIVE
     if (pending_native.load(std::memory_order_acquire))
       std::call_once(native_once, [&] {
-        native.build(program, direct);
+        if (auto& full = engine.full_program(program); &full != &program) {
+          native.build(full, direct);
+        } else if (compact || (window.length && program.straight)) {
+          native.build_predicates(program);
+        } else if (program.rows.empty() && !direct.active) {
+          // Complete span scanners need no subset table. Construct one
+          // privately for the first full test, without mutating the
+          // program shared by concurrent searches.
+          Compiler compiler{View{}, true};
+          compiler.p = program;
+          compiler.p.width = 0;
+          // The copied graph needs the same end-of-input closure and
+          // word context as an eagerly determinized program.
+          for (auto n : program.code) {
+            compiler.has_boundary |= n.op == Op::boundary;
+            if (n.op == Op::begin || n.op == Op::end) {
+              compiler.has_anchor = true;
+              compiler.line_anchors |= n.a != 0;
+            }
+          }
+          native.build(compiler.finish(), direct);
+        } else {
+          native.build(program, direct);
+        }
         pending_native.store(false, std::memory_order_release);
       });
 #endif
     return native;
+  }
+
+  // The anchored path has one predicate per byte. Omit save nodes
+  // from the walk and reuse the class scanner's otherwise idle storage.
+  bool linear_prefix(View s) const {
+    if (s.size() < window.length) return false;
+    for (size_t i = 0; i < window.length; ++i)
+      if (!program.sets[classes[i]].has(static_cast<unsigned char>(s[i])))
+        return false;
+    return true;
   }
 
   size_t native_size() const {
@@ -90,33 +128,27 @@ struct Compiled : Bounds {
   // can reject a subject before the search machinery runs.
   size_t anchored_width = 0;
   int initial = -1;
-#ifdef REXC_DETAIL_AVX2
-  int prefix_band = -1;
-
-  // If the first 25 bytes share their high three bits, every match
-  // starting in [i,i+55] must intersect [i+24,i+55] in that band.
-  // Stop at the first possible block and let the usual filter verify it.
-  static size_t skip_bands(View s, size_t i, size_t last, int band) {
-    auto mask = _mm256_set1_epi8(char(0xe0)),
-         want = _mm256_set1_epi8(char(band));
-    for (; last - i >= 224; i += 224) {
-      auto eq = [&](size_t offset) {
-        auto v = _mm256_loadu_si256(
-            reinterpret_cast<const __m256i*>(s.data() + i + 24 + offset));
-        return _mm256_cmpeq_epi8(_mm256_and_si256(v, mask), want);
-      };
-      auto block = _mm256_or_si256(_mm256_or_si256(eq(0), eq(56)),
-                                   _mm256_or_si256(eq(112), eq(168)));
-      if (_mm256_movemask_epi8(block)) break;
-    }
-    return i;
-  }
-#endif
   SearchEngine engine;
   Prefilter prefilter;
   std::unique_ptr<OnePass> one_pass;
   std::unique_ptr<FixedPair> fixed_pair;
-  std::unique_ptr<CaptureChain> chain;
+
+  struct AnchoredChain : CaptureChain {
+    std::unique_ptr<Tagged> native;
+
+    // Tags belong to the invocation, so concurrent calls share only code.
+    bool match(View s, size_t count, Capture* out, bool full = false) const {
+      if (!native) return CaptureChain::match(s, count, out);
+      size_t tags[inline_tags];
+      if (!native->k(s, native->tables, tags) || (full && tags[1] != s.size()))
+        return false;
+      for (size_t i = 0; i < count; ++i)
+        out[i] = s.substr(tags[2 * i], tags[2 * i + 1] - tags[2 * i]);
+      return true;
+    }
+  };
+
+  std::unique_ptr<AnchoredChain> chain;
   std::unique_ptr<WordChoices> word_choices;
   SparseColumn sparse;
 
@@ -130,135 +162,31 @@ struct Compiled : Bounds {
                                (initial >= 0 && text.front() != char(initial))));
   }
 
-  // Non-empty capture-free plans can advance an iterator by replacing
-  // only its whole-match span.
-  struct Scan {
-    enum class Literal { plain, pair, triple, frequent_triple, folded_triple };
-    enum class Class { byte_class, counted, run };
-    enum class Multi { choices, keyed };
-    enum class Anchored { ending, context, fixed_tail };
-    enum class Direct { masked, fields, edge };
+  ScanKind scan = ScanKind::general;
+  bool compact = false;
+  unsigned char ending_literals = 0;
 
-    std::variant<std::monostate, Literal, Class, Multi, Anchored, Direct> kernel;
+  void match_end(View text, bool search, size_t start, Capture* out) const {
+    sequence.end_run.match(program, text, search, start, out,
+                           View(literal.bytes, ending_literals));
+  }
 
-    bool general() const { return kernel.index() == 0; }
-
-    template <class T>
-    bool is(T value) const {
-      auto k = std::get_if<T>(&kernel);
-      return k && *k == value;
-    }
-
-    bool paired() const { return is(Literal::pair) || is(Anchored::context); }
-
-    bool triple() const {
-      auto k = std::get_if<Literal>(&kernel);
-      return k && *k != Literal::plain && *k != Literal::pair;
-    }
-  } scan;
-
-  bool periodic = false, compact = false;
   size_t empty_after = 0;
-  char literal[64]{};
+  DirectLiteral literal;
   unsigned char classes[256]{};
-
-#if defined(REXC_DETAIL_AVX2) || defined(REXC_DETAIL_NEON)
-  // X+ Y+ literal optionally followed by Y+ X+. Each boundary is
-  // determined by disjoint classes. A rejected suffix cannot hide a
-  // later match, so resume at the next literal, including overlaps.
-  size_t word_size = 0;
-  bool trailing = false;
-
-  void build_context() {
-    auto c = sequence.candidate;
-    if (!sequence.valid || program.names.size() != 1 || c.second < 0 ||
-        c.byte < 0)
-      return;
-    int second = Candidate::plus(program, program.entry);
-    int pc = Candidate::plus(program, second);
-    size_t n = 0;
-    while (pc && Candidate::plus(program, pc) < 0) {
-      auto inst = program.code[pc];
-      if (inst.op != Op::byte || n >= sizeof(literal)) return;
-      Interval r(program.sets[inst.a]);
-      if (r.lo != r.hi) return;
-      literal[n++] = char(r.lo);
-      pc = inst.b;
-    }
-    if (n < 2) return;
-    if (pc) {
-      if (program.code[pc].a != c.second) return;
-      pc = Candidate::plus(program, pc);
-      if (!pc || program.code[pc].a != c.first ||
-          Candidate::plus(program, pc) != 0)
-        return;
-      trailing = true;
-    }
-    for (int i = 0; i < 256; ++i)
-      classes[i] =
-          program.sets[c.first].has(i) | (program.sets[c.second].has(i) << 1);
-    word_size = n;
-    scan.kernel = Scan::Anchored::context;
-  }
-
-  Capture paired(View s, size_t start, LiteralCursor& cursor) const {
-    if (start >= s.size()) return {};
-    View word(literal, word_size);
-#ifdef REXC_DETAIL_AVX2
-    if (scan.is(Scan::Literal::pair)) {
-      auto pos = cursor.pair(s, start, word, filter.gap);
-      if (pos == View::npos) return {};
-      return s.substr(pos, word_size);
-    }
-#else
-    (void)cursor;
-#endif
-    auto type = [&](size_t i) {
-      return classes[static_cast<unsigned char>(s[i])];
-    };
-    size_t scan = start;
-    while (s.size() - scan >= word_size + 2) {
-#ifdef REXC_DETAIL_AVX2
-      auto pos = cursor.pair(s, scan + 2, word, word_size - 1);
-#else
-      auto pos = scan_pair<false>(s, scan + 2, s.size() - word_size,
-                                  word.front(), word.back(), word_size - 1);
-      if (pos != View::npos && s.substr(pos, word_size) != word) {
-        scan = pos - 1;
-        continue;
-      }
-#endif
-      if (pos == View::npos) break;
-      scan = pos - 1;
-      size_t first = pos, end = pos + word_size;
-      if (type(first - 1) != 2) continue;
-      do {
-        --first;
-      } while (first > start && type(first - 1) == 2);
-      if (first == start || type(first - 1) != 1) continue;
-      do {
-        --first;
-      } while (first > start && type(first - 1) == 1);
-      if (trailing) {
-        if (end == s.size() || type(end) != 2) continue;
-        do {
-          ++end;
-        } while (end < s.size() && type(end) == 2);
-        if (end == s.size() || type(end) != 1) continue;
-        do {
-          ++end;
-        } while (end < s.size() && type(end) == 1);
-      }
-      return s.substr(first, end - first);
-    }
-    return {};
-  }
-#endif
 
   size_t run_max = 0;
 
   Capture counted(View s, Mode mode, size_t start) const {
     auto minimum = program.min_bytes;
+    if (whole_search) {
+      if (start || s.size() < minimum || s.size() > run_max) return {};
+#if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_SSSE3) || \
+    defined(REXC_DETAIL_WASM)
+      if (minimum >= 16 && run.vector_test(s)) return s;
+#endif
+      mode = Mode::full;
+    }
     if (mode == Mode::full && s.size() > run_max) return {};
     while (start <= s.size() && s.size() - start >= minimum) {
       if (mode == Mode::search && minimum >= 4) {
@@ -286,269 +214,137 @@ struct Compiled : Bounds {
   }
 
   Capture scan_simple(View s, size_t start) const {
+    LiteralCursor cursor;
+    return scan_simple<false>(s, start, cursor);
+  }
+
+  // One-shot searches and iteration share the same kernel selection.
+  // Only resumed scans can reuse a lane mask or skip a known separator.
+  template <bool Resume>
+  Capture scan_simple(View s, size_t start, LiteralCursor& cursor) const {
     if (start >= s.size()) return {};
+    switch (scan) {
+      case ScanKind::general:
+        assert(false && "general plan needs a verifier");
+        return {};
+      case ScanKind::context:
 #if defined(REXC_DETAIL_AVX2) || defined(REXC_DETAIL_NEON)
-    if (scan.paired()) {
-      LiteralCursor cursor;
-      return paired(s, start, cursor);
-    }
+        return literal.context(s, start, cursor, classes);
+#else
+        return {};
 #endif
-    if (scan.is(Scan::Literal::folded_triple)) {
-      LiteralCursor cursor;
-      auto at = cursor.next<true>(s, start, literal);
-      if (at == View::npos) return {};
-      return s.substr(at, 3);
-    }
-    if (auto k = std::get_if<Scan::Class>(&scan.kernel)) {
-      if (*k == Scan::Class::counted) return counted(s, Mode::search, start);
-      if (*k == Scan::Class::run) {
+      case ScanKind::pair: {
+#ifdef REXC_DETAIL_AVX2
+        View word(literal.bytes, direct.length);
+        auto pos = cursor.pair(s, start, word, filter.gap);
+        if (pos != View::npos) return s.substr(pos, word.size());
+#endif
+        return {};
+      }
+      case ScanKind::triple:
+      case ScanKind::frequent_triple:
+        if constexpr (!Resume) return literal_search(s, start);
+        [[fallthrough]];
+      case ScanKind::folded_triple: {
+        auto at = scan == ScanKind::folded_triple
+                      ? cursor.next<true>(s, start, literal.bytes)
+                      : cursor.next(s, start, literal.bytes);
+        if (at == View::npos) return {};
+        return s.substr(at, 3);
+      }
+      case ScanKind::plain:
+        return literal_search(s, start);
+      case ScanKind::counted:
+        return counted(s, Mode::search, start);
+      case ScanKind::run: {
+#ifdef REXC_DETAIL_AVX2
+        if constexpr (Resume) {
+          if (run.head >= 0 && program.minimum == 1) {
+            struct RunMask {
+              const unsigned char* masks;
+              const Bits& members;
+
+              bool has(unsigned char c) const { return members.has(c); }
+            };
+
+            auto hit =
+                cursor.run(s, start, RunMask{run.masks, program.sets[run.tail]});
+            if (hit.empty()) return {};
+            return hit;
+          }
+        }
+#endif
         Capture result;
         scan_run(program, s, Mode::search, start, &result);
         return result;
       }
-      auto pos = run.locate(program, s, start);
-      if (pos != View::npos) return s.substr(pos, 1);
-      return {};
-    }
-    if (auto k = std::get_if<Scan::Multi>(&scan.kernel)) {
-      if (*k == Scan::Multi::keyed)
-        return engine.get<KeyChoices>()->search(program, s, start);
-      auto hit = alternatives.search(s, start);
-      if (hit.empty()) return {};
-      return hit;
-    }
-    if (scan.is(Scan::Anchored::ending)) {
-      LiteralCursor cursor;
-      return suffix.ending(program, s, start, cursor, classes);
-    }
-    if (scan.is(Scan::Anchored::fixed_tail)) {
-      // A trailing singleton fixes the start one byte earlier.
-      for (size_t i = start + 1; i < s.size(); ++i) {
-        i = s.find(char(filter.byte), i);
-        if (i == View::npos) break;
-        if (classes[static_cast<unsigned char>(s[i - 1])])
-          return s.substr(i - 1, 2);
+      case ScanKind::byte_class: {
+        auto pos = run.locate(program, s, start);
+        if (pos == View::npos) return {};
+        return s.substr(pos, 1);
       }
-      return {};
+      case ScanKind::keyed:
+        if (fixed_pair)
+          return fixed_pair->search(program, classes, s.substr(start));
+        return engine.get<KeyChoices>()->search(program, s, start);
+      case ScanKind::choices: {
+        auto hit = alternatives.search(s, start);
+        if (hit.empty()) return {};
+        return hit;
+      }
+      case ScanKind::ending:
+        if (suffix.length != 3) {
+          auto hit = suffix.search(program, s, start, &cursor);
+          return hit.empty() ? Capture{} : Capture(hit);
+        }
+        return suffix.ending(program, s, start, cursor, classes);
+      case ScanKind::fixed_tail: {
+        // The singleton fixes the start. Bits 0 and 1 describe the
+        // first predicate and the intervening repeated class.
+        if (s.size() - start < program.length) return {};
+        for (size_t i = start + filter.offset; i < s.size(); ++i) {
+          i = cursor.delimiter<false>(s, i, filter.byte);
+          if (i == View::npos) break;
+          const auto first = i - filter.offset;
+          if (!(classes[static_cast<unsigned char>(s[first])] & 1)) continue;
+          auto j = first + 1;
+          while (j < i && (classes[static_cast<unsigned char>(s[j])] & 2)) ++j;
+          if (j == i) return s.substr(first, program.length);
+        }
+        return {};
+      }
+      case ScanKind::masked:
+        return engine.get<FixedMask>()->search(s, start);
+      case ScanKind::edge:
+        if (edge.kind == EdgeScan::separated) {
+          // A [^B]* B | B. A closing delimiter is a complete match on
+          // its own. An opening delimiter consumes through the next B.
+          auto pos = cursor.delimiter<true>(s, start, edge.head, edge.tail);
+          if (pos == View::npos) return {};
+          if (s[pos] == char(edge.tail)) return s.substr(pos, 1);
+          auto end = s.find(char(edge.tail), pos + 1);
+          if (end == View::npos) return {};
+          return s.substr(pos, end + 1 - pos);
+        }
+        if constexpr (Resume) {
+          if (edge.kind == EdgeScan::fallback_run)
+            return edge.greedy(program, s, start, cursor.resume);
+        }
+        if (edge.kind == EdgeScan::records)
+          return edge.record_search(program, s, start, classes);
+        return edge.search(program, s, start);
+      case ScanKind::fields: {
+        auto hit = delimited.search(program, s, start, classes);
+        if (hit.empty()) return {};
+        return hit;
+      }
     }
-    if (scan.is(Scan::Direct::masked))
-      return engine.get<FixedMask>()->search(s, start);
-    if (scan.is(Scan::Direct::edge)) {
-      if (edge.kind == EdgeScan::records)
-        return edge.record_search(program, s, start, classes);
-      return edge.search(program, s, start);
-    }
-    if (scan.is(Scan::Direct::fields)) {
-      auto hit = delimited.search(program, s, start, classes);
-      if (hit.empty()) return {};
-      return hit;
-    }
-    return literal_search(s, start);
+    return {};
   }
 
   Capture literal_search(View s, size_t start) const {
-    auto n = direct.length;
-#if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_AVX2)
-    // In a short tail, a dense leading byte can cause one comparison
-    // per lane. Test the opposite end before comparing the whole literal.
-    constexpr size_t lanes = Alternatives::PrefixFilter::width;
-    if (n > 1 && n < 16 && s.size() - start <= 2 * lanes &&
-        s[start] == literal[0]) {
-      if (n > s.size() - start) return {};
-      const auto last = s.size() - n;
-      for (; start <= last; ++start) {
-        if (s[start + n - 1] == literal[n - 1] &&
-            s.substr(start, n) == View(literal, n))
-          return s.substr(start, n);
-      }
-      return {};
-    }
-#endif
-#if defined(REXC_DETAIL_AVX2)
-    if (s.size() - start <= 64 && s.size() - start >= 32 && n <= 32) {
-      auto p = s.data() + start;
-      auto len = s.size() - start;
-      auto scan = [&](size_t i) {
-        return unsigned(_mm256_movemask_epi8(_mm256_cmpeq_epi8(
-            _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p + i)),
-            _mm256_set1_epi8(literal[0]))));
-      };
-      if (n == 1) {
-        if (auto lo = scan(0)) return s.substr(start + std::countr_zero(lo), 1);
-        if (auto hi = scan(len - 32))
-          return s.substr(s.size() - 32 + std::countr_zero(hi), 1);
-        return {};
-      }
-      // The final vector ends exactly at the boundary. OR removes
-      // duplicate candidate positions in the overlapping lanes.
-      auto bits =
-          std::uint64_t(scan(0)) | (std::uint64_t(scan(len - 32)) << (len - 32));
-      while (bits) {
-        size_t i = std::countr_zero(bits);
-
-        if (i > len - n) break;
-        if (n >= 16) {
-          auto same = [&](size_t j) {
-            return _mm_movemask_epi8(_mm_cmpeq_epi8(
-                _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + i + j)),
-                _mm_loadu_si128(reinterpret_cast<const __m128i*>(literal + j))));
-          };
-          if ((same(0) & same(n - 16)) == 65535) return s.substr(start + i, n);
-        } else if (s.substr(start + i, n) == View(literal, n))
-          return s.substr(start + i, n);
-        bits &= bits - 1;
-      }
-      return {};
-    }
-#endif
-    if (n == 1) {
-#if defined(REXC_DETAIL_SSE2)
-      auto len = s.size() - start;
-      if (len < 16) {
-        for (size_t i = start; i < s.size(); ++i)
-          if (s[i] == literal[0]) return s.substr(i, 1);
-        return {};
-      }
-      if (len < 32) {
-        auto scan = [&](size_t i) {
-          return unsigned(_mm_movemask_epi8(_mm_cmpeq_epi8(
-              _mm_loadu_si128(reinterpret_cast<const __m128i*>(s.data() + i)),
-              _mm_set1_epi8(literal[0]))));
-        };
-        auto hits = scan(start) | (scan(s.size() - 16) << (len - 16));
-        if (hits) return s.substr(start + std::countr_zero(hits), 1);
-        return {};
-      }
-#endif
-      auto pos = s.find(literal[0], start);
-      if (pos != View::npos) return s.substr(pos, 1);
-      return {};
-    }
-    if (n > s.size() - start) return {};
-    auto last = s.size() - n;
-    View needle(literal, n);
-    if (periodic && last - start >= 63 && literal[0] >= 'A' &&
-        literal[0] <= 'Z') {
-      // Continue with a single byte while probes are sparse. Dense
-      // candidates switch to the periodic filter at the first untested start.
-      size_t probes = 0, origin = start;
-      while (start <= last) {
-        auto at = sparse_byte(s.substr(0, last + 1), start, literal[0]);
-        if (at == View::npos) return {};
-        if (s[at + 1] == literal[1] && s.substr(at, n) == needle)
-          return s.substr(at, n);
-        start = at + 1;
-        if (++probes > 8 + (start - origin) / 512) break;
-      }
-      if (start > last) return {};
-    }
-    if (periodic && last - start >= 63) {
-      start = periodic_prefix(s, start, last, needle);
-      if (start == View::npos) return {};
-    }
-#ifdef REXC_DETAIL_AVX2
-    // Three- and four-byte scalar leads benefit from a selective interior
-    // pair. Two-byte leads keep the existing byte-band skip.
-    if (n > 8 && static_cast<unsigned char>(literal[0]) >= 224 &&
-        filter.offset && filter.gap && last - start >= 64) {
-      for (; start <= last; ++start) {
-        auto i = scan_pair<false>(s, start + filter.offset, last + filter.offset,
-                                  filter.byte, filter.second, filter.gap);
-        if (i == View::npos) break;
-        start = i - filter.offset;
-        if (s.substr(start, n) == needle) return s.substr(start, n);
-      }
-      return {};
-    }
-    if (prefix_band >= 0 && last - start >= 4096)
-      start = skip_bands(s, start, last, prefix_band);
-#endif
-#if defined(REXC_DETAIL_NEON)
-    if (n >= 16 && last - start <= 48) {
-      auto p = s.data();
-      // Filter by the final byte, then verify each bounded candidate.
-      auto c = vdupq_n_u8(literal[n - 1]);
-      while (start <= last && last - start >= 15) {
-        auto v =
-            vld1q_u8(reinterpret_cast<const std::uint8_t*>(p + start + n - 1));
-        auto eq = vceqq_u8(v, c);
-        auto bits =
-            vget_lane_u64(
-                vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(eq), 4)),
-                0) &
-            0x1111111111111111ULL;
-        while (bits) {
-          size_t i = start + std::countr_zero(bits) / 4;
-          if (s.substr(i, n) == needle) return s.substr(i, n);
-          bits &= bits - 1;
-        }
-        start += 16;
-      }
-      for (; start <= last; ++start)
-        if (p[start + n - 1] == literal[n - 1] && s.substr(start, n) == needle)
-          return s.substr(start, n);
-      return {};
-    }
-    if (n >= 16 && last - start >= 128) {
-      // Preserve subject alignment unless the needle begins with a run.
-      // In that case the final byte can reject the entire run in one scan.
-      size_t probe = literal[0] == literal[1] ? n - 1 : 0;
-      start = sparse_byte(s.substr(probe, last + 1), start, literal[probe]);
-      if (start == View::npos) return {};
-      if (n <= 32) {
-        // Two overlapping vectors cover the candidate without an external
-        // comparison call. The candidate range bounds both loads.
-        auto difference = [&](size_t j) {
-          return veorq_u8(
-              vld1q_u8(
-                  reinterpret_cast<const std::uint8_t*>(s.data() + start + j)),
-              vld1q_u8(reinterpret_cast<const std::uint8_t*>(literal + j)));
-        };
-        if (!vmaxvq_u8(vorrq_u8(difference(0), difference(n - 16))))
-          return s.substr(start, n);
-      } else if (s.substr(start, n) == needle)
-        return s.substr(start, n);
-      ++start;
-    }
-    // For common three-letter words use both alignments of the first
-    // halfword. The outer pair alone admits too many false positives.
-    if (scan.is(Scan::Literal::frequent_triple) && last - start >= 64) {
-      // Check adjacent pairs at even and odd starts. Only load the
-      // third stream when one of the two-byte predicates survives.
-      auto pair =
-          vdupq_n_u16(unsigned(literal[0]) | (unsigned(literal[1]) << 8));
-      auto test = [&](const std::uint8_t* ptr) {
-        return vceqq_u16(vreinterpretq_u16_u8(vld1q_u8(ptr)), pair);
-      };
-      for (; last - start >= 63; start += 64) {
-        auto p = reinterpret_cast<const std::uint8_t*>(s.data() + start);
-        auto mask = [&](size_t i) {
-          return vorrq_u16(test(p + i), test(p + i + 1));
-        };
-        auto lo = vorrq_u16(mask(0), mask(16)),
-             hi = vorrq_u16(mask(32), mask(48));
-        if (vmaxvq_u16(vorrq_u16(lo, hi))) {
-          for (size_t i = start; i < start + 64; ++i)
-            if (s[i] == literal[0] && s[i + 1] == literal[1] &&
-                s[i + 2] == literal[2])
-              return s.substr(i, 3);
-        }
-        if (last - start == 63) return {};
-      }
-    }
-#endif
-    for (; start <= last; ++start) {
-      start = filter.next(s, start, last);
-      if (start == View::npos) break;
-      auto candidate = s.substr(start, n);
-      if (n == 3) {
-        if (candidate[0] == literal[0] && candidate[1] == literal[1] &&
-            candidate[2] == literal[2])
-          return candidate;
-      } else if (candidate == needle)
-        return candidate;
-    }
-    return {};
+    return literal.search(s, start, direct.length, filter,
+                          scan == ScanKind::frequent_triple);
   }
 
   Alternatives alternatives;
@@ -559,7 +355,7 @@ struct Compiled : Bounds {
   Separator separator;
   Suffix suffix;
   EdgeScan edge;
-  std::array<size_t, 18> offsets{};
+  std::array<size_t, inline_tags> offsets{};
 
   std::unique_ptr<LargePlan> large;
   std::unique_ptr<Tagged> tagged;
@@ -585,11 +381,11 @@ struct Compiled : Bounds {
   void simulate_threads(View s, Mode mode, size_t start, Capture* out,
                         std::vector<size_t>* reuse,
                         const LazySearch::Resume* resume) const {
-    size_t words = 4 * program.code.size() * program.names.size();
+    size_t words = bank_words(program.code.size(), program.names.size());
     size_t small[512];
     std::vector<size_t> local;
     auto scratch = small;
-    if (words > 512) {
+    if (words > std::size(small)) {
       auto& storage = reuse ? *reuse : local;
       storage.resize(words);
       scratch = storage.data();
@@ -661,14 +457,14 @@ struct Compiled : Bounds {
       return false;
     plan.prepare();
     alternatives = plan;
-    scan.kernel = Scan::Multi::choices;
+    scan = ScanKind::choices;
     program.min_bytes = minimum;
     return true;
   }
 
   explicit Compiled(View s, bool native_enabled) {
     compile(s, native_enabled);
-    if (edge.kind == EdgeScan::records && scan.is(Scan::Direct::edge))
+    if (edge.kind == EdgeScan::records && scan == ScanKind::edge)
       edge.classify(program, classes);
     probe = select_probe();
     range_start = select_range_start();
@@ -678,11 +474,14 @@ struct Compiled : Bounds {
     if (direct.active && (direct.begin || direct.end) && !direct.run &&
         direct.length && program.names.size() == 1)
       return RangeStart::fixed;
+    if (scan == ScanKind::edge &&
+        (edge.kind == EdgeScan::fixed || edge.kind == EdgeScan::anchored))
+      return RangeStart::suffix;
     if (whole_search) return RangeStart::whole;
-    if (compact) return RangeStart::compact;
+    if (compact && scan == ScanKind::general) return RangeStart::compact;
     if (program.names.size() == 1 && probe == Probe::simple) {
-      if (scan.is(Scan::Class::byte_class)) return RangeStart::short_class;
-      if (scan.is(Scan::Literal::plain) && direct.length)
+      if (scan == ScanKind::byte_class) return RangeStart::short_class;
+      if (scan == ScanKind::plain && direct.length)
         return RangeStart::short_literal;
     }
     if (chain && chain->boundary && chain->optional == View::npos &&
@@ -693,7 +492,7 @@ struct Compiled : Bounds {
       if (width && width == program.min_bytes) return RangeStart::fixed_boundary;
     }
     if (probe == Probe::dictionary) return RangeStart::dictionary;
-    if (fixed_pair && fixed_pair->length == 1 && scan.general())
+    if (fixed_pair && fixed_pair->length == 1 && scan == ScanKind::general)
       return RangeStart::short_pair;
     if (probe == Probe::branch) return RangeStart::branch;
     if (probe == Probe::ordered && prefilter.required.byte >= 0)
@@ -703,7 +502,7 @@ struct Compiled : Bounds {
 
   Probe select_probe() const {
     if (separator.byte >= 0) return Probe::separator;
-    if (!scan.general()) return Probe::simple;
+    if (scan != ScanKind::general) return Probe::simple;
     if (direct.active || verify_fixed) return Probe::direct;
     if (large && large->dictionary) return Probe::dictionary;
     if (large && !large->failure.empty()) return Probe::literal;
@@ -713,9 +512,27 @@ struct Compiled : Bounds {
     if (chain) return Probe::chain;
     if (one_pass && one_pass->anchored) return Probe::one_pass;
     if (whole_search && !large) return Probe::whole;
+    if (engine.get<ChoiceWindow>()) return Probe::choice;
     if (engine.get<BranchFilter>()) return Probe::branch;
     if (engine.get<OrderedScan>()) return Probe::ordered;
     return Probe::general;
+  }
+
+  bool try_direct(View s) {
+    Compiler cursor{s, true};
+    if (!direct.parse(cursor, filter, offsets)) {
+      filter = {};
+      return false;
+    }
+    program.names = cursor.p.names;
+    program.length = direct.length;
+    if (direct.begin && direct.length) {
+      anchored_width = direct.length;
+      if (!filter.offset) initial = filter.byte;
+    }
+    scan = literal.prepare(direct, filter, program.names.size());
+    save_names(s);
+    return true;
   }
 
   void compile(View s, bool native_enabled) {
@@ -735,78 +552,55 @@ struct Compiled : Bounds {
       }
     }
     if (literal_list(s)) return;
-    Compiler cursor{s, true};
-    if (direct.parse(cursor, filter, offsets)) {
-      program.names = cursor.p.names;
-      program.length = direct.length;
-      if (direct.begin && direct.length) {
-        anchored_width = direct.length;
-        if (!filter.offset) initial = filter.byte;
-      }
-      if (direct.length && !direct.begin && !direct.end && !direct.run &&
-          program.names.size() == 1) {
-        scan.kernel = Scan::Literal::plain;
-        for (size_t i = 0; i < direct.length; ++i) {
-          auto r = direct.ranges[i];
-          if (r.lo != r.hi) {
-            scan.kernel = std::monostate{};
-            break;
-          }
-          literal[i] = char(r.lo);
-        }
-        if (scan.is(Scan::Literal::plain)) {
-          filter.prefer_rare(View(literal, direct.length));
-          periodic = direct.length >= 7 && literal[0] != literal[1] &&
-                     std::equal(literal, literal + 5, literal + 2);
-#if defined(REXC_DETAIL_AVX2)
-          if (direct.length >= 25 &&
-              std::all_of(literal + 1, literal + 25, [&](char c) {
-                return ((c ^ literal[0]) & 0xe0) == 0;
-              }))
-            prefix_band = literal[0] & 0xe0;
-          if (direct.length >= 3 && literal[0] >= 'A' && literal[0] <= 'Z' &&
-              literal[1] >= 'a' && literal[1] <= 'z' && filter.gap &&
-              !filter.offset) {
-            word_size = direct.length;
-            scan.kernel = Scan::Literal::pair;
-          }
+    // An unescaped trailing word boundary needs context. Avoid a
+    // speculative parse, leaving ambiguous backslashes to the parser.
+    const bool boundary =
+        s.ends_with(R"(\b)") && (s.size() == 2 || s[s.size() - 3] != '\\');
+    if (!boundary && try_direct(s)) {
+#ifdef REXC_DETAIL_NATIVE
+      // Literal and class scanners already know the exact span. Only a
+      // full test or an explicit JIT query needs executable memory.
+      if (scan != ScanKind::general || direct.run || !direct.length)
+        pending_native.store(native_enabled, std::memory_order_relaxed);
+      else if (native_enabled)
+        native.build(program, direct);
 #endif
-          if (direct.length == 3 && literal[0] >= 'a' && literal[0] <= 'z')
-            scan.kernel = Scan::Literal::triple;
-#if defined(REXC_DETAIL_NEON)
-          if (scan.is(Scan::Literal::triple) && letter_rank(literal[0]) >= 20 &&
-              letter_rank(literal[1]) >= 20 && letter_rank(literal[2]) >= 20)
-            scan.kernel = Scan::Literal::frequent_triple;
-#endif
-        }
-      }
-      save_names(s);
-      if (native_enabled) native.build(program, direct);
       return;
     }
-    filter = {};
     Compiler parser{s, true};
+    std::optional<Compiler::SetCache> sets;
+    // A long literal run can contribute one predicate per source byte.
+    // Switch to hashing before linear deduplication dominates lowering.
+    if (s.size() >= 24) parser.cache = &sets.emplace();
     parser.parse_tree();
-    auto root = parser.tree[parser.root];
-    if (root.op == Op::repeat && root.b > 0 && root.c >= root.b &&
-        parser.tree[root.a].op == Op::byte) {
-      // Keep the same expansion limit as the instruction compiler.
-      parser.check(size_t(2 * root.c - root.b) < Compiler::dynamic_limit,
-                   "expanded program too large");
+    if (auto repeat = parser.counted_repeat(1)) {
       program = std::move(parser.p);
-      program.min_bytes = root.b;
-      auto& set = program.sets[parser.tree[root.a].a];
-      if (root.b >= 32)
+      program.min_bytes = repeat->minimum;
+      auto& set = program.sets[repeat->set];
+      if (repeat->minimum >= (repeat->whole ? 16u : 32u))
         for (int i = 0; i < 128; ++i)
           if (set.has(i)) run.masks[i & 15] |= 1 << (i >> 4);
-      for (int i = 0; i < 256; ++i) classes[i] = set.has(i);
-      run_max = root.c;
-      scan.kernel = Scan::Class::counted;
+      run_max = repeat->maximum;
+      if (repeat->whole) {
+        whole_search = true;
+        anchored_width = repeat->minimum;
+        maximum_width = run_max;
+      }
+      select_class(ScanKind::counted, set);
       if (native_enabled) native.build(program, direct);
       return;
     }
     parser.lower_tree();
     empty_after = parser.empty_after;
+    // A nonempty greedy class run has one maximal span at every start.
+    // ClassRun retains the SIMD verifier without building a DFA.
+    if (parser.p.run_set >= 0 && parser.p.minimum) {
+      program = std::move(parser.p);
+      run = ClassRun(program);
+      scan = ScanKind::run;
+      if (native_enabled) plan_native();
+      return;
+    }
     // Short straight predicates with a selective literal already have
     // a bounded direct verifier. A DFA duplicates the same byte checks.
     if (parser.p.straight && parser.p.names.size() == 1 &&
@@ -823,25 +617,196 @@ struct Compiled : Bounds {
         return;
       }
     }
+    // Untagged straight predicates prove both bounds. The JIT checks
+    // the same sets as the portable verifier, without a transition table.
+    if (parser.p.straight && parser.p.names.size() == 1 && parser.p.length &&
+        parser.p.length <= 127 && parser.p.code.size() == parser.p.length + 1) {
+      program = std::move(parser.p);
+      compact = true;
+      plan_table(false);
+      if (native_enabled) {
+#ifdef REXC_DETAIL_NATIVE
+        if (scan == ScanKind::byte_class || scan == ScanKind::fixed_tail)
+          pending_native.store(true, std::memory_order_relaxed);
+        else
+#endif
+        {
+          native.build_predicates(program);
+          verify_fixed = native.get() != nullptr;
+        }
+      }
+      return;
+    }
+    // A fixed suffix at the absolute end has a single candidate. The
+    // edge scanner can also recover a preceding greedy class run.
+    if (parser.has_anchor && !parser.line_anchors &&
+        parser.p.names.size() == 1 &&
+        (parser.p.straight || parser.p.code[parser.p.entry].op == Op::alt)) {
+      EdgeScan candidate;
+      candidate.build(parser.p);
+      if (candidate.kind == EdgeScan::fixed ||
+          candidate.kind == EdgeScan::anchored) {
+        program = std::move(parser.p);
+        edge = candidate;
+        scan = ScanKind::edge;
+#ifdef REXC_DETAIL_NATIVE
+        pending_native.store(native_enabled, std::memory_order_relaxed);
+#endif
+        return;
+      }
+    }
+    if (parser.has_anchor && !parser.line_anchors && parser.p.straight &&
+        parser.p.names.size() > 1 && parser.p.length <= 127 &&
+        parser.p.sets.size() <= 256 &&
+        parser.p.code[parser.p.entry].op == Op::begin) {
+      Window fixed(parser.p, true);
+      if (fixed.length) {
+        program = std::move(parser.p);
+        window = fixed;
+        int offset = 0;
+        for (int pc = program.entry; pc; pc = program.code[pc].b) {
+          auto n = program.code[pc];
+          if (n.op == Op::byte)
+            classes[offset++] = static_cast<unsigned char>(n.a);
+        }
+        anchored_width = window.length;
+        if (!window.filter.offset) initial = window.filter.byte;
+#ifdef REXC_DETAIL_NATIVE
+        pending_native.store(native_enabled, std::memory_order_relaxed);
+#endif
+        save_names(s);
+        return;
+      }
+    }
+    if (parser.has_anchor && !parser.line_anchors && !parser.p.straight) {
+      auto& ending = sequence.end_run;
+      ending.build(parser.p);
+      if (ending.length) {
+        program = std::move(parser.p);
+        // Coalesce the literal suffix of the fixed part. The end run
+        // and the ordinary literal scanner never use this storage together.
+        if (size_t(ending.length) <= sizeof(literal.bytes)) {
+          for (int pc = ending.first; program.code[pc].op == Op::byte;
+               pc = program.code[pc].b) {
+            Interval r(program.sets[program.code[pc].a]);
+            if (r.lo != r.hi)
+              ending_literals = 0;
+            else
+              literal.bytes[ending_literals++] = char(r.lo);
+          }
+        }
+        if (ending.first != program.entry) {
+          whole_search = program.names.size() == 1;
+          anchored_width = ending.length;
+          Interval range(program.sets[program.code[ending.first].a]);
+          if (range.lo == range.hi) initial = range.lo;
+        }
+        save_names(s);
+        return;
+      }
+    }
+    if (parser.has_boundary && parser.p.min_bytes && plan_boundary(parser.p)) {
+      program = std::move(parser.p);
+#ifdef REXC_DETAIL_NATIVE
+      pending_native.store(native_enabled, std::memory_order_relaxed);
+#endif
+      save_names(s);
+      return;
+    }
+#ifdef REXC_DETAIL_NATIVE
+    if (native_enabled && plan_anchored(parser.p)) {
+      program = std::move(parser.p);
+      save_names(s);
+      return;
+    }
+#endif
     if (plan_choices(parser.p)) {
       program = std::move(parser.p);
+      if (program.names.size() > 1) save_names(s);
       return;
     }
     const Analysis facts(parser.p);
     const Planner planner{facts};
+    if (!facts.captured && !parser.line_anchors && facts.compact &&
+        parser.p.min_bytes && facts.splits &&
+        (!parser.has_anchor || facts.head.op == Op::alt) &&
+        plan_delimited(parser.p, facts)) {
+      program = std::move(parser.p);
+      if (native_enabled) plan_native();
+      return;
+    }
     static_cast<Bounds&>(*this) = facts.bounds;
     prefilter.first = facts.first;
     prefilter.second = facts.second;
     bool chunks = parser.p.names.size() == 1 && edge.chunks(parser);
     const auto& graph = parser.p;
+    // A sequence with disjoint run exits and a proven delimiter has
+    // its own bounded search, prefix and capture paths. Only test() may
+    // need a separate Boolean table.
+    if (!chunks && facts.compact && facts.cyclic && !parser.has_anchor &&
+        !parser.has_boundary && graph.names.size() <= inline_slots &&
+        !facts.lazy && engine.empty()) {
+      Sequence plan(graph);
+      if (plan.valid && (plan.separated.right || (plan.candidate.first >= 0 &&
+                                                  plan.candidate.byte >= 0))) {
+        program = std::move(parser.p);
+        sequence = plan;
+        save_names(s);
+        plan_table(native_enabled);
+        return;
+      }
+    }
+    if (!chunks && !parser.has_anchor && !parser.has_boundary &&
+        engine.empty() && planner.prefer_lazy_pair(graph)) {
+      program = std::move(parser.p);
+      engine.defer(/*full=*/true);
+#ifdef REXC_DETAIL_NATIVE
+      pending_native.store(native_enabled, std::memory_order_relaxed);
+#endif
+      return;
+    }
     if (engine.empty() && planner.prefer_ordered(parser.has_boundary))
       planner.ordered(engine, graph, [&](int id) { return graph.sets[id]; });
+#ifdef REXC_DETAIL_NATIVE
+    // A bounded whole match can reject impossible widths immediately.
+    // For lazy cycles, retain the DFA while all possible split paths
+    // fit in the span extractor. Wider graphs already use ordered search.
+    if (native_enabled && !chunks && engine.empty() && facts.captured &&
+        facts.compact && graph.names.size() <= inline_slots && !graph.straight &&
+        (maximum_width != View::npos ||
+         (facts.cyclic && facts.lazy && facts.splits >= SpanPlan::threads &&
+          graph.min_bytes && !parser.has_anchor && !parser.has_boundary))) {
+      if (maximum_width != View::npos) anchored_width = graph.min_bytes;
+      program = std::move(parser.p);
+      save_names(s);
+      plan_search(planner, parser.has_boundary, parser.has_anchor, chunks,
+                  native_enabled);
+      plan_table(native_enabled);
+      return;
+    }
+    // The lazy walker only needs the byte partition. A full transition
+    // table can be much larger than the graph for a loop with a long
+    // literal suffix. Leave that table to the full-test verifier.
+    if (native_enabled && !chunks && engine.empty() && !facts.captured &&
+        !parser.has_anchor && !parser.has_boundary && facts.compact &&
+        facts.cyclic && facts.head.op == Op::byte &&
+        (graph.length + 2) * facts.columns > limit) {
+      int reps[256];
+      parser.classify(reps);
+      if (graph.width <= 64) {
+        program = std::move(parser.p);
+        plan_table(true);
+        return;
+      }
+      parser.p.width = 0;
+    }
+#endif
     // finish() appends DFA rows and columns, preserving the lowered
     // instruction and predicate indices used by the verifier.
     program = (planner.prefer_tagged(graph) || engine.get<OrderedScan>())
                   ? std::move(parser.p)
                   : parser.finish();
-    if (chunks && scan.general()) scan.kernel = Scan::Direct::edge;
+    if (chunks && scan == ScanKind::general) scan = ScanKind::edge;
     save_names(s);
     plan_search(planner, parser.has_boundary, parser.has_anchor, chunks,
                 native_enabled);
@@ -853,10 +818,16 @@ struct Compiled : Bounds {
     plan_table(native_enabled);
   }
 
-  // Complete verifiers need neither graph analysis nor a separate
-  // batch scanner for fixed-width pairs. Reuse partial key analysis
-  // for a search-only plan if no literal list applies.
+  // Prefer a batch scanner for plain literals and fixed pairs. Keyed
+  // branches already verify every prefix, gap and tail in priority order,
+  // so they need no second automaton for full and prefix matches.
   bool plan_choices(const Program& p) {
+    if (p.names.size() == 2 && p.code[p.entry].op != Op::save) {
+      ChoiceWindow w;
+      if (!w.build(p)) return false;
+      engine.set(std::make_unique<ChoiceWindow>(std::move(w)));
+      return true;
+    }
     if (p.names.size() != 1 || p.code[p.entry].op != Op::alt) return false;
     KeyChoices plan;
     const bool keyed = plan.collect(p, p.entry) && plan.within_budget();
@@ -867,15 +838,15 @@ struct Compiled : Bounds {
       if (pair.build(p, classes)) fixed_pair = std::make_unique<FixedPair>(pair);
       alternatives = Alternatives(p);
       if (alternatives.count) {
-        scan.kernel = Scan::Multi::choices;
+        scan = ScanKind::choices;
         return true;
       }
     }
     if (!keyed) return false;
     plan.refine(p);
-    scan.kernel = Scan::Multi::keyed;
+    scan = ScanKind::keyed;
     engine.set(std::make_unique<KeyChoices>(plan));
-    return complete;
+    return true;
   }
 
   void plan_search(const Planner& planner, bool boundary, bool anchor,
@@ -888,42 +859,29 @@ struct Compiled : Bounds {
         one_pass = std::make_unique<OnePass>(std::move(plan));
     }
     if ((!one_pass || !one_pass->native) && program.names.size() > 1 &&
-        program.names.size() <= 9) {
+        program.names.size() <= inline_slots) {
       auto first = program.code[program.entry];
       if (first.op == Op::begin) {
-        CaptureChain plan;
+        AnchoredChain plan;
         if (plan.build(program))
-          chain = std::make_unique<CaptureChain>(std::move(plan));
-      } else if (first.op == Op::boundary && !first.a &&
-                 program.code.size() <= limit) {
-        WordChoices plan;
-        if (plan.collect(program, first.b))
-          word_choices = std::make_unique<WordChoices>(plan);
+          chain = std::make_unique<AnchoredChain>(std::move(plan));
       }
     }
     planner.select(
         engine, program, boundary, [&](int id) { return program.sets[id]; },
         [&]() -> const auto& { return program.sets; }, false);
     universal = SpanPlan::universal(program);
-    if (engine.empty() && facts.compact && program.names.size() <= 9 &&
-        program.code[facts.entry].op == Op::alt &&
-        (facts.captured || !alternatives.count)) {
+    if (engine.empty() && (facts.captured || !alternatives.count)) {
       BranchFilter plan;
-      if (plan.collect(program, facts.entry)) {
-        plan.prepare(program);
+      if (plan.build(program, facts.entry)) {
+        if (program.min_bytes > 16) plan.prepare_run(program);
         engine.set(std::make_unique<BranchFilter>(plan));
       }
     }
     if (engine.empty() && !one_pass && facts.captured && !program.straight)
       prefilter.build(program);
-    if (engine.empty() && !one_pass && program.names.size() == 2 &&
-        program.code[program.entry].op != Op::save) {
-      ChoiceWindow w;
-      if (w.build(program))
-        engine.set(std::make_unique<ChoiceWindow>(std::move(w)));
-    }
     bool prefix_pair = false;
-    if (facts.alternatives() && scan.general() && engine.empty()) {
+    if (facts.alternatives() && scan == ScanKind::general && engine.empty()) {
       TripleKeys pair;
       prefix_pair = pair.add(program, facts.head.a, 0) &&
                     pair.add(program, facts.head.b, 1);
@@ -949,123 +907,231 @@ struct Compiled : Bounds {
       planner.ordered(engine, program, [&](int id) { return program.sets[id]; });
   }
 
+  void select_class(ScanKind kind, const Bits& set) {
+    set.expand(classes);
+    scan = kind;
+  }
+
+  void plan_sequence() {
+    if (!sequence.valid) sequence = Sequence(program);
+    separator.build(program);
+#if defined(REXC_DETAIL_AVX2) || defined(REXC_DETAIL_NEON)
+    if (literal.build_context(program, sequence, classes))
+      scan = ScanKind::context;
+#endif
+    if (sequence.valid) return;
+
+    suffix = Suffix(program);
+    if (suffix.length) {
+      if (suffix.length == 3)
+        select_class(ScanKind::ending, program.sets[suffix.body]);
+      return;
+    }
+    window = Window(program);
+    if (window.anchored && window.length) {
+      anchored_width = window.length;
+      if (!window.filter.offset) initial = window.filter.byte;
+    }
+    if (!window.length && program.names.size() > 1) {
+      SpanPlan plan(program);
+      if (plan.kind != SpanPlan::fallback)
+        spans = std::make_unique<SpanPlan>(plan);
+    }
+    delimited = Delimited(program);
+    if (delimited.length && delimited.rest >= 0)
+      select_class(ScanKind::fields, program.sets[delimited.rest]);
+  }
+
+  void plan_straight() {
+    sparse.build(program);
+    filter = fixed_filter(program);
+    if (program.names.size() == 1 && program.code.size() == 4 &&
+        program.length == 3 && filter.fold) {
+      size_t n = 0;
+      for (int pc = program.entry; pc; pc = program.code[pc].b) {
+        Starts pair(program.sets[program.code[pc].a]);
+        if (pair.a < 'A' || pair.a > 'Z' || pair.b != pair.a + 32) break;
+        literal.bytes[n++] = char(pair.b);
+      }
+      if (n == 3) scan = ScanKind::folded_triple;
+    }
+    if (program.length >= 4 && program.length <= 64 && filter.byte < 0 &&
+        scan == ScanKind::general && engine.empty() &&
+        program.names.size() == 1) {
+      auto plan = std::make_unique<FixedMask>();
+      if (plan->build(program, [&](int id) { return program.sets[id]; }, 256)) {
+        engine.set(std::move(plan));
+        scan = ScanKind::masked;
+      }
+    }
+    auto first = program.code[program.entry];
+    if (compact && program.length >= 2 && filter.byte >= 0 &&
+        filter.offset == program.length - 1 && !filter.fold) {
+      const auto middle = program.code[first.b].a;
+      int pc = first.b;
+      while (program.code[pc].b && program.code[pc].a == middle)
+        pc = program.code[pc].b;
+      if (!program.code[pc].b) {
+        for (int i = 0; i < 256; ++i)
+          classes[i] =
+              program.sets[first.a].has(i) | (program.sets[middle].has(i) << 1);
+        scan = ScanKind::fixed_tail;
+      }
+    }
+    if (program.names.size() <= offsets.size() / 2) {
+      offsets.fill(View::npos);
+      size_t pos = 0;
+      for (int pc = program.entry; pc; pc = program.code[pc].b) {
+        auto n = program.code[pc];
+        if (n.op == Op::byte) ++pos;
+        if (n.op == Op::save) {
+          if (!valid_tag(n.a, program.names.size()))
+            throw Error{0, "invalid fixed tag"};
+          offsets[n.a] = pos;
+        }
+      }
+    }
+  }
+
+  bool plan_edge(const Program& p) {
+    EdgeScan candidate;
+    candidate.build(p);
+    if (!candidate.complete()) return false;
+    edge = candidate;
+    scan = ScanKind::edge;
+    return true;
+  }
+
+  // These scans prove both endpoints. Their first hit is also the
+  // longest possible match at that start, so no full DFA is needed.
+  [[gnu::noinline]] bool plan_delimited(const Program& p,
+                                        const Analysis& facts) {
+    if (facts.head.op == Op::alt) return plan_edge(p);
+    if (facts.head.op != Op::byte || facts.cyclic) return false;
+    Suffix candidate(p);
+    if (!candidate.length || candidate.head < 0) return false;
+    suffix = candidate;
+    scan = ScanKind::ending;
+    if (suffix.length == 3) select_class(scan, p.sets[suffix.body]);
+    return true;
+  }
+
+  bool complete_scan() const {
+    return edge.complete() || (suffix.length && suffix.head >= 0);
+  }
+
+  Capture anchored_scan(View text, bool full) const {
+    if (suffix.length) {
+      // Only the first bounded field can start at zero.
+      auto bound = suffix.maximum + suffix.length + 2;
+      if (full && text.size() > bound) return {};
+      text = text.substr(0, bound);
+    }
+    auto hit = scan_simple(text, 0);
+    if (!hit || hit->data() != text.data() ||
+        (full && hit->size() != text.size()))
+      return {};
+    return hit;
+  }
+
+  // A complete word delimited by two boundaries identifies its winning
+  // branch by length. An anchored chain can test the boundary at a fixed
+  // offset. Neither search needs to determinize the capture graph.
+  [[gnu::noinline]] bool plan_boundary(const Program& p) {
+    auto head = p.code[p.entry];
+    // A complete word scan proves both endpoints directly. Recognize it
+    // before building the split, width and capture analysis for other plans.
+    if (head.op == Op::boundary && p.names.size() == 1 && p.code.size() <= limit)
+      return plan_edge(p);
+    if (head.op == Op::boundary && !head.a && p.names.size() > 1 &&
+        p.names.size() <= inline_slots && p.code.size() <= limit) {
+      WordChoices words;
+      if (!words.collect(p, head.b)) return false;
+      word_choices = std::make_unique<WordChoices>(words);
+      return true;
+    }
+    if (head.op != Op::begin) return false;
+    AnchoredChain plan;
+    if (!plan.build(p) || !plan.boundary || plan.optional != View::npos ||
+        std::any_of(plan.fields.begin(), plan.fields.end(),
+                    [](const auto& f) { return f.loop; }))
+      return false;
+    chain = std::make_unique<AnchoredChain>(std::move(plan));
+    return true;
+  }
+
+#ifdef REXC_DETAIL_NATIVE
+  // The tagged kernel handles both prefix and full matches, so we
+  // can omit the fallback DFA and field tables when it succeeds.
+  [[gnu::noinline]] bool plan_anchored(const Program& p) {
+    if (!p.min_bytes || p.names.size() <= 1 || p.names.size() > inline_slots ||
+        p.code.size() > limit || p.code[p.entry].op != Op::begin)
+      return false;
+    auto kernel = Tagged::anchored(p, true);
+    if (!kernel) return false;
+    chain = std::make_unique<AnchoredChain>();
+    chain->native = std::move(kernel);
+    anchored_width = p.min_bytes;
+    auto head = p.code[p.code[p.entry].b];
+    if (head.op == Op::byte) {
+      Interval range(p.sets[head.a]);
+      if (range.lo == range.hi) initial = range.lo;
+    }
+    return true;
+  }
+#endif
+
+  void plan_native() {
+#ifdef REXC_DETAIL_NATIVE
+    // Capture extraction uses its own tagged or interpreted path.
+    // Only test() needs the Boolean JIT for branching expressions.
+    // Keep large capture verifiers eager to avoid allocating scratch
+    // space on the first full match.
+    if (!program.straight && !window.length &&
+        (program.names.size() == 1 || Native::fits_stack(program)))
+      pending_native.store(true, std::memory_order_relaxed);
+    else
+#endif
+      native.build(program, direct);
+#ifdef REXC_DETAIL_NATIVE
+    if (program.width <= 64 && program.names.size() == 1 && !program.straight &&
+        !sequence.valid && sequence.candidate.byte < 0 &&
+        !sequence.candidate.anchored && scan == ScanKind::general)
+      // A back edge is necessary for a path to survive an unbounded
+      // cycle. Keep acyclic programs on the branch-free cache walker.
+      for (size_t i = 1; i < program.code.size(); ++i) {
+        auto n = program.code[i];
+        if (n.op == Op::alt && n.a >= int(i)) {
+          hot = std::make_unique<HotLoops>();
+          break;
+        }
+      }
+    if (sequence.valid && !sequence.end_run.length &&
+        !sequence.separated.right && scan == ScanKind::general) {
+      auto t = std::make_unique<Tagged>();
+      if (t->build(program, true)) tagged = std::move(t);
+    }
+    if (program.straight && native.get() && program.names.size() <= inline_slots)
+      verify_fixed = std::none_of(
+          program.code.begin(), program.code.end(),
+          [](Node n) { return n.op == Op::begin || n.op == Op::end; });
+#endif
+  }
+
   void plan_table(bool native_enabled) {
     run = ClassRun(program);
     if (run.head < 0 && run.tail >= 0 && program.straight &&
         program.names.size() == 1)
-      scan.kernel = Scan::Class::byte_class;
-    if (program.run_set >= 0 && program.minimum) scan.kernel = Scan::Class::run;
-    if (!program.straight) {
-      sequence = Sequence(program);
-      separator.build(program);
-#if defined(REXC_DETAIL_AVX2) || defined(REXC_DETAIL_NEON)
-      build_context();
-#endif
-      if (!sequence.valid) {
-        suffix = Suffix(program);
-        if (suffix.length == 3) {
-          for (int i = 0; i < 256; ++i)
-            classes[i] = program.sets[suffix.body].has(i);
-          scan.kernel = Scan::Anchored::ending;
-        }
-        if (!suffix.length) {
-          window = Window(program);
-          if (window.anchored && window.length) {
-            anchored_width = window.length;
-            if (!window.filter.offset) initial = window.filter.byte;
-          }
-          if (!window.length && program.names.size() > 1) {
-            SpanPlan plan(program);
-            if (plan.kind != SpanPlan::fallback)
-              spans = std::make_unique<SpanPlan>(plan);
-          }
-          delimited = Delimited(program);
-          if (delimited.length && delimited.rest >= 0) {
-            scan.kernel = Scan::Direct::fields;
-            for (int c = 0; c < 256; ++c)
-              classes[c] = program.sets[delimited.rest].has(c);
-          }
-        }
-      }
-    }
-    if (program.straight) {
-      sparse.build(program);
-      filter = fixed_filter(program);
-      if (program.names.size() == 1 && program.code.size() == 4 &&
-          program.length == 3 && filter.fold) {
-        size_t n = 0;
-        for (int pc = program.entry; pc; pc = program.code[pc].b) {
-          Starts pair(program.sets[program.code[pc].a]);
-          if (pair.a < 'A' || pair.a > 'Z' || pair.b != pair.a + 32) break;
-          literal[n++] = char(pair.b);
-        }
-        if (n == 3) scan.kernel = Scan::Literal::folded_triple;
-      }
-      if (program.length >= 4 && program.length <= 64 && filter.byte < 0 &&
-          scan.general() && engine.empty() && program.names.size() == 1) {
-        auto plan = std::make_unique<FixedMask>();
-        if (plan->build(
-                program, [&](int id) { return program.sets[id]; }, 256)) {
-          engine.set(std::move(plan));
-          scan.kernel = Scan::Direct::masked;
-        }
-      }
-      auto first = program.code[program.entry];
-      if (program.names.size() == 1 && program.length == 2 &&
-          first.op == Op::byte && program.code[first.b].op == Op::byte &&
-          !program.code[first.b].b && filter.byte >= 0 && filter.offset == 1) {
-        for (int i = 0; i < 256; ++i) classes[i] = program.sets[first.a].has(i);
-        scan.kernel = Scan::Anchored::fixed_tail;
-      }
-      if (program.names.size() <= offsets.size() / 2) {
-        offsets.fill(View::npos);
-        size_t pos = 0;
-        for (int pc = program.entry; pc; pc = program.code[pc].b) {
-          auto n = program.code[pc];
-          if (n.op == Op::byte) ++pos;
-          if (n.op == Op::save) {
-            if (!valid_tag(n.a, program.names.size()))
-              throw Error{0, "invalid fixed tag"};
-            offsets[n.a] = pos;
-          }
-        }
-      }
-    }
-    if (scan.general()) {
+      scan = ScanKind::byte_class;
+    if (program.straight)
+      plan_straight();
+    else
+      plan_sequence();
+    if (scan == ScanKind::general) {
       edge.build(program);
-      if (edge.kind != EdgeScan::none) scan.kernel = Scan::Direct::edge;
+      if (edge.kind != EdgeScan::none) scan = ScanKind::edge;
     }
-    if (native_enabled) {
-#ifdef REXC_DETAIL_NATIVE
-      if (!program.straight && !window.length && program.names.size() == 1)
-        pending_native.store(true, std::memory_order_relaxed);
-      else
-#endif
-        native.build(program, direct);
-#ifdef REXC_DETAIL_NATIVE
-      if (program.width <= 64 && program.names.size() == 1 &&
-          !program.straight && !sequence.valid && sequence.candidate.byte < 0 &&
-          !sequence.candidate.anchored && scan.general())
-        // A back edge is necessary for a path to survive an unbounded
-        // cycle. Keep acyclic programs on the branch-free cache walker.
-        for (size_t i = 1; i < program.code.size(); ++i) {
-          auto n = program.code[i];
-          if (n.op == Op::alt && n.a >= int(i)) {
-            hot = std::make_unique<HotLoops>();
-            break;
-          }
-        }
-      if (sequence.valid && !sequence.end_run.length &&
-          !sequence.separated.right && scan.general()) {
-        auto t = std::make_unique<Tagged>();
-        if (t->build(program, true)) tagged = std::move(t);
-      }
-      if (program.straight && native.get() && program.names.size() <= 9)
-        verify_fixed = std::none_of(
-            program.code.begin(), program.code.end(),
-            [](Node n) { return n.op == Op::begin || n.op == Op::end; });
-#endif
-    }
+    if (native_enabled) plan_native();
   }
 };
 

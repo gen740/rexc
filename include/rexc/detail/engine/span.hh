@@ -33,7 +33,7 @@ struct SpanPlan {
   // byte, a single unbounded class loop absorbs exactly the excess over
   // the fixed width. Resolve tags on either side without reading the input.
   static constexpr std::optional<Recipe> universal(const auto& p) {
-    if (p.names.size() <= 1 || p.names.size() > inline_tags / 2 || p.straight ||
+    if (p.names.size() <= 1 || p.names.size() > inline_slots || p.straight ||
         p.min_bytes >= missing)
       return {};
     bool begin = false, end = false, loop = false;
@@ -204,7 +204,7 @@ struct SpanPlan {
   constexpr SpanPlan() = default;
 
   constexpr explicit SpanPlan(const auto& p) {
-    if (p.names.size() < 2 || p.names.size() > inline_tags / 2 || p.straight ||
+    if (p.names.size() < 2 || p.names.size() > inline_slots || p.straight ||
         p.rows.empty() || p.rows.size() > rows || p.width > 16 ||
         p.code.size() > 64)
       return;

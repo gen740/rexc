@@ -67,8 +67,9 @@ int main() {
   rexc::bytes::Captures extra;
   assert(wide->search(record, extra));
   auto span_matcher = rexc::bytes::compile("([ab]*?)+!");
+  auto lazy_fields = rexc::bytes::compile("(.+?,){8}!");
   auto branches = rexc::bytes::compile("(a+)|(b+)");
-  assert(span_matcher && branches);
+  assert(span_matcher && lazy_fields && branches);
   auto records_with_group = rexc::bytes::compile("([ab]{1,80}://[a-z]+)");
   assert(records_with_group);
   auto scan = [&]() {
@@ -95,6 +96,8 @@ int main() {
   assert(records_with_group->find_all("a://b bb://c").count() == 2);
   scan();
   assert(span_matcher->match("abba!")[1] == "abba");
+  assert(lazy_fields->match("a,b,c,d,e,f,g,h,!")[1] == "h,");
+  assert(!lazy_fields->match("a,b,c,d,e,f,g,h,?"));
   assert(branches->match("bb")[2] == "bb");
   assert(suffix->search(long_input).view() == "singing");
   assert(context->search(long_input).view() == "singing Holms");

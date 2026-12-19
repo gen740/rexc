@@ -25,6 +25,27 @@ constexpr int scalar(View s, size_t& pos) {
              : int(code);
 }
 
+// Decode backwards without reading past the candidate boundary or before
+// the caller's search offset. A partial scalar never participates in a run.
+struct PreviousScalar {
+  size_t start;
+  int value;
+};
+
+constexpr PreviousScalar previous(View s, size_t end, size_t floor = 0) {
+  if (end <= floor || end > s.size()) return {end, -1};
+  size_t start = end - 1;
+  while (start > floor && end - start < 4 && (s[start] & 0xc0) == 0x80) --start;
+  size_t next = start;
+  int c = scalar(s.substr(0, end), next);
+  if (c < 0 || next != end) return {end, -1};
+  return {start, c};
+}
+
+constexpr size_t width(int c) {
+  return 1 + (c >= 128) + (c >= 2048) + (c >= 65536);
+}
+
 constexpr bool valid(View s) {
   for (size_t i = 0; i < s.size();)
     if (scalar(s, i) < 0) return false;
@@ -39,21 +60,28 @@ constexpr size_t boundary(View s, size_t i) {
 // Valid UTF-8 literals are self-synchronizing. A union of nonempty
 // literal strings has exactly the same byte spans in both alphabets.
 constexpr bool literal_union(View s) {
-  if (s.empty() || !valid(s)) return false;
+  constexpr auto special = [] {
+    std::array<bool, 128> mask{};
+    for (unsigned char c : View(R"(\^$.*+?[]{}()|)")) mask[c] = true;
+    return mask;
+  }();
+  size_t pos = 0;
   for (;;) {
-    bool wrapped = s.starts_with("(?:");
-    if (wrapped) s.remove_prefix(3);
-    auto i = s.find_first_of(R"(\^$.*+?[]{}()|)");
-    if (i == 0) return false;
-    if (i == View::npos) return !wrapped;
-    s.remove_prefix(i);
-    if (wrapped) {
-      if (!s.starts_with(")")) return false;
-      s.remove_prefix(1);
-      if (s.empty()) return true;
+    bool wrapped = s.substr(pos).starts_with("(?:");
+    if (wrapped) pos += 3;
+    auto begin = pos;
+    while (pos < s.size()) {
+      auto c = static_cast<unsigned char>(s[pos]);
+      if (c < 128) {
+        if (special[c]) break;
+        ++pos;
+      } else if (scalar(s, pos) < 0)
+        return false;
     }
-    if (!s.starts_with("|") || s.size() == 1) return false;
-    s.remove_prefix(1);
+    if (pos == begin) return false;
+    if (wrapped && (pos == s.size() || s[pos++] != ')')) return false;
+    if (pos == s.size()) return true;
+    if (s[pos++] != '|') return false;
   }
 }
 

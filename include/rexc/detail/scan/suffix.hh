@@ -1,8 +1,8 @@
 #pragma once
 #include <optional>
 
-#include "scan_cursor.hh"
 #include "../engine/sequence.hh"
+#include "scan_cursor.hh"
 
 namespace rexc::detail {
 
@@ -15,6 +15,7 @@ struct Suffix {
   size_t length = 0, maximum = 0;
   int marker = -1;
   Starts delimiters;
+  bool adjacent = false;
   constexpr Suffix() = default;
 
   constexpr explicit Suffix(const auto& p) {
@@ -53,6 +54,7 @@ struct Suffix {
           marker = m.a;
           delimiters = ends;
           tail = t.a;
+          adjacent = head == tail && outside == p.sets[tail];
           length = 1;
           return;
         }
@@ -113,7 +115,8 @@ struct Suffix {
     return {};
   }
 
-  constexpr View search(const auto& p, View s, size_t start) const {
+  constexpr View search(const auto& p, View s, size_t start,
+                        LiteralCursor* cursor = nullptr) const {
     if (start >= s.size()) return {};
     const View needle(literal, length);
     auto in = [&](int set, size_t i) {
@@ -121,9 +124,28 @@ struct Suffix {
     };
     if (marker >= 0) {
       if (s.size() - start < 3) return {};
+      // When the body accepts exactly the complement of both delimiters,
+      // consecutive delimiter positions determine the only possible span.
+      // A failed closing delimiter can itself open the following field.
+      if (cursor && adjacent && delimiters.b >= 0) {
+        auto next = [&](size_t pos) {
+          return cursor->delimiter<true>(s, pos, delimiters.a, delimiters.b);
+        };
+        for (size_t first = next(start); first != View::npos;) {
+          auto end = next(first + 1);
+          if (end == View::npos) break;
+          if (end - first >= 2 && end - first - 2 <= maximum &&
+              in(marker, end - 1))
+            return s.substr(first, end + 1 - first);
+          first = end;
+        }
+        return {};
+      }
       for (size_t i = start + 2; i < s.size(); ++i) {
         if (!std::is_constant_evaluated()) {
-          i = delimiters.next(s, i);
+          i = cursor && delimiters.b >= 0
+                  ? cursor->delimiter<true>(s, i, delimiters.a, delimiters.b)
+                  : delimiters.next(s, i);
           if (i == View::npos) break;
         } else if (!in(tail, i))
           continue;

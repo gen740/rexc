@@ -1,5 +1,7 @@
 #pragma once
+#include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <string_view>
 #include <vector>
@@ -16,7 +18,9 @@ namespace detail {
 using std::size_t;
 using View = std::string_view;
 constexpr int limit = 256;
-constexpr size_t inline_tags = 18;
+// One whole-match slot and eight inline captures, each with two boundaries.
+constexpr size_t inline_slots = 1 + 8;
+constexpr size_t inline_tags = 2 * inline_slots;
 constexpr size_t program_limit = 16384;
 
 constexpr bool valid_tag(int tag, size_t groups) {
@@ -31,11 +35,29 @@ struct Bits {
   constexpr void set(int c) { words[c / 64] |= std::uint64_t{1} << (c % 64); }
 
   constexpr void range(int lo, int hi) {
-    for (int i = lo; i <= hi; ++i) set(i);
+    if (lo > hi) return;
+    constexpr auto all = ~std::uint64_t{0};
+    const auto first = lo / 64, last = hi / 64;
+    const auto from = all << (lo % 64), to = all >> (63 - hi % 64);
+    if (first == last) {
+      words[first] |= from & to;
+      return;
+    }
+    words[first] |= from;
+    for (int i = first + 1; i < last; ++i) words[i] = all;
+    words[last] |= to;
   }
 
   constexpr void invert() {
     for (auto& w : words) w = ~w;
+  }
+
+  // Expand one word at a time so vectorization needs no indexed loads.
+  constexpr void expand(unsigned char* table) const {
+    for (int i = 0; i < 4; ++i) {
+      auto bits = words[i];
+      for (int j = 0; j < 64; ++j) table[64 * i + j] = (bits >> j) & 1;
+    }
   }
 
   constexpr bool operator==(const Bits&) const = default;
@@ -131,21 +153,68 @@ constexpr bool letter(int c) {
 
 constexpr bool word(int c) { return digit(c) || letter(c); }
 
-// Refine the byte partition with each predicate. Two distinct ranges
-// share a column when every instruction and word boundary agrees.
-constexpr int partition_bytes(auto& classes, const auto& sets, int alphabet,
-                              bool boundary, int capacity) {
-  for (int i = 0; i < alphabet; ++i) classes[i] = boundary && word(i);
-  int count = 1 + int(boundary);
-  for (auto& set : sets) {
-    int ids[512]{};
-    count = 0;
-    for (int i = 0; i < alphabet; ++i) {
-      auto& id = ids[2 * classes[i] + set.has(i)];
-      if (!id) id = ++count;
-      classes[i] = static_cast<unsigned char>(id - 1);
+inline constexpr Bits word_bytes = [] {
+  Bits mask;
+  for (int i = 0; i < 128; ++i)
+    if (word(i)) mask.set(i);
+  return mask;
+}();
+
+// A change in any predicate starts a new interval. Include word
+// membership when an assertion can distinguish adjacent input bytes.
+constexpr Bits byte_cuts(const auto& sets, bool boundary) {
+  Bits cuts;
+  cuts.set(0);
+  auto add = [&](const Bits& set) {
+    std::uint64_t carry = 0;
+    for (int i = 0; i < 4; ++i) {
+      auto w = set.words[i];
+      cuts.words[i] |= w ^ ((w << 1) | carry);
+      carry = w >> 63;
     }
-    if (count > capacity) return 0;
+  };
+  for (const auto& set : sets) add(set);
+  if (boundary) add(word_bytes);
+  return cuts;
+}
+
+// Refine one representative per interval. Disjoint intervals can share
+// a column if every predicate and word assertion agrees. A lazy table
+// can keep distinct columns when the uncompressed row is already small.
+constexpr int partition_bytes(auto& classes, const auto& sets, int alphabet,
+                              bool boundary, int capacity, int keep = 0) {
+  auto cuts = byte_cuts(sets, boundary);
+  unsigned char starts[256];
+  int ranges = 0;
+  for (int w = 0; w * 64 < alphabet; ++w)
+    for (auto mask = cuts.words[w]; mask; mask &= mask - 1) {
+      int c = w * 64 + std::countr_zero(mask);
+      if (c >= alphabet) break;
+      starts[ranges++] = static_cast<unsigned char>(c);
+    }
+  unsigned char columns[256];
+  int count = ranges;
+  const bool refine = ranges > keep || ranges > capacity;
+  if (refine) {
+    count = 1 + int(boundary);
+    for (int i = 0; i < ranges; ++i) columns[i] = boundary && word(starts[i]);
+    for (const auto& set : sets) {
+      int ids[512];
+      std::fill_n(ids, 2 * count, 0);
+      count = 0;
+      for (int i = 0; i < ranges; ++i) {
+        auto& id = ids[2 * columns[i] + set.has(starts[i])];
+        if (!id) id = ++count;
+        columns[i] = static_cast<unsigned char>(id - 1);
+      }
+      if (count > capacity) return 0;
+    }
+  }
+  if (count > capacity) return 0;
+  for (int i = 0; i < ranges; ++i) {
+    int end = i + 1 < ranges ? starts[i + 1] : alphabet;
+    std::fill_n(&classes[starts[i]], end - starts[i],
+                static_cast<unsigned char>(refine ? columns[i] : i));
   }
   return count;
 }

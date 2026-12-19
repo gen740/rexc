@@ -30,7 +30,6 @@ td:first-child{font-weight:600}
 td:first-child small{font-weight:400}
 tr:hover{background:var(--soft)}
 .win{background:var(--win);color:var(--green);font-weight:bold}
-.excluded{opacity:.65}
 .bad{color:var(--accent);font-size:13px}
 .bad small{font-size:12px;line-height:1.35;white-space:normal;overflow-wrap:anywhere;max-width:16em;min-width:10em;margin:3px 0 0 auto}
 #info{padding:clamp(14px,3vw,26px);width:min(710px,93%);max-height:90dvh}
@@ -74,7 +73,8 @@ summary{cursor:pointer;color:var(--accent);font-weight:600;padding:.7rem 0}
 <button id="build" data-view="build">Static compile time<small>310 workloads</small></button>
 </div>
 <p id="description"></p>
-<div class="flex"><small id="adapter"></small><small id="host"></small></div>
+<div class="flex"><small id="adapter"></small><small id="host"></small>
+<a id="rounds" href="https://gen740.github.io/rexc/benchmarks/rounds.html">Seven rounds &amp; CPU conditions →</a></div>
 <div class="cards">
 <div>rexc validated<strong id="valid"></strong><small><span id="coverage"></span></small></div>
 <div>rexc fastest<strong id="wins"></strong><small><span id="winNote"></span></small></div>
@@ -107,11 +107,11 @@ Select a workload for its pattern and validation results. Filters affect only th
 <button id="more" hidden></button>
 </div>
 <pre id="detail"></pre>
+<a id="turns" hidden>Inspect all seven rounds →</a>
 </dialog>
 <noscript>Enable JavaScript to explore the results or download the CSV files below.</noscript>
 <h2 id="method">Method &amp; downloads</h2>
-<p>All 310 workloads count. The fastest correct engine wins, even if it alone passes.
-Ties and cases with no valid result give no win. Speedup divides the fastest valid competitor’s time by rexc’s time.</p>
+<p>All 310 workloads count. A runtime win requires a strictly faster median than every validated peer and at least one such peer. Historical static results also count a sole pass. Speedup divides the fastest valid peer’s time by rexc’s time.</p>
 <div class="downloads"><table aria-label="Raw measurements in CSV format">
 <thead><tr><th>Results (CSV)</th><th>ARM64</th><th>x86-64</th></tr></thead>
 <tbody>
@@ -119,17 +119,19 @@ Ties and cases with no valid result give no win. Speedup divides the fastest val
 <tr><td>Dynamic · other phase</td><td><a href="complement.csv" download>ARM64 ↓</a></td><td><a href="x86-complement.csv" download>x86-64 ↓</a></td></tr>
 <tr><td>Static · both phases</td><td><a href="static-time.csv" download>ARM64 ↓</a></td><td><a href="x86-static-time.csv" download>x86-64 ↓</a></td></tr>
 </tbody></table></div>
-<p><a href="full-cases.csv">Input hashes and expected counts</a> · <a href="https://github.com/gen740/rexc/tree/main/bench#full-rebar-comparison">Run locally</a></p>
+<p><a href="rounds.zip" download>Runtime logs and schedule (ZIP) ↓</a> · <a href="full-cases.csv">Inputs and counts</a> · <a href="https://github.com/gen740/rexc/tree/main/bench#full-rebar-comparison">Run locally</a></p>
 <details><summary>Which inputs did we use?</summary>
 <p><a href="https://github.com/BurntSushi/rebar/tree/{{REV}}/benchmarks/definitions">Rebar 463d00f</a> defines 271 searches, 38 compilations and one regex-redux pipeline. We excluded 50 diagnostics and kept <code>opt/backtrack</code>. The 21 sets use ordered alternation.</p>
-<p>We measured the other phase separately. Searches on the 38 compile cases use short validation texts. Regex-redux builds 15 patterns together, then runs the precompiled pipeline separately.</p></details>
+<p>Searches on the 38 compile cases use the supplied validation texts. Regex-redux builds 15 patterns together, then runs the precompiled pipeline separately.</p></details>
 <details><summary>Timing, limits and first-use costs</summary>
-<p>Search and runtime compilation use seven samples per engine, with a {{TIMEOUT}} s total limit including validation and warm-up. Search excludes setup. Compilation includes eager JIT work and excludes validation and teardown. Deferred JIT and lazy DFA setup during warm-up are outside both timings.</p>
+<p>Each CPU ran once with the same schedule. Four workers took turns in seven balanced rounds per workload and operation. Each block began with a 200 ms cooldown. The {{TIMEOUT}} s active budget includes warm-up and validation and excludes waiting for peers. No retries or clock-based exclusions.</p>
+<p>Search times a calibrated batch after warm-up. Compile measures fresh construction including eager JIT work. Validation and destruction fall outside the compile timer. Both metrics require seven valid samples.</p>
+<p>Linux pinned the run to logical CPU 2 with the performance governor and Turbo enabled. Clock rates varied. macOS selected cores automatically. Small differences can change with system load.</p>
 <p>Static builds use one CPU measurement per distinct C++20 translation unit at <code>-O3</code>, excluding linking. The limit is 60 s. Apple used six workers and Intel five, with a 3,500,000 KiB memory limit on Intel. Small differences may be noise.</p>
 <p>Static search measures the requested result. Constant capture counts and anchored suffixes can avoid reading most of the input, so time per call need not reflect streaming throughput.</p></details>
 <details><summary>Validation and coverage</summary>
-<p>Failed builds, wrong counts, incompatible expectations and timeouts disqualify only that engine. Static builds must pass search validation. The 2× score requires a valid competitor. Aggregate counts cannot prove identical capture spans.</p>
-<p>Both dynamic runs use the public API and split grep input into lines for every engine. All 310 warmed searches were measured together on each CPU. Runtime compilation and static results come from separate runs.</p>
+<p>Failed builds, wrong counts and timeouts disqualify only that engine. Each engine must match its own reference count. Some Unicode expectations differ. Aggregate counts cannot prove identical capture spans.</p>
+<p>Runtime adapters use public APIs and split grep inputs into lines. Both runtime operations share the same run. Static results predate the API migration.</p>
 <p>ICU 76.1 verified Unicode 16.0 spans for <code>letters-one</code>, <code>letters-alt</code> and <code>wild/grapheme/codepoints</code>. CTRE 3.11.0 used its UTF-8 header and multiline mode for unanchored dot patterns without dot-all flags.</p></details>
 </main>
 <script>
@@ -147,16 +149,15 @@ const descriptions={
 let view='scan', engines=dynamic;
 const fixed=()=>view==='build'||view==='search';
 const colors=['var(--green)','var(--accent)','#a489d3','#5096bb','var(--other)'];
-let arch='arm', group=[];
+let arch=new URLSearchParams(location.search).get('cpu')==='intel'?'intel':'arm', group=[];
 function result(c){
   let times=fixed()?c.fixed[arch].search:c[arch][view];
   if(view==='build')times=times.map((t,i)=>Number.isFinite(t)?c.fixed[arch].cost[i]:t);
-  const eligible=times.map((_,i)=>i).filter(i=>Number.isFinite(times[i]) &&
-    (fixed() || c.expected[i]===c.expected[0]));
+  const eligible=times.map((_,i)=>i).filter(i=>Number.isFinite(times[i]));
   const peers=eligible.filter(i=>i);
   const best=Math.min(...eligible.map(i=>times[i]));
   const fastest=eligible.filter(i=>times[i]===best);
-  const winner=fastest.length>1?engines.length:fastest[0]??-1;
+  const winner=!fixed() && eligible.length<2?-1:fastest.length>1?engines.length:fastest[0]??-1;
   return {times,winner,eligible,peers,partial:eligible.length<times.length,
     speedup:eligible.includes(0) && peers.length?Math.min(...peers.map(i=>times[i]))/times[0]:0};
 }
@@ -251,8 +252,10 @@ function show(c){
     if(view!=='build'||!Number.isFinite(r.times[i]))lines.push(engines[i]+' · object build · '+(t?duration(t):'failed'));
   });
   lines.push('',r.eligible.length===1?'Only '+engines[r.eligible[0]]+' passed.':r.speedup?'Compared with '+r.eligible.slice(1).map(i=>engines[i]).join(', '):'No comparable result for this selection.');
-  if(!fixed() && new Set(c.expected).size>1)lines.push('Different expected counts are excluded.');
+  if(!fixed() && new Set(c.expected).size>1)lines.push('Reference counts differ by engine.');
   $('detail').textContent=lines.join('\n');
+  $('turns').hidden=fixed();
+  $('turns').href=$('rounds').href+'&case='+encodeURIComponent(c.name);
   $('info').showModal();
 }
 function table(){
@@ -284,7 +287,6 @@ function table(){
       const t=tr.insertCell(), win=r.winner===i;
       t.textContent=(win?'◆ ':'')+duration(time);
       if(win)t.className='win';
-      else if(i && !r.eligible.includes(i)){t.className='excluded';t.title='Different expected count';}
       if(Array.isArray(time)){
         t.className='bad';
         t.title=time[1];
@@ -349,9 +351,10 @@ function render(){
   $('adapter').textContent=fixed()?'Historical static results · Earlier adapter':'Dynamic results · Public API';
   const cpu=arch==='arm'?'Apple M3 Max':'Intel Core i9-9880H';
   const compiler=arch==='intel'?'GCC 16.2':fixed()?'Apple Clang 21':'Clang 21.1.8';
-  const run=fixed()?'Separate static run':view==='scan'?'16 Dec 2026':'Separate compile run';
+  const run=fixed()?'Separate static run':'19 Dec 2026 UTC';
   $('host').textContent=[cpu,compiler,run].join(' · ');
-  if(arch==='arm' && view==='scan') $('host').textContent+=' · Variable system load, provisional results';
+  $('rounds').hidden=fixed();
+  $('rounds').search=new URLSearchParams({cpu:arch,phase:view==='scan'?'search':'build'});
   engines=fixed()?['rexc static','CTRE']:dynamic;
   for(const button of $('metrics').children)button.setAttribute('aria-pressed',String(button.dataset.view===view));
   const link=document.createElement('a');
@@ -370,7 +373,7 @@ function render(){
   $('valid').textContent=valid+' / '+group.length;
   $('coverage').textContent=fixed()?group.filter(r=>r.c.fixed[arch].cost[0]).length+' rexc builds · '+group.filter(r=>r.c.fixed[arch].cost[1]).length+' CTRE builds':'Correct aggregate result';
   $('wins').textContent=count(0)+' / '+group.length;
-  $('winNote').textContent=(count(0)-solo)+' head-to-head · '+solo+' by default';
+  $('winNote').textContent=fixed()?(count(0)-solo)+' head-to-head · '+solo+' by default':'Strict wins against validated peers';
   $('double').textContent=ranked.length?ranked.filter(r=>r.speedup>=2).length+' / '+ranked.length:'—';
   $('peerNote').textContent='Against the fastest eligible competitor';
   $('legend').replaceChildren();$('bar').replaceChildren();

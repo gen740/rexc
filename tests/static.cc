@@ -112,7 +112,7 @@ void check_spans() {
   using namespace rexc::detail;
   constexpr auto re = rexc::bytes::regex<P>;
   auto p = Compiler{P.view()}.build();
-  std::vector<size_t> banks(4 * p.code.size() * p.names.size());
+  std::vector<size_t> banks(bank_words(p.code.size(), p.names.size()));
   constexpr char alphabet[] = {'a', 'b', '\t', '\n', '!'};
   for (unsigned bits = 0; bits < 3906; ++bits) {
     char buf[5]{};
@@ -120,7 +120,7 @@ void check_spans() {
     for (auto v = bits; v; v = (v - 1) / 5) buf[n++] = alphabet[(v - 1) % 5];
     View s(buf, n);
     auto check = [&](Mode mode, size_t start, auto m) {
-      Capture out[33]{};
+      Capture out[Names::compact]{};
       execute(p, s, mode, start, banks.data(), out);
       for (size_t i = 0; i < p.names.size(); ++i) {
         assert(m[i] == out[i]);
@@ -137,10 +137,10 @@ void check_spans() {
 
 static_assert(
     rexc::bytes::regex<"^[ab]{33}$">.match("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
-static_assert(
-    !rexc::bytes::regex<"^[ab]{33}$">.search("baaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
-static_assert(
-    rexc::bytes::regex<R"(\b(alpha|beta|gamma|delta)\b)">.search("!beta")[1] == "beta");
+static_assert(!rexc::bytes::regex<"^[ab]{33}$">.search(
+    "baaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+static_assert(rexc::bytes::regex<R"(\b(alpha|beta|gamma|delta)\b)">.search(
+                  "!beta")[1] == "beta");
 
 int main() {
   constexpr auto bounded = rexc::bytes::regex<R"(^((aaa)|(aa))$)">;
@@ -220,7 +220,8 @@ int main() {
          std::string_view(repeated, 130));
   assert(!branches.test({repeated, 131}));
   // Fixed lead count, variable byte width and overlapping candidate starts.
-  constexpr auto tail = rexc::bytes::regex<R"((?m)a(?:a|\xc2[\x80-\xbf])([xy])$)">;
+  constexpr auto tail =
+      rexc::bytes::regex<R"((?m)a(?:a|\xc2[\x80-\xbf])([xy])$)">;
   static_assert(tail.search("aaaax")[1] == "x");
   static_assert(tail.search("a¢y")[1] == "y");
   static_assert(!tail.search("a¢y", 1));

@@ -1,4 +1,5 @@
 #pragma once
+#include <cstring>
 #include <memory>
 
 #include "../engine/run.hh"
@@ -13,7 +14,7 @@ class Dictionary {
   struct State {
     int child = 0, sibling = 0, failure = 0, output = 0;
     int priority = 0, depth = 0;
-    unsigned char byte = 0;
+    unsigned char byte = 0, accepted = 0;
   };
 
   PairKeys keys;
@@ -38,6 +39,29 @@ class Dictionary {
   unsigned char columns[256]{};
   size_t minimum = View::npos, maximum = 0;
   bool alphabet[256]{};
+#ifdef REXC_DETAIL_AVX2
+  unsigned char mask[16]{};
+
+  // Fold the two halves of each 32-byte range onto one bit.
+  // This may admit extra candidates, which the trie verifies.
+  unsigned starts(const unsigned char* data) const {
+    auto v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(data));
+    auto table = _mm256_broadcastsi128_si256(
+        _mm_loadu_si128(reinterpret_cast<const __m128i*>(mask)));
+    auto nibble = _mm256_set1_epi8(15);
+    auto bits = _mm256_setr_epi8(1, 1, 2, 2, 4, 4, 8, 8, 16, 16, 32, 32, 64, 64,
+                                 -128, -128, 1, 1, 2, 2, 4, 4, 8, 8, 16, 16, 32,
+                                 32, 64, 64, -128, -128);
+    auto lo = _mm256_shuffle_epi8(table, _mm256_and_si256(v, nibble));
+    auto hi = _mm256_shuffle_epi8(
+        bits, _mm256_and_si256(_mm256_srli_epi16(v, 4), nibble));
+    unsigned runs = ~unsigned(_mm256_movemask_epi8(
+        _mm256_cmpeq_epi8(_mm256_and_si256(lo, hi), _mm256_setzero_si256())));
+    runs &= runs >> 1;
+    runs &= runs >> 2;
+    return runs & (runs >> 4);
+  }
+#endif
 
   int edge(int q, unsigned char c) const {
     if (!q) return root[c];
@@ -56,7 +80,12 @@ class Dictionary {
     return root[c];
   }
 
-  void insert(View literal, int priority) {
+  struct Prefix {
+    std::uint32_t key = 0;
+    int node = 0;
+  };
+
+  void insert(View literal, int priority, Prefix* cache, unsigned shift) {
     minimum = std::min(minimum, literal.size());
     maximum = std::max(maximum, literal.size());
     if (literal.size() < 2)
@@ -64,22 +93,72 @@ class Dictionary {
     else
       keys.add((unsigned char)literal[0], (unsigned char)literal[1]);
     int q = 0;
-    for (unsigned char c : literal) {
-      int next = edge(q, c);
-      if (!next) {
-        next = int(nodes.size());
-        State t;
-        t.depth = nodes[q].depth + 1;
-        t.byte = c;
-        t.sibling = nodes[q].child;
-        nodes.push_back(t);
-        alphabet[c] = true;
-        nodes[q].child = next;
-        if (!q) root[c] = next;
+    // Remember recent four-byte prefixes during construction only.
+    // Collisions replace the entry and never change trie priority.
+    Prefix* slot = nullptr;
+    if (cache && literal.size() >= 4) {
+      std::uint32_t key;
+      std::memcpy(&key, literal.data(), sizeof(key));
+      slot = cache + ((key * 2654435761u) >> shift);
+      if (slot->key == key && slot->node) {
+        q = slot->node;
+        literal.remove_prefix(4);
+        slot = nullptr;
+      } else {
+        slot->key = key;
       }
-      q = next;
     }
-    if (!nodes[q].priority) nodes[q].priority = priority;
+    size_t i = 0;
+    while (i < literal.size()) {
+      int next = edge(q, static_cast<unsigned char>(literal[i]));
+      if (!next) break;
+      q = next;
+      ++i;
+      if (slot && nodes[q].depth == 4) {
+        slot->node = q;
+        slot = nullptr;
+      }
+    }
+    if (i < literal.size()) {
+      // After the first missing edge the whole suffix is new, with
+      // consecutive indices. Only the first transition has siblings.
+      int first = int(nodes.size());
+      int depth = nodes[q].depth;
+      int sibling = nodes[q].child;
+      unsigned char inherited = nodes[q].accepted;
+      if (!q) root[static_cast<unsigned char>(literal[i])] = first;
+      nodes[q].child = first;
+      if (slot) slot->node = first + 3 - depth;
+      for (; i < literal.size(); ++i) {
+        unsigned char c = literal[i];
+        alphabet[c] = true;
+        State t;
+        t.child = i + 1 < literal.size() ? first + 1 : 0;
+        t.sibling = sibling;
+        t.accepted = inherited;
+        t.byte = c;
+        t.depth = ++depth;
+        nodes.push_back(t);
+        sibling = 0;
+        ++first;
+      }
+      q = first - 1;
+    }
+    if (!nodes[q].priority) {
+      nodes[q].priority = priority;
+      if (maximum <= 32 && !nodes[q].accepted)
+        inherit(q, static_cast<unsigned char>(nodes[q].depth));
+    }
+  }
+
+  // Alternatives arrive in priority order. An existing best prefix
+  // always wins. When a shorter word arrives later, propagate its
+  // length only through nodes that have no accepting prefix yet.
+  // Each node is marked once, with recursion bounded by the trie limit.
+  void inherit(int q, unsigned char length) {
+    nodes[q].accepted = length;
+    for (int i = nodes[q].child; i; i = nodes[i].sibling)
+      if (!nodes[i].accepted) inherit(i, length);
   }
 
   void link() {
@@ -101,14 +180,14 @@ class Dictionary {
 
   // A strict syntax subset. All other input goes to the ordinary parser,
   // including malformed wrappers, escaped metacharacters and empty branches.
-  static bool supported(View pattern) {
+  static bool candidate(View pattern) {
     if (pattern.size() < 64 || pattern.size() > 8 * 1024 * 1024 ||
         pattern.find('|') == View::npos)
       return false;
     if (pattern.size() < 256 &&
         std::count(pattern.begin(), pattern.end(), '|') < 8)
       return false;
-    return literals(pattern, [](View) { return true; });
+    return true;
   }
 
   // Both compact alternatives and the trie accept the same strict
@@ -134,15 +213,26 @@ class Dictionary {
   }
 
   static std::unique_ptr<Dictionary> parse(View pattern) {
-    if (!supported(pattern)) return {};
-    auto result = std::make_unique<Dictionary>();
-    result->nodes.reserve(std::min<size_t>(pattern.size() / 2, 512 * 1024));
+    if (!candidate(pattern)) return {};
+    // Validate and insert in one pass. Do not allocate a trie until
+    // the first alternative has passed the literal syntax checks.
+    std::unique_ptr<Dictionary> result;
     View common;
-    for (int rank = 1;; ++rank) {
-      auto end = pattern.find('|');
-      auto part = pattern.substr(0, end);
-      if (part.starts_with("(?:") && part.ends_with(')'))
-        part = part.substr(3, part.size() - 4);
+    // Track only two folded fingerprints. There is no need for
+    // a second SIMD lookup table while inserting the alternatives.
+    unsigned first = 0, second = 0;
+    bool distinct = false;
+    int rank = 0;
+    std::unique_ptr<Prefix[]> cache;
+    unsigned shift =
+        32 - std::clamp(int(std::bit_width(pattern.size())) - 5, 8, 16);
+    auto append = [&](View part) {
+      if (!rank++) {
+        result = std::make_unique<Dictionary>();
+        if (pattern.size() >= 16384)
+          cache = std::make_unique<Prefix[]>(1u << (32 - shift));
+        result->nodes.reserve(std::min<size_t>(pattern.size() / 2, 512 * 1024));
+      }
       if (rank == 1)
         common = part.substr(0, 8);
       else if (common.size() >= 4) {
@@ -152,9 +242,30 @@ class Dictionary {
           ++n;
         common = common.substr(0, n);
       }
-      result->insert(part, rank);
-      if (end == View::npos) break;
-      pattern.remove_prefix(end + 1);
+      if (!distinct && part.size() >= 4) {
+        auto key = (unsigned(static_cast<unsigned char>(part[0])) << 8) |
+                   static_cast<unsigned char>(part[3]) | 0x2020u;
+        if (!first)
+          first = key;
+        else if (key != first) {
+          if (!second)
+            second = key;
+          else if (key != second)
+            distinct = true;
+        }
+      }
+      result->insert(part, rank, cache.get(), shift);
+      return true;
+    };
+    if (!literals(pattern, append)) return {};
+    // Two folded heads can share a more selective interior fingerprint.
+    // Keep the exact trie as the authority for both bytes and priority.
+    if (result->keys.count == 2 && result->minimum >= 4 && second && !distinct) {
+      result->keys.x[0] = first >> 8;
+      result->keys.y[0] = first & 255;
+      result->keys.x[1] = second >> 8;
+      result->keys.y[1] = second & 255;
+      result->gap = 3;
     }
     if (common.size() >= 4 && result->keys.count == 1) {
       int child = result->nodes[0].child;
@@ -164,6 +275,10 @@ class Dictionary {
       result->anchor = static_cast<unsigned char>(common.back()) | 32;
     }
     if (result->nodes.size() >= 1024 && result->maximum <= 32) {
+#ifdef REXC_DETAIL_AVX2
+      for (unsigned c = 0; c < 256; ++c)
+        if (result->alphabet[c]) result->mask[c & 15] |= 1u << (c >> 5);
+#endif
       auto& table = result->dense;
       table.push_back(0);
       // Reserve column zero for all bytes outside the dictionary.
@@ -176,19 +291,27 @@ class Dictionary {
         for (int i = 0; i < 256; ++i)
           result->columns[i] = static_cast<unsigned char>(i);
       }
-      for (auto& n : result->nodes) {
-        if (n.depth > 3 || !n.depth || !n.child) continue;
-        if (n.depth == 3) {
-          int degree = 0;
-          for (int i = n.child; i; i = result->nodes[i].sibling) ++degree;
-          if (degree < 5) continue;
+      // Visit only internal nodes in the first three levels.
+      auto visit = [&](auto&& self, int parent) -> void {
+        for (int q = result->nodes[parent].child; q;
+             q = result->nodes[q].sibling) {
+          auto& n = result->nodes[q];
+          if (!n.child) continue;
+          if (n.depth == 3) {
+            int degree = 0;
+            for (int i = n.child; i && degree < 5; i = result->nodes[i].sibling)
+              ++degree;
+            if (degree < 5) continue;
+          }
+          if (table.size() > 256 * 2048) return;
+          n.output = int(table.size());
+          table.resize(table.size() + stride);
+          for (int i = n.child; i; i = result->nodes[i].sibling)
+            table[n.output + result->columns[result->nodes[i].byte]] = i;
+          if (n.depth < 3) self(self, q);
         }
-        if (table.size() > 256 * 2048) break;
-        n.output = int(table.size());
-        table.resize(table.size() + stride);
-        for (int i = n.child; i; i = result->nodes[i].sibling)
-          table[n.output + result->columns[result->nodes[i].byte]] = i;
-      }
+      };
+      visit(visit, 0);
       return result;
     }
     result->link();
@@ -223,20 +346,32 @@ class Dictionary {
     return {};
   }
 
+  template <bool Filter>
 #if defined(__APPLE__) && defined(__aarch64__) && defined(__clang__)
   // Stabilize the alignment of the reverse alphabet scan on Apple Silicon.
   [[gnu::aligned(32)]]
 #endif
-  Capture indexed(View text, size_t pos) const {
+  [[gnu::noinline]] Capture indexed(View text, size_t pos) const {
     auto data = reinterpret_cast<const unsigned char*>(text.data());
     if (minimum > text.size()) return {};
     auto last = text.size() - minimum;
-    // A short subject has too few candidate starts to amortize the
-    // reverse alphabet check. Decide once before walking the trie.
-    const bool filter = minimum >= 5 && text.size() / 2 >= minimum;
     size_t known = pos;
     while (pos <= last) {
-      if (filter) {
+      if constexpr (Filter) {
+#ifdef REXC_DETAIL_AVX2
+        if (minimum >= 8 && pos >= known) {
+          while (text.size() - pos >= 32) {
+            auto candidates = starts(data + pos);
+            if (candidates) {
+              pos += std::countr_zero(candidates);
+              break;
+            }
+            pos += 25;
+          }
+          if (pos > last) break;
+          known = pos;
+        }
+#endif
         auto end = pos + minimum;
         size_t i = end;
         while (i > known && alphabet[data[i - 1]]) --i;
@@ -246,14 +381,24 @@ class Dictionary {
         }
         known = end;
       }
-      int q = root[data[pos]], best = 0;
-      for (size_t j = pos + 1; q; ++j) {
-        auto& n = nodes[q];
-        if (n.priority && (!best || n.priority < nodes[best].priority)) best = q;
-        if (!n.child || j == text.size()) break;
-        q = edge(q, data[j]);
+      int q = root[data[pos]];
+      size_t j = pos + 1;
+      if constexpr (Filter) {
+        // All mandatory bytes have already passed the alphabet filter.
+        while (q && j < known) q = edge(q, data[j++]);
       }
-      if (best) return text.substr(pos, nodes[best].depth);
+      if (!q) {
+        ++pos;
+        continue;
+      }
+      for (; j < text.size(); ++j) {
+        if (!nodes[q].child || !alphabet[data[j]]) break;
+        int next = edge(q, data[j]);
+        if (!next) break;
+        q = next;
+      }
+      auto length = nodes[q].accepted;
+      if (length) return text.substr(pos, length);
       ++pos;
     }
     return {};
@@ -261,7 +406,10 @@ class Dictionary {
 
   Capture run(View text, Mode mode, size_t pos) const {
     if (!pairs.empty() && mode == Mode::search) return paired(text, pos);
-    if (!dense.empty() && mode == Mode::search) return indexed(text, pos);
+    if (!dense.empty() && mode == Mode::search)
+      return minimum >= 5 && text.size() / 2 >= minimum
+                 ? indexed<true>(text, pos)
+                 : indexed<false>(text, pos);
     if (single_lead >= 0 && mode == Mode::search) {
       pos = sparse_byte(text, pos, char(single_lead));
       if (pos == View::npos) return {};
@@ -272,8 +420,9 @@ class Dictionary {
     for (; pos < text.size(); ++pos) {
       if (!q && mode == Mode::search && budget && keys.active()) {
         if (text.size() - pos <= gap) break;
-        auto hit = gap == 1
-                       ? keys.next(text, pos)
+        auto hit = gap == 1 ? keys.next(text, pos)
+                   : keys.count == 2
+                       ? keys.next<3>(text, pos)
                        : scan_pair<false, true>(text, pos, text.size() - 1 - gap,
                                                 keys.x[0], anchor, gap);
         if (hit == View::npos) break;

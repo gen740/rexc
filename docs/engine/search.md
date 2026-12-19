@@ -17,11 +17,15 @@ available intrinsics for all scanners.
   retain full-width positions. Both representations borrow the subject.
   For an anchored, fixed-width byte sequence ending in `\b`, the engine
   can check the final word boundary before filling any capture slots.
-  Unicode word scans can resume at a known boundary without decoding
-  the previous character again.
+  A capture-free fixed suffix such as `\w$` has at most one match.
+  The range can store that span directly, without retaining the regex.
+  A nonempty window fixed at the start or a run fixed at the end also
+  ends iteration after the first hit, even with captures.
 - **Counts.** An anchored one-pass pattern can match at most once.
   Fixed Unicode sequences and bounded ordered scans advance by the
-  previous match end without constructing a public `Match`.
+  previous match end without constructing a public `Match`. For a greedy
+  alternative such as `a*b|a`, the counter remembers how far it looked
+  for `b` and reuses that work across consecutive single-byte hits.
 
 ## Search plans
 
@@ -29,7 +33,9 @@ available intrinsics for all scanners.
   uses an ordered Thompson NFA for general patterns. A
   [sequence scanner](../../include/rexc/detail/engine/sequence.hh) recognizes unambiguous
   byte loops and optional bytes. It records capture offsets directly and can
-  search for a mandatory delimiter after disjoint runs. For `contains()`,
+  search for a mandatory delimiter after disjoint runs. In `([ab]+)@([xy]+)`,
+  the filter can step over the capture markers to find `@`. The verifier
+  still records both groups at their original offsets. For `contains()`,
   a delimiter of up to eight literal bytes can prove a match by checking
   its neighbors if the remaining suffix accepts empty input without assertions.
   When the first byte and the following loop have different predicates,
@@ -50,8 +56,10 @@ available intrinsics for all scanners.
   and [character class runs](../../include/rexc/detail/scan/scan_class.hh). Fixed paths can
   skip to a required literal byte. Literal alternatives with a shared final byte search for
   that byte first, then resolve matches by start position and source order.
-  Otherwise a shared initial uses a single-byte search. Two branches with
-  distinct initials use a vector scan for either byte.
+  A shared initial uses a single-byte search. Two branches can share a
+  SIMD scan for two or three required bytes. Folding bit 5 admits ASCII
+  case variants. The verifier checks each candidate in source order,
+  including punctuation that collides under this filter.
 - **Counting matches.** On inputs up to 512 bytes, the dynamic
   [bidirectional DFA](../../include/rexc/detail/engine/bidirectional.hh)
   can count nonempty matches using only their end positions. Each end
@@ -91,22 +99,25 @@ available intrinsics for all scanners.
 
 - [Fixed-width filters](../../include/rexc/detail/scan/scan_literal.hh) can compare two
   required bytes at a fixed distance. The scanner combines their equality
-  masks and verifies surviving windows in order. Long paired scans check 64 candidate
-  starts on AVX2 and NEON, or 16 on SSSE3 and Wasm SIMD128. The tail uses
-  scalar comparisons. Short windows keep the single-byte filter. If a
+  masks and verifies surviving windows in order. Long paired scans check
+  128 candidate starts on AVX2, 64 on NEON and 16 on SSSE3 and Wasm SIMD128.
+  Shorter blocks handle the tail. Short windows keep the single-byte filter. If a
   fixed-width sequence has no mandatory literal and starts with a two-byte
   class such as `[Ss]`, the filter accepts either initial and then verifies
   the entire candidate. With two ASCII case pairs, the scanner folds
   the two streams before comparing them to their lowercase bytes.
   A nearby false hit on two outer bytes can activate a third SIMD
   comparison when the middle byte is also fixed. On x86, isolated
-  leading bytes stay on the library byte search until hits cluster.
-- [Capture-free iteration](../../include/rexc/detail/compiler/compiled.hh) stores up to
+  leading bytes can use an aligned single-byte scan until hits cluster.
+- [Capture-free iteration](../../include/rexc/detail/scan/direct_literal.hh) stores up to
   64 literal bytes for unanchored direct plans. These literals and standalone
   byte classes from the general compiler can update just the whole-match
   span during iteration. This also works for non-empty runs of a single
   class. The static run matcher uses a 256-entry membership table.
   AVX2 can retain lane membership across successive nonempty ASCII runs.
+  For a two-byte set such as `[ac]` on 32–96 bytes, three vector loads
+  suffice to distinguish zero, one and multiple hits. Overlapping loads
+  count each position once.
   No named group lookup needs the compiled pattern
   in these results. A proven anchored miss skips the expression copy.
   The [literal cursor](../../include/rexc/detail/scan/scan_cursor.hh) retains
@@ -115,8 +126,10 @@ available intrinsics for all scanners.
   branch no longer fits, the dynamic iterator counts down the remaining
   offsets, including EOF. It updates the view inline without calling the
   search engine again.
-  AVX2 can also keep a 64-bit mask of candidate starts for capitalized
-  literals. Each candidate still needs verification of the remaining bytes.
+  For capitalized literals, AVX2 tests two required bytes at 64 starts.
+  After a miss it aligns the first load and probes 128 starts per step.
+  The iterator keeps the first nonempty 64-bit mask and verifies candidates
+  in order. It resumes at the end of that half so it cannot lose later hits.
   For two disjoint runs before a literal and an optional mirror pair of runs
   after it, a 256-byte table distinguishes the classes during verification.
   The table shares storage with the dynamic suffix plan.
@@ -127,6 +140,10 @@ available intrinsics for all scanners.
 
 ## Delimiters and prefixes
 
+- A capture-free word pattern such as `\b\w+ed\b` can determine both
+  endpoints from the suffix and its surrounding word bytes. The compiler
+  checks for a complete [edge scan](../../include/rexc/detail/scan/edge_scan.hh)
+  before analyzing the rest of the graph.
 - [Delimited runs](../../include/rexc/detail/scan/delimited.hh) recognize repeated
   classes around one required byte and a separate shape with a literal
   delimiter, overlapping body classes and optional fields. They require

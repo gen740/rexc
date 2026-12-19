@@ -69,7 +69,13 @@ struct Alternatives {
   // four tables identifies exact two-byte prefixes, including binary data.
   struct PrefixFilter {
     std::uint8_t low[2][16]{}, high[2][16]{}, offsets[8]{};
+#ifdef REXC_DETAIL_NEON
+    std::uint8_t initial[64]{};
+    std::uint8_t third[16]{};
+    bool wide = false;
+#else
     std::uint8_t initial[16]{};
+#endif
     int base = -1;
     bool ready = false, capitals = false;
     size_t offset = 0, gap = 1;
@@ -111,13 +117,35 @@ struct Alternatives {
           first = std::min(first, c);
           last = std::max(last, c);
         }
-        if (last - first < 16) {
+        if (size_t(last - first) < std::size(initial) && last - first < 32) {
+#ifdef REXC_DETAIL_NEON
+          wide = last - first >= 16;
+#endif
           base = first;
           for (int i = 0; i < a.count; ++i)
             initial[a.bytes[offsets[i]] - first] |= 1u << i;
         }
       }
       ready = true;
+#ifdef REXC_DETAIL_NEON
+      // Check up to three trailing bytes in six bytes of each prefix.
+      // The first must be a continuation byte for the 64-entry table.
+      // The following bytes use only their low nibbles. A positive
+      // block still goes through candidates() and full verification.
+      if (gap > 1) {
+        for (int i = 0; i < a.count; ++i) {
+          auto c =
+              static_cast<unsigned char>(a.bytes[offsets[i] + this->offset]);
+          if ((c & 192) != 128) return;
+          initial[c & 63] |= 1u << i;
+          if (gap == 2) {
+            if (a.lengths[i] < 6) return;
+            third[a.bytes[offsets[i] + 5] & 15] |= 1u << i;
+          }
+        }
+        base = 128;
+      }
+#endif
     }
 
 #if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_SSSE3) || \
@@ -151,16 +179,29 @@ struct Alternatives {
     // In a narrow band of initials a single ARM table lookup rejects
     // out-of-range bytes. A low-nibble check on the next byte is sufficient
     // for rejection. The ordinary two-byte filter resolves positive blocks.
+    template <bool Multi = false>
     size_t skip_pairs([[maybe_unused]] View text, size_t start) const {
 #if defined(REXC_DETAIL_NEON)
       auto possible = [&](const std::uint8_t* p) {
         auto x = vsubq_u8(vld1q_u8(p), vdupq_n_u8(base));
-        auto y = vandq_u8(vld1q_u8(p + 1), vdupq_n_u8(15));
-        return vandq_u8(vqtbl1q_u8(vld1q_u8(initial), x),
-                        vqtbl1q_u8(vld1q_u8(low[1]), y));
+
+        auto y = vandq_u8(vld1q_u8(p + (Multi ? gap : 1)), vdupq_n_u8(15));
+        if constexpr (Multi) {
+          auto hits = vandq_u8(vqtbl4q_u8(vld1q_u8_x4(initial), x),
+                               vqtbl1q_u8(vld1q_u8(low[1]), y));
+          if (gap == 2)
+            hits = vandq_u8(
+                hits, vqtbl1q_u8(vld1q_u8(third),
+                                 vandq_u8(vld1q_u8(p + 4), vdupq_n_u8(15))));
+          return hits;
+        }
+        auto heads = wide ? vqtbl2q_u8(vld1q_u8_x2(initial), x)
+                          : vqtbl1q_u8(vld1q_u8(initial), x);
+        return vandq_u8(heads, vqtbl1q_u8(vld1q_u8(low[1]), y));
       };
-      for (; text.size() - start > 32; start += 32) {
-        auto p = reinterpret_cast<const std::uint8_t*>(text.data() + start);
+      for (; text.size() - start >= 32 + (Multi ? 5 : 1); start += 32) {
+        auto p = reinterpret_cast<const std::uint8_t*>(text.data() + start +
+                                                       (Multi ? offset : 0));
         if (vmaxvq_u8(vorrq_u8(possible(p), possible(p + 16)))) break;
       }
 #elif defined(REXC_DETAIL_AVX2)
@@ -440,8 +481,13 @@ struct Alternatives {
         for (; text.size() - start >= width + filter.offset + filter.gap;
              start += width) {
           if (filter.base >= 0) {
-            start = filter.skip_pairs(text, start);
-            if (text.size() - start <= width) break;
+#ifdef REXC_DETAIL_NEON
+            if (filter.gap > 1)
+              start = filter.skip_pairs<true>(text, start);
+            else
+#endif
+              start = filter.skip_pairs(text, start);
+            if (text.size() - start < width + filter.offset + filter.gap) break;
           }
           std::uint8_t bits[width]{};
           auto mask = filter.candidates(text.data() + start + filter.offset,

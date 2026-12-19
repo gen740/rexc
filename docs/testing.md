@@ -23,6 +23,9 @@ ctest --test-dir build --output-on-failure
 The [differential test](../tests/differential.cc) checks match spans and
 capture offsets against the ordered NFA, including SIMD boundaries,
 nonzero start offsets and 1,200 generated alternations.
+The native [hardening test](../tests/hardening.cc) exercises both machine
+code emitters, parser limits and generated patterns. To replay a seed,
+run `build/rexc_hardening 740`.
 
 The [CI workflow](../.github/workflows/ci.yml) covers Linux, macOS, a portable
 ASan/UBSan build and Emscripten. To run all 345 cases from the
@@ -66,7 +69,7 @@ JOBS=4 bash bench/run.sh rebar
 ```
 
 `check` validates the setup. The full run repeats those checks and writes
-three CSVs to `build/full/results/`. Use `dynamic` or `static` instead of
+the CSVs, schedule and execution logs to `build/full/results/`. Use `dynamic` or `static` instead of
 `rebar` to measure just one suite. See the [benchmark guide](../bench/README.md)
 for outputs, prerequisites and the directory layout.
 
@@ -80,14 +83,19 @@ Select a row to see its pattern, expected counts and failures.
 | Runtime | [Warm search](benchmarks/full.html#scan) | [Pattern and JIT setup](benchmarks/full.html#compile) |
 | Static | [Precompiled search](benchmarks/full.html#search) | [Compiler CPU time](benchmarks/full.html#build) |
 
-The December 16 dynamic search run matched all 310 expected counts on
-each CPU. rexc was fastest on 274 workloads on ARM64 and 301 on x86-64.
-System load varied on ARM64, so treat that ranking as provisional.
+On December 19, 2026 (UTC), rexc validated all 310 workloads on both CPUs.
+The runtime adapters used the public APIs. All engines split grep inputs
+into lines. Each CPU ran the same schedule once.
 
-The dynamic runs use public APIs. All engines split grep input into lines.
-rexc uses `contains(line)` and checks optional captures individually.
-Compilation was measured separately and excludes work deferred to the first search. The static views
-retain measurements from before the API migration.
+| CPU | Search wins | Compile wins |
+| --- | ---: | ---: |
+| Apple M3 Max | 309 / 310 | 306 / 310 |
+| Intel Core i9-9880H | 307 / 310 | 310 / 310 |
+
+The [seven-round report](https://gen740.github.io/rexc/benchmarks/rounds.html)
+shows execution order and sample variation. Intel ran on logical CPU 2 with
+Turbo enabled. Frequency varied even within a round. No sample was replaced.
+The static views retain earlier measurements.
 
 [Timing and scoring](benchmarks/full.html#method) ·
 [Reproduction steps](../bench/rebar/README.md) ·

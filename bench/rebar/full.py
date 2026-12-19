@@ -2,19 +2,21 @@
 import argparse
 import csv
 import hashlib
-import random
+import json
 import re
 import subprocess
 import sys
 import tomllib
+from contextlib import ExitStack
 from pathlib import Path
 
+import blocked
 from suite import REV
 
 OUT = Path("build/full")
 ENGINES = dict(rexc="rexc", rust="rust/regex", re2="re2", pcre2="pcre2/jit")
-ROUNDS = 7
-MEASUREMENT_TIMEOUT = 10
+ROUNDS = blocked.ROUNDS
+MEASUREMENT_TIMEOUT = blocked.TIMEOUT
 
 # Upstream identifies Unicode 16 by engine on these all-codepoint inputs.
 # Use the published Unicode 16 expectation only for these definitions.
@@ -133,47 +135,57 @@ def native_metric(c):
     return "build" if c["model"] == "compile" else "search"
 
 
-def run(complement=False):
+def run(complement=False, output=None):
     with (OUT / "cases.csv").open() as f:
-        cases = list(csv.DictReader(f))
-    for key in {c[k] for c in cases for k in ("pattern", "text")}:
-        if hashlib.sha256((OUT / "inputs" / key).read_bytes()).hexdigest() != key:
+        rows = list(csv.DictReader(f))
+    cases = {c["name"]: c for c in rows}
+    if len(rows) != 310 or len(cases) != 310:
+        sys.exit("Expected 310 distinct workloads")
+    for key in {c[k] for c in rows for k in ("pattern", "text")}:
+        if blocked.digest(OUT / "inputs" / key) != key:
             sys.exit("Input digest mismatch")
-    rng = random.Random(20261215)
-    out = csv.writer(sys.stdout, lineterminator="\n")
-    extra = ["metric"] if complement else []
-    out.writerow(["name", *extra, "engine", "status", "detail", *[f"ns{i+1}" for i in range(ROUNDS)]])
-    rng.shuffle(cases)
-    for i, c in enumerate(cases):
-        engines = list(ENGINES)
-        rng.shuffle(engines)
-        metrics = [""]
-        if complement:
-            metrics = [m for m in ("build", "search") if m != native_metric(c)]
-        for metric in metrics:
-            for e in engines:
-                model = metric + ":" + c["model"] if metric else c["model"]
-                args = [OUT / "compare", e, model, c["unicode"], c["fold"],
-                        OUT / "inputs" / c["pattern"], OUT / "inputs" / c["text"],
-                        c[e], str(ROUNDS)]
-                samples = [""] * ROUNDS
-                try:
-                    p = subprocess.run(args, capture_output=True, timeout=MEASUREMENT_TIMEOUT)
-                    status = {0: "ok", 2: "rejected", 3: "mismatch", 4: "limit"}.get(
-                        p.returncode, "error")
-                    detail = p.stderr.decode(errors="replace").strip().splitlines()
-                    detail = detail[-1][:180] if detail else ""
-                    if status == "error":
-                        detail = f"exit {p.returncode} {detail}"
-                    if status == "ok":
-                        samples = p.stdout.decode().split()
-                        assert len(samples) == ROUNDS and all(float(t) > 0 for t in samples)
-                except subprocess.TimeoutExpired:
-                    status, detail = "timeout", f"{MEASUREMENT_TIMEOUT} s including validation and samples"
-                out.writerow([c["name"], *([metric] if metric else []), e, status, detail, *samples])
-                sys.stdout.flush()
-        if (i + 1) % 10 == 0:
-            print(i + 1, c["name"], file=sys.stderr, flush=True)
+
+    host = blocked.Host()
+    plan = blocked.schedule(cases, ENGINES)
+    with ExitStack() as stack:
+        log = None
+        streams = {complement: sys.stdout}
+        if output:
+            # Keep a complete, immutable schedule even if the run is interrupted.
+            output.mkdir(parents=True)
+            meta = blocked.manifest(OUT, plan, host)
+            (output / "plan.json").write_text(json.dumps(plan, indent=2))
+            (output / "run.json").write_text(json.dumps(meta, indent=2))
+
+            def open_output(name):
+                return stack.enter_context((output / name).open("x", newline=""))
+
+            streams = {False: open_output("latest.csv"), True: open_output("complement.csv")}
+            events = open_output("events.csv")
+            log = csv.writer(events, lineterminator="\n")
+            log.writerow(blocked.FIELDS)
+        writers = {}
+        for extra, stream in streams.items():
+            w = writers[extra] = csv.writer(stream, lineterminator="\n")
+            w.writerow(["name", *(["metric"] if extra else []), "engine", "status",
+                        "detail", *[f"ns{i+1}" for i in range(ROUNDS)]])
+        for i, block in enumerate(plan, 1):
+            name, phase = block["name"], block["phase"]
+            case = cases[name]
+            extra = phase != (native_metric(case) or "pipeline")
+            if extra not in writers:
+                continue
+            results = blocked.measure(OUT, case, block, host, log)
+            for engine, values in results.items():
+                writers[extra].writerow([name, *([phase] if extra else []), engine, *values])
+            streams[extra].flush()
+            if log:
+                events.flush()
+            if i % 10 == 0 or i == len(plan):
+                print(f"{i}/{len(plan)} {name} {phase}", file=sys.stderr, flush=True)
+        if output:
+            meta["end"] = host.info()
+            (output / "run.json").write_text(json.dumps(meta, indent=2))
 
 
 if __name__ == "__main__":
@@ -181,8 +193,12 @@ if __name__ == "__main__":
     parser.add_argument("action", choices=["prepare", "run"])
     parser.add_argument("--complement", action="store_true",
                            help="Time the missing metric and both phases of regex-redux")
+    parser.add_argument("--output", type=Path,
+                        help="Run both metrics together in a new directory with an audit log")
     args = parser.parse_args()
+    if args.output and (args.complement or args.action != "run"):
+        parser.error("--output requires run without --complement")
     if args.action == "prepare":
         prepare()
     else:
-        run(args.complement)
+        run(args.complement, args.output)

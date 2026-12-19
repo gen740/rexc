@@ -1,4 +1,5 @@
 #pragma once
+#include <cstring>
 #include <initializer_list>
 #include <iterator>
 
@@ -36,6 +37,46 @@ inline bool native_rows(const Program& p, unsigned (&ends)[256]) {
   for (auto dst : p.edges)
     if (dst >= states) return false;
   return true;
+}
+
+// A fixed-width path needs one length guard, not a DFA row per byte.
+// Keep the class data in the executable image so the generated function
+// never holds a pointer to the temporary program.
+template <class Writer>
+size_t emit_predicates(Writer& w, const Program& p) {
+  if (!p.length || p.length > 127 || p.code.empty() ||
+      size_t(p.entry) + 1 != p.code.size() || p.sets.size() > limit)
+    return 0;
+
+  struct Ref {
+    std::uint16_t location, id;
+  };
+
+  Ref refs[127];
+  unsigned table = 0, offset = 0;
+  w.check_length(p.length);
+  for (int pc = p.entry; pc > 0; --pc) {
+    auto n = p.code[pc];
+    if (n.b != pc - 1) return 0;
+    if (n.op == Op::save || (n.op == Op::begin && pc == p.entry && !n.a))
+      continue;
+    if (n.op != Op::byte || offset >= p.length || unsigned(n.a) >= p.sets.size())
+      return 0;
+    auto at = w.predicate(offset++, p.sets[n.a]);
+    if (at) refs[table++] = {at, static_cast<std::uint16_t>(n.a)};
+  }
+  if (offset != p.length) return 0;
+  size_t bytes = w.finish(0);
+  if (!bytes || !table) return bytes;
+  auto start = (bytes + 7) & ~size_t(7);
+  auto size = p.sets.size() * sizeof(Bits);
+  if (start + size > Writer::byte_capacity) return 0;
+  auto dst = reinterpret_cast<unsigned char*>(w.dst);
+  std::memset(dst + bytes, 0, start - bytes);
+  std::memcpy(dst + start, p.sets.data(), size);
+  for (unsigned i = 0; i < table; ++i)
+    w.bind_table(refs[i].location, start + sizeof(Bits) * refs[i].id);
+  return start + size;
 }
 
 struct KernelCode {

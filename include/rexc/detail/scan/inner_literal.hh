@@ -22,7 +22,7 @@ struct InnerLiteral {
   Bits prefix;
   Bits repeated;
   size_t radius = 0;
-  bool lines = false, bounded = false;
+  bool lines = false, bounded = false, unrestricted = false;
   Pair alternate;
 
   // Bound line transitions from LF to a non-space byte on every path.
@@ -93,33 +93,39 @@ struct InnerLiteral {
     if (!repeated.has(needle.a)) radius = bytes;
   }
 
+  // Both pairs are required on every path. Sample once per iterator,
+  // including when its first window contains multiple matches.
+  struct Cursor {
+    size_t end = 0;
+    bool use_alternate = false;
+  };
+
+  bool prefer_alternate(View text) const {
+    auto sample = text.substr(0, 32768);
+    auto count = [&](Pair v) {
+      int n = 0;
+      for (size_t i = 0; i + v.gap < sample.size() && n < 64;) {
+        i = scan_pair<false>(sample, i, sample.size() - 1 - v.gap, v.a, v.b,
+                             v.gap);
+        if (i == View::npos) break;
+        ++n;
+        ++i;
+      }
+      return n;
+    };
+    return count(alternate) < count(needle);
+  }
+
   template <class F>
-  void windows(View text, F visit) const {
+  void windows(View text, Cursor& cursor, F visit) const {
     size_t left = 0, right = 0;
     size_t budget = text.size();
-    Pair probe = needle;
-    if (lines || bounded) {
-      // Compare candidate density on a bounded sample.
-      auto sample = text.substr(0, 32768);
-      auto count = [&](Pair v) {
-        int n = 0;
-        for (size_t i = 0; i + v.gap < sample.size() && n < 64;) {
-          i = scan_pair<false>(sample, i, sample.size() - 1 - v.gap, v.a, v.b,
-                               v.gap);
-          if (i == View::npos) break;
-          ++n;
-          ++i;
-        }
-        return n;
-      };
-      if (count(alternate) < count(needle)) probe = alternate;
-    }
-    auto clean = [](const char* ptr) {
-      std::uint64_t v;
-      std::memcpy(&v, ptr, 8);
-      v ^= 0x0a0a0a0a0a0a0a0aULL;
-      return !((v - 0x0101010101010101ULL) & ~v & 0x8080808080808080ULL);
-    };
+    if (!cursor.end && (lines || bounded))
+      cursor.use_alternate = prefer_alternate(text);
+    const Pair probe = cursor.use_alternate ? alternate : needle;
+    // SIMD locates LF, but only the following byte can prove a line
+    // transition. Whitespace runs may span multiple physical lines.
+    constexpr size_t block = ByteBlock::width;
     auto limited = [&](size_t i) {
       if (lines) {
         if (text[i] != '\n' || i + 1 >= text.size()) return false;
@@ -156,9 +162,10 @@ struct InnerLiteral {
           visit(text.substr(left));
           return;
         }
-        if (lines && lo - right >= 8 && clean(text.data() + lo - 8)) {
-          lo -= 8;
-          continue;
+        if (lines && lo - right >= block) {
+          auto skip = ByteBlock::skip<true>(text.data() + lo - block, 10);
+          lo -= skip;
+          if (skip == block) continue;
         }
         n += limited(--lo);
       }
@@ -171,9 +178,10 @@ struct InnerLiteral {
           visit(text.substr(left));
           return;
         }
-        if (lines && text.size() - hi >= 8 && clean(text.data() + hi)) {
-          hi += 8;
-          continue;
+        if (lines && text.size() - hi >= block) {
+          auto skip = ByteBlock::skip<false>(text.data() + hi, 10);
+          hi += skip;
+          if (skip == block) continue;
         }
         n += limited(hi++);
       }
@@ -186,6 +194,7 @@ struct InnerLiteral {
 
   void build(const Program& p) {
     std::vector<int> literal;
+    literal.reserve(p.sets.size());
     for (auto set : p.sets) {
       Interval v(set);
       literal.push_back(v.lo == v.hi ? v.lo : -1);
@@ -216,6 +225,10 @@ struct InnerLiteral {
           choices[count++] = pair;
       });
     if (!count) return;
+    // A candidate cannot occur at any other leading byte. Most branches
+    // in a large alternation never need to enumerate their suffix pairs.
+    Bits leads;
+    for (size_t i = 0; i < count; ++i) leads.set(choices[i].a);
     std::vector<std::uint64_t> necessary(p.code.size());
     for (int i = 1; i < int(p.code.size()); ++i) {
       auto n = p.code[i];
@@ -224,6 +237,8 @@ struct InnerLiteral {
       // Forward jumps only enter optional loop bodies.
       if ((n.op == Op::alt || n.op == Op::lazy) && n.a < i)
         bits &= necessary[n.a];
+      if (n.op != Op::byte || literal[n.a] < 0 || !leads.has(literal[n.a]))
+        continue;
       enumerate(i, [&](Pair pair) {
         auto at = std::find(choices, choices + count, pair);
         if (at != choices + count) bits |= std::uint64_t{1} << (at - choices);
@@ -245,8 +260,10 @@ struct InnerLiteral {
     bound(p);
     // Stop every path at its first proven occurrence. Everything before
     // the first textual candidate must lie in this prefix alphabet.
-    std::vector<int> pending{p.entry};
-    std::vector<bool> visited(p.code.size());
+    std::vector<int> pending;
+    pending.reserve(std::min<size_t>(p.code.size(), 32));
+    pending.push_back(p.entry);
+    std::vector<unsigned char> visited(p.code.size());
     while (!pending.empty()) {
       int pc = pending.back();
       pending.pop_back();
@@ -262,16 +279,26 @@ struct InnerLiteral {
       pending.push_back(n.b);
       if (n.op == Op::alt || n.op == Op::lazy) pending.push_back(n.a);
     }
+    unrestricted = std::all_of(std::begin(prefix.words), std::end(prefix.words),
+                               [](auto bits) { return ~bits == 0; });
   }
 
   size_t next(View text, size_t start) const {
     if (needle.a < 0) return start;
     if (text.size() - start <= needle.gap) return View::npos;
-    size_t at = needle.gap
-                    ? scan_pair<false>(text, start, text.size() - 1 - needle.gap,
-                                       needle.a, needle.b, needle.gap)
-                    : sparse_byte(text, start, char(needle.a));
+    size_t at;
+    if (needle.gap)
+      at = scan_pair<false>(text, start, text.size() - 1 - needle.gap, needle.a,
+                            needle.b, needle.gap);
+    else
+#ifdef REXC_DETAIL_AVX2
+      at = Filter::sparse_single(text, start, char(needle.a));
+#else
+      at = sparse_byte(text, start, char(needle.a));
+#endif
     if (at == View::npos) return at;
+    // Every preceding byte is admissible. A reverse scan would stop at start.
+    if (unrestricted) return start;
     while (at > start && prefix.has(static_cast<unsigned char>(text[at - 1])))
       --at;
     return at;

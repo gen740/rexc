@@ -12,6 +12,7 @@ struct BasicChain {
     unsigned char table[256]{};
     unsigned minimum = 0;
     bool loop = false;
+    int excluded = -1;
   };
 
   struct InlineFields {
@@ -39,10 +40,11 @@ struct BasicChain {
 
   constexpr bool build(const auto& p) {
     auto begin = p.code[p.entry];
-    if (begin.op != Op::begin || begin.a || p.names.size() > 9 ||
+    if (begin.op != Op::begin || begin.a || p.names.size() > inline_slots ||
         p.names.size() < 2 || !p.min_bytes || p.code.size() > limit)
       return false;
     int pc = begin.b;
+    if constexpr (!Frozen) fields.reserve(p.names.size() - 1);
     bool saved[inline_tags]{};
     int loop = -1;
     while (pc) {
@@ -90,7 +92,13 @@ struct BasicChain {
       auto& f = fields.emplace_back();
       f.loop = loop >= 0;
       f.minimum = min;
-      for (int i = 0; i < 256; ++i) f.table[i] = p.sets[id].has(i);
+      if (f.loop) {
+        auto inverse = p.sets[id];
+        inverse.invert();
+        Interval r(inverse);
+        if (r.lo == r.hi) f.excluded = r.lo;
+      }
+      p.sets[id].expand(f.table);
     }
     for (size_t i = 2; i < p.names.size() * 2; ++i)
       if (!saved[i]) return false;
@@ -115,6 +123,12 @@ struct BasicChain {
       if (j - 1 == optional && pos == s.size()) {
         omitted = true;
         break;
+      }
+      if (f.excluded >= 0) {
+        auto last = std::min(s.size(), s.find(char(f.excluded), pos));
+        if (last - pos < f.minimum) return false;
+        cuts[j++] = pos = last;
+        continue;
       }
       if (s.size() - pos < f.minimum) return false;
       for (auto last = pos + f.minimum; pos < last; ++pos)

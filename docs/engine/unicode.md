@@ -62,10 +62,17 @@ Scalar and byte matching share an ordered closure. Mixed expressions keep a
 scalar thread in place in priority order while raw threads consume its
 continuation bytes. A [homogeneous repeat](../../include/rexc/detail/unicode/scalar_run.hh) counts
 scalars using ASCII masks and lazily initialized 256-codepoint bitmaps.
+For a single scalar, AVX2 tests 64 bytes and NEON tests 32. A block
+can be skipped only if every byte is ASCII and outside the class.
+When an unbounded repeat accepts every supplementary scalar, a little-endian
+machine can validate two four-byte sequences together. Each prefix must
+lie between `F0 90` and `F4 8F`, and all six continuation bytes must have
+the form `10xxxxxx`. A failed check resumes ordinary decoding at the first byte.
 A rejected ASCII byte at the end of the minimum byte window excludes
-every start in that window. Long bounded runs can also advance by
-byte-identical copies of an already accepted scalar. Block comparisons
-stop at the maximum count and never cross the input end.
+every start in that window. For a four-byte scalar, the first three
+bytes select 64 consecutive code points. If all 64 belong to the class,
+a bounded run can check two more scalars together by comparing the
+prefixes and validating both final continuation bytes.
 A descending sequence of whole-run captures with the same predicate can
 select the first fitting width from the count alone. Fixed
 sequences can use a selective final byte and walk backwards by scalar.
@@ -116,6 +123,11 @@ can then be read directly. Two adjacent, fully populated bitmap pages
 allow a run of two-byte UTF-8 characters to be checked by lead byte and
 continuation bits alone. Ambiguous exits retain the ordered scalar matcher.
 
+For short ASCII inputs, the [tagged scanner](../../include/rexc/detail/unicode/ascii_tags.hh)
+records a mask of capture boundaries at each saved offset. Replay uses
+one AVX2 register or two NEON registers. Later saves overwrite earlier
+ones, so a repeated group keeps the last participating span.
+
 ## Keywords and word boundaries
 
 For [padded keywords](../../include/rexc/detail/unicode/scalar_keywords.hh), the
@@ -127,6 +139,9 @@ search start or consuming another word.
 For [whole Unicode words](../../include/rexc/detail/unicode/scalar_words.hh) bounded
 by two word boundaries, a maximal run supplies both endpoints. The
 minimum length counts scalars. The returned view retains byte offsets.
+Where two adjacent UTF-8 lead bytes cover only word characters, the
+scanner can check four two-byte encodings in a single 64-bit load.
+It stops at the first different prefix or invalid continuation.
 If each alternative captures a fixed number of scalars from the same
 subset of the word class, the first branch of each width wins. A scalar
 outside that subset but inside the word class invalidates the whole word.

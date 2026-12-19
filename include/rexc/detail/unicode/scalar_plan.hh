@@ -30,13 +30,7 @@ struct Cursor {
   bool accepts(int id) const { return alphabet.sets[id].has(value); }
 
   bool boundary(View s, size_t pos) const {
-    int left = -1;
-    if (pos) {
-      size_t start = pos - 1;
-      while (start && pos - start < 4 && (s[start] & 0xc0) == 0x80) --start;
-      left = utf8::impl::scalar(s.substr(0, pos), start);
-      if (start != pos) left = -1;
-    }
+    int left = utf8::impl::previous(s, pos).value;
     return word(left) != word(value);
   }
 };
@@ -127,6 +121,50 @@ inline bool valid_text(View s) {
   return true;
 }
 
+// The parser frequently sees the same scalar, escape or bracket
+// expression many times. Reuse its normalized ranges within this parse.
+// A hash collision costs a comparison and cannot select a different atom.
+struct ParsingAlphabet : Alphabet {
+  struct Entry {
+    size_t at;
+    int id;
+    unsigned char length, flags;
+  };
+
+  Entry entries[64];
+  std::uint64_t used = 0;
+
+  int operator()(Compiler& c) {
+    if (c.pattern.size() < 8 || c.pos >= c.pattern.size())
+      return Alphabet::operator()(c);
+    size_t at = c.pos;
+    auto first = static_cast<unsigned char>(c.pattern[at]);
+    unsigned hash = first;
+    if (first == '[' || first == '\\' || first >= 128) {
+      for (size_t i = 1;
+           i < (first == '[' ? 5u : 2u) && at + i < c.pattern.size(); ++i)
+        hash = hash * 33 + static_cast<unsigned char>(c.pattern[at + i]);
+    }
+    unsigned flags = c.insensitive | (c.dot_all << 1) | (c.extended << 2);
+    auto slot = (hash ^ (flags * 19)) & 63;
+    auto bit = std::uint64_t{1} << slot;
+    auto& e = entries[slot];
+    if ((used & bit) && e.flags == flags &&
+        c.pattern.substr(at).starts_with(c.pattern.substr(e.at, e.length))) {
+      c.pos += e.length;
+      return e.id;
+    }
+    int id = Alphabet::operator()(c);
+    if (c.pos - at <= 255) {
+      e = {at, id, static_cast<unsigned char>(c.pos - at),
+           static_cast<unsigned char>(flags)};
+      used |= bit;
+      sets[id].interned = true;
+    }
+    return id;
+  }
+};
+
 struct Plan {
   std::string source;
   detail::Program program;
@@ -134,6 +172,10 @@ struct Plan {
   bool allow_jit;
   std::optional<bytes::Regex> byte_plan;
   detail::SearchEngine engine;
+
+  bool whole_run() const {
+    return anchored && run.set >= 0 && program.code.size() == 1;
+  }
 
   bool fits(size_t bytes) const {
     return bytes >= program.min_bytes && bytes <= max_width;
@@ -168,6 +210,17 @@ struct Plan {
   size_t pair_width = 0;
   detail::LineRun lines;
 
+  bool boundary_at(View text, size_t pos) const {
+    Cursor cursor{alphabet};
+    cursor.read(text, pos);
+    return cursor.boundary(text, pos);
+  }
+
+  detail::Capture search_line(View text, size_t pos) const {
+    return lines.search(text, pos,
+                        [&](View line) { return accepts_line(line); });
+  }
+
   bool accepts_line(View line) const {
     const auto& set = alphabet.sets[lines.set];
     size_t count = 0;
@@ -188,7 +241,7 @@ struct Plan {
       for (auto range : values) {
         if (range.hi - range.lo > 2) return;
         for (int c = range.lo; c <= range.hi; ++c) {
-          int width = 1 + (c >= 128) + (c >= 2048) + (c >= 65536);
+          int width = utf8::impl::width(c);
           if (n && width != n) return;
           n = width;
           int byte = (n == 1 ? c : 0x80 | (c & 63)) | 32;
@@ -286,17 +339,22 @@ struct Plan {
         continue;
       size_t start = i, pc = 2;
       for (; pc <= program.length && start > pos; ++pc) {
-        auto prev = start - 1;
-        while (prev > pos && start - prev < 4 && (s[prev] & 0xc0) == 0x80)
-          --prev;
-        auto k = prev;
-        int c = utf8::impl::scalar(s, k);
-        if (k != start || !alphabet.sets[program.code[pc].a].has(c)) break;
+        auto [prev, c] = utf8::impl::previous(s, start, pos);
+        if (!alphabet.sets[program.code[pc].a].has(c)) break;
         start = prev;
       }
       if (pc > program.length) return s.substr(start, end - start);
     }
     return {};
+  }
+
+  // All three kernels consume a nonzero, fixed number of scalars.
+  bool fixed_width() const { return mask || pair_width || last_ascii >= 0; }
+
+  detail::Capture fixed_span(View text, size_t pos) const {
+    if (mask) return mask->search(alphabet, text, pos);
+    if (pair_width) return fixed(text, pos);
+    return suffix(text, pos);
   }
 
   const ScalarSingle* single_scanner(View s) const {
@@ -326,25 +384,33 @@ struct Plan {
     return true;
   }
 
-  explicit Plan(View pattern, bool allow_jit = true)
-      : source(pattern), allow_jit(allow_jit) {
+  explicit Plan(View pattern, bool allow_jit = true) : allow_jit(allow_jit) {
     if (try_byte_plan(pattern)) return;
-    Compiler c{source, true};
-    c.parse_tree(&alphabet);
-    auto root = c.tree[c.root];
-    if (!alphabet.mixed && root.op == detail::Op::repeat && root.b > 0 &&
-        root.c >= 32 && c.tree[root.a].op == detail::Op::byte) {
-      // A counted scalar needs one predicate and two counters. Keep the
-      // same expansion limit and avoid materializing a chain of copies.
-      c.check(size_t(2 * root.c - root.b) < Compiler::dynamic_limit,
-              "expanded program too large");
-      program = std::move(c.p);
-      program.min_bytes = root.b;
-      run.minimum = root.b;
-      run.maximum = root.c;
-      run.set = c.tree[root.a].a;
-      run.prepare(alphabet.sets[run.set]);
-      return;
+    Compiler c{pattern, true};
+    ParsingAlphabet parsed;
+    c.parse_tree(&parsed);
+    alphabet = std::move(parsed);
+    for (size_t i = 1; i < c.p.names.size(); ++i) {
+      auto& name = c.p.names[i];
+      auto offset = source.size();
+      source.append(pattern.substr(name.offset, name.length));
+      name.offset = offset;
+    }
+    if (!alphabet.mixed) {
+      if (auto repeat = c.counted_repeat(32)) {
+        program = std::move(c.p);
+        program.min_bytes = repeat->minimum;
+        run.minimum = repeat->minimum;
+        run.maximum = repeat->maximum;
+        run.set = repeat->set;
+        if (repeat->whole) {
+          anchored = true;
+          max_width = 4 * repeat->maximum;
+          return;
+        }
+        run.prepare(alphabet.sets[run.set]);
+        return;
+      }
     }
     c.lower_tree();
     program = std::move(c.p);
@@ -402,7 +468,7 @@ struct Plan {
       auto& set = alphabet.sets[run.set];
       if (!set.spans.empty()) {
         auto lo = set.spans.front().lo;
-        auto width = 1 + (lo >= 128) + (lo >= 2048) + (lo >= 65536);
+        auto width = utf8::impl::width(lo);
         program.min_bytes = std::max(program.min_bytes, run.minimum * width);
       }
       run.prepare(set);
@@ -444,17 +510,17 @@ struct Plan {
               program, [&](int id) { return alphabet.sets[id].ascii; }, 128))
         mask = std::move(m);
     }
-    if (!alphabet.mixed && !singles && !columns && !mask && !pair_width &&
-        last_ascii < 0 && !words.minimum && run.set < 0 && lines.set < 0 &&
-        program.min_bytes)
+    if (!alphabet.mixed && !singles && !columns && !fixed_width() &&
+        !words.minimum && run.set < 0 && lines.set < 0 && program.min_bytes)
       ascii_counter = std::make_unique<detail::CountDfa>();
     anchored = facts.anchored;
     if (!alphabet.mixed && engine.empty() && !choices && !mask && !interior &&
         (facts.captured || anchored))
       planner.ordered(engine, program,
                       [&](int id) { return alphabet.sets[id].ascii; });
-    if (engine.get<detail::OrderedScan>() && program.names.size() > 9 &&
-        program.names.size() <= 16)
+    if (engine.get<detail::OrderedScan>() &&
+        program.names.size() > detail::inline_slots &&
+        program.names.size() <= detail::AsciiTags::slots)
       tags = std::make_unique<detail::AsciiTags>();
     int pc = program.entry;
     if (program.code[pc].op == detail::Op::begin && !c.line_anchors) {

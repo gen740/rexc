@@ -20,6 +20,23 @@ constexpr size_t next_offset(View text, View hit) {
   return end == text.size() ? View::npos : end + 1;
 }
 
+// A bounded scanner returns false when it needs the ordinary iterator.
+// Discard partial totals on fallback. Nullable matches need next_offset()
+// and must never re-enter this loop at the same position.
+inline std::optional<size_t> count_nonempty(View text, size_t minimum,
+                                            auto search) {
+  size_t total = 0, pos = 0;
+  while (pos < text.size() && text.size() - pos >= minimum) {
+    std::optional<View> hit;
+    if (!search(pos, hit)) return {};
+    if (!hit) break;
+    if (hit->empty()) return {};
+    pos = match_end(text, *hit);
+    ++total;
+  }
+  return total;
+}
+
 template <class Regex>
 struct RangeCursor {};
 
@@ -116,8 +133,8 @@ struct Range {
       if (auto n = regex->bulk_count(text)) return *n;
     size_t total = 0;
     for (auto it = begin(); it != end(); ++it) {
-      if constexpr (requires { it.cursor.empty_tail; })
-        if (it.cursor.empty_tail) return total + it.cursor.empty_tail;
+      if constexpr (requires { it.cursor.remaining; })
+        if (it.cursor.remaining) return total + it.cursor.remaining;
       ++total;
     }
     return total;

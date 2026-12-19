@@ -154,8 +154,8 @@ struct ShortPaths {
 // transfers the entire match to the ordered NFA with untouched output.
 struct RecordPaths {
   static constexpr bool eligible(const auto& p) {
-    if (p.names.size() < 3 || p.names.size() > 9 || p.code.size() > 96 ||
-        p.code[1].op != Op::end || p.code[1].a)
+    if (p.names.size() < 3 || p.names.size() > inline_slots ||
+        p.code.size() > 96 || p.code[1].op != Op::end || p.code[1].a)
       return false;
     // Exclude nullable cycles. The NFA suppresses revisits at a position.
     unsigned char state[96]{};
@@ -184,7 +184,7 @@ struct RecordPaths {
     };
 
     Frame stack[96];
-    size_t tags[18];
+    size_t tags[inline_tags];
     std::fill_n(tags, 2 * p.names.size(), View::npos);
     size_t pos = 0, top = 0;
     int pc = p.code[p.entry].b;

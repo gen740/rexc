@@ -66,21 +66,8 @@ struct PaddedKeywords {
     if (!token) return false;
     auto begin = size_t(token->data() - text.data()),
          end = begin + token->size();
-    size_t left = begin, right = end;
-    while (left > start) {
-      size_t at = left - 1;
-      while (at > start && left - at < 4 && (text[at] & 0xc0) == 0x80) --at;
-      size_t next = at;
-      int c = utf8::impl::scalar(text.substr(0, left), next);
-      if (next != left || !a.sets[before].has(c)) break;
-      left = at;
-    }
-    while (right < text.size()) {
-      size_t next = right;
-      int c = utf8::impl::scalar(text, next);
-      if (!a.sets[after].has(c)) break;
-      right = next;
-    }
+    size_t left = a.sets[before].run_start(text, start, begin);
+    size_t right = a.sets[after].run_end(text, end);
     out[0] = text.substr(left, right - left);
     out[1] = text.substr(left, begin - left);
     out[2] = text.substr(end, right - end);

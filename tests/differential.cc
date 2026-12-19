@@ -16,13 +16,13 @@ unsigned pressure(std::mt19937& rng) {
   auto re = rexc::bytes::compile(P.view());
   auto portable = rexc::bytes::compile(P.view(), rexc::no_jit);
   if (!re || !portable) std::abort();
-  std::vector<size_t> scratch(4 * p.names.size() * p.code.size());
+  std::vector<size_t> scratch(bank_words(p.code.size(), p.names.size()));
   constexpr auto fixed = rexc::bytes::regex<P>;
   unsigned checks = 0;
   auto check_input = [&](const std::string& s, size_t start) {
     for (auto mode : {Mode::search, Mode::prefix, Mode::full}) {
       size_t pos = mode == Mode::search ? start : 0;
-      Capture expected[33]{};
+      Capture expected[Names::compact]{};
       execute(p, s, mode, pos, scratch.data(), expected);
       auto check = [&](const auto& engine) {
         auto got = mode == Mode::search   ? engine.search(s, pos)
@@ -113,7 +113,7 @@ unsigned spans() {
   auto native = rexc::bytes::compile(P.view());
   auto portable = rexc::bytes::compile(P.view(), rexc::no_jit);
   if (!native || !portable) std::abort();
-  std::vector<size_t> scratch(4 * p.names.size() * p.code.size());
+  std::vector<size_t> scratch(bank_words(p.code.size(), p.names.size()));
   unsigned checks = 0;
   for (int i = 0; i < 364; ++i) {
     std::string s;
@@ -121,7 +121,7 @@ unsigned spans() {
     for (auto mode : {Mode::full, Mode::prefix, Mode::search}) {
       size_t last = mode == Mode::search ? s.size() : 0;
       for (size_t start = 0; start <= last; ++start) {
-        Capture expected[33]{};
+        Capture expected[Names::compact]{};
         execute(p, s, mode, start, scratch.data(), expected);
         auto check = [&](const auto& engine) {
           auto m = mode == Mode::full     ? engine.match(s)
@@ -189,7 +189,7 @@ unsigned mixed_choices() {
       std::string s(j % 3 ? "ab" : "");
       for (int z = rng() % 60; z > 0; --z) s += "abcdbx!\n"[rng() % 8];
       for (auto mode : {Mode::full, Mode::prefix, Mode::search}) {
-        Capture expected[33];
+        Capture expected[Names::compact];
         size_t pos = mode == Mode::search ? rng() % (s.size() + 1) : 0;
         LargePlan::threads(ref.p, s, mode, pos, expected, scratch,
                            LargePlan::Bytes{ref.p});
@@ -260,7 +260,7 @@ int main() {
     auto p = Compiler{pat}.build();
     LargePlan wide(p);
     std::vector<size_t> workspace;
-    std::vector<size_t> scratch(4 * p.code.size() * p.names.size());
+    std::vector<size_t> scratch(bank_words(p.code.size(), p.names.size()));
     for (int i = 0; i < 50; i++) {
       std::string s;
       for (int j = rng() % 30; j > 0; --j) s += "abcc "[rng() % 5];
@@ -270,7 +270,7 @@ int main() {
       auto range = native->find_all(s);
       auto it = range.begin();
       while (pos <= s.size()) {
-        Capture ref[33]{};
+        Capture ref[Names::compact]{};
         execute(p, s, Mode::search, pos, scratch.data(), ref);
         if (!ref[0]) break;
         if (it == range.end()) std::abort();
@@ -291,7 +291,7 @@ int main() {
       }
       for (auto mode : {Mode::search, Mode::prefix, Mode::full}) {
         size_t start = mode == Mode::search ? rng() % (s.size() + 1) : 0;
-        Capture out[33]{};
+        Capture out[Names::compact]{};
         execute(p, s, mode, start, scratch.data(), out);
         auto got = mode == Mode::full     ? re->match(s)
                    : mode == Mode::prefix ? re->prefix(s)
@@ -299,7 +299,7 @@ int main() {
         auto jit = mode == Mode::full     ? native->match(s)
                    : mode == Mode::prefix ? native->prefix(s)
                                           : native->search(s, start);
-        Capture large[33]{};
+        Capture large[Names::compact]{};
         wide.run(p, s, mode, start, large, workspace);
         n += 3;
         for (size_t g = 0; g < p.names.size(); g++)
@@ -322,7 +322,7 @@ int main() {
     auto p = Compiler{pattern}.build();
     auto native = rexc::bytes::compile(pattern);
     if (!native) return 1;
-    std::vector<size_t> scratch(4 * p.code.size());
+    std::vector<size_t> scratch(bank_words(p.code.size(), p.names.size()));
     for (std::string unit : {"a", "ab", "ac", "abc", "acde", "cb", "3x", "12"}) {
       std::string text(23, '?');
       while (text.size() < 1200) text += unit;

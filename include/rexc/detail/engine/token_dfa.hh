@@ -66,7 +66,7 @@ struct TokenDfa {
 
   bool build(const Program& p, const std::vector<Bits>& sets,
              bool ascii_only = false) {
-    if (p.names.size() <= 9 || p.code.size() > 4096 ||
+    if (p.names.size() <= inline_slots || p.code.size() > 4096 ||
         p.code[p.entry].op != Op::alt)
       return false;
     ascii = ascii_only;

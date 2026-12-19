@@ -1,6 +1,6 @@
 #pragma once
-#include "scalar_chain.hh"
 #include "../engine/sequence.hh"
+#include "scalar_chain.hh"
 
 namespace rexc::unicode::impl {
 
@@ -31,7 +31,7 @@ struct ScalarPrefix {
       int c = set.front().lo;
       if (literal.empty() && a.sets[second].has(c)) return false;
       literal.push_back(c);
-      width += 1 + (c >= 128) + (c >= 2048) + (c >= 65536);
+      width += utf8::impl::width(c);
       int last = c < 128 ? c : 128 | (c & 63);
       if (literal.size() == 1) {
         pair.byte = last;
@@ -62,14 +62,7 @@ struct ScalarPrefix {
       at = i;
       for (int id : {second, first}) {
         size_t end = at;
-        while (at > pos) {
-          size_t prev = at - 1;
-          while (prev > pos && at - prev < 4 && (s[prev] & 192) == 128) --prev;
-          size_t next = prev;
-          int c = utf8::impl::scalar(s.substr(0, at), next);
-          if (next != at || !a.sets[id].has(c)) break;
-          at = prev;
-        }
+        at = a.sets[id].run_start(s, pos, at);
         if (end == at) {
           ok = false;
           break;

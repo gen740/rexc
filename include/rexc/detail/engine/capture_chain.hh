@@ -32,7 +32,7 @@ struct WordChoices {
     size_t width = 0;
     auto t = p.code[n.b];
     while (t.op == Op::byte) {
-      if (!EdgeScan::words(p.sets[t.a])) return false;
+      if (p.sets[t.a] != word_bytes) return false;
       ++width;
       t = p.code[t.b];
     }

@@ -5,6 +5,13 @@
 namespace rexc::detail {
 
 struct ThreadMachine {
+  // A visit stamp and a two-word work item per PC, two thread banks and seed
+  // tags.
+  static constexpr size_t storage_words(size_t width, size_t lanes,
+                                        size_t stride) {
+    return 3 * width + 2 * lanes * (stride + 1) + stride;
+  }
+
   // The same ordered closure works for byte and scalar alphabets. Capture
   // registers and assertion positions are always byte offsets in the input.
   template <bool Tagged = true, class Cursor>
@@ -17,7 +24,7 @@ struct ThreadMachine {
       throw Error{0, "invalid large program"};
     size_t lanes = width;
     if constexpr (requires { p.lanes; }) lanes = p.lanes;
-    auto required = 3 * width + 2 * lanes * (stride + 1) + stride;
+    auto required = storage_words(width, lanes, stride);
     if constexpr (requires { scratch.resize(required); }) {
       // Small worklists only need the generation and initial tags cleared.
       // Keep the stack buffer out of the large-program path.

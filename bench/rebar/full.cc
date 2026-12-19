@@ -50,6 +50,18 @@ struct Options {
   bool unicode, fold;
 };
 
+// In blocked mode stdin is a turnstile. Each engine keeps its compiled
+// expression and scratch space while the other processes take their turns.
+// All pipe traffic, including the readiness handshake, is outside the timer.
+bool blocked = false;
+
+void wait_for_turn(int round, size_t loops = 1) {
+  if (!blocked || round < 0) return;
+  if (round == 0) cout << "ready " << loops << '\n';
+  cout.flush();
+  if (cin.get() != '+') throw runtime_error("missing sample request");
+}
+
 template <bool Unicode>
 struct Rex {
   static auto build(View p) {
@@ -331,7 +343,9 @@ template <class F>
 void time_scan(F fn, size_t expected, int rounds) {
   verify(fn(), expected);
   size_t loops = 1;
-  for (int i = 0; i < rounds;) {
+  // Calibrate once. The calibration is never a ranked observation.
+  for (int i = -1; i < rounds;) {
+    wait_for_turn(i, loops);
     size_t sum = 0;
     auto start = Clock::now();
     for (size_t j = 0; j < loops; ++j) {
@@ -341,8 +355,11 @@ void time_scan(F fn, size_t expected, int rounds) {
     }
     auto ns = chrono::duration_cast<Ns>(Clock::now() - start).count();
     verify(sum, expected * loops);
-    if (i == 0 && ns < 1000000) {
-      loops *= 2;
+    if (i < 0) {
+      if (ns < 1000000)
+        loops *= 2;
+      else
+        ++i;
       continue;
     }
     cout << double(ns) / loops << '\n';
@@ -359,6 +376,7 @@ void measure(View model, View pattern, Options opts, View text, size_t expected,
   if (model == "regex-redux") {
     if (build) {
       for (int i = -1; i < rounds; ++i) {
+        wait_for_turn(i);
         auto start = Clock::now();
         Redux<T> re;
         auto ns = chrono::duration_cast<Ns>(Clock::now() - start).count();
@@ -397,6 +415,7 @@ void measure(View model, View pattern, Options opts, View text, size_t expected,
   const bool caps = kind == Model::Captures || kind == Model::GrepCaptures;
   if (build || (!search && model == "compile")) {
     for (int i = -1; i < rounds; ++i) {
+      wait_for_turn(i);
       auto start = Clock::now();
       T re(pattern, opts);
       auto ns = chrono::duration_cast<Ns>(Clock::now() - start).count();
@@ -423,9 +442,10 @@ string read_file(const char* path) {
 }  // namespace
 
 int main(int argc, char** argv) try {
-  if (argc != 9)
+  blocked = argc == 10 && View(argv[9]) == "--blocked";
+  if (argc != 9 && !blocked)
     throw runtime_error(
-        "engine model unicode fold pattern text expected rounds");
+        "engine model unicode fold pattern text expected rounds [--blocked]");
   View engine = argv[1];
   Options o{View(argv[3]) == "1", View(argv[4]) == "1"};
   auto pattern = read_file(argv[5]), text = read_file(argv[6]);

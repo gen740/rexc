@@ -1,5 +1,6 @@
 #pragma once
 #include <optional>
+
 #include "../scan/scan_literal.hh"
 
 namespace rexc::detail {
@@ -37,15 +38,25 @@ struct Candidate {
       anchored = true;
       return;
     }
+    // Unconditional capture boundaries are transparent to the filter.
+    // The verifier still walks them and records the original offsets.
+    auto after_tags = [&](int at) {
+      while (p.code[at].op == Op::save) at = p.code[at].b;
+      return at;
+    };
+    pc = after_tags(pc);
+    head = p.code[pc];
     if (head.op != Op::byte) return;
     int next = plus(p, pc);
     if (next >= 0) {
+      next = after_tags(next);
       auto n = p.code[next];
       if (n.op != Op::byte || !disjoint(p.sets[head.a], p.sets[n.a])) return;
       first = head.a;
       pc = next;
       next = plus(p, pc);
       if (next >= 0) {
+        next = after_tags(next);
         auto tail = p.code[next];
         if (tail.op != Op::byte || !disjoint(p.sets[n.a], p.sets[tail.a]))
           return;
@@ -144,6 +155,25 @@ struct Separator {
   }
 
   bool contains(const Program& p, View s) const {
+#ifdef REXC_DETAIL_NEON
+    // For short records test both ends of the input with overlapping
+    // loads. Only a positive block needs the exact position and neighbors.
+    if (s.size() >= 16 && s.size() <= 128) {
+      auto key = vdupq_n_u8(byte);
+      auto block = [&](size_t offset) {
+        auto v =
+            vld1q_u8(reinterpret_cast<const std::uint8_t*>(s.data() + offset));
+        return vceqq_u8(v, key);
+      };
+      auto ends = [&](size_t j) {
+        return vorrq_u8(block(j), block(s.size() - j - 16));
+      };
+      auto hits = ends(0);
+      if (s.size() > 32) hits = vorrq_u8(hits, ends(16));
+      if (s.size() > 64) hits = vorrq_u8(hits, vorrq_u8(ends(32), ends(48)));
+      if (!vmaxvq_u8(hits)) return false;
+    }
+#endif
     if (length > 1 || loop >= 0) {
       for (size_t i = 1; i < s.size(); ++i) {
         i = s.find(marker[0], i);
@@ -195,7 +225,12 @@ struct Separator {
 #endif
     for (size_t i = start + 1; i < s.size();) {
 #ifdef REXC_DETAIL_NEON
-      i = next(i);
+      if constexpr (Span)
+        i = next(i);
+      else
+        i = sparse_byte(s, i, char(byte));
+#elif defined(REXC_DETAIL_AVX2)
+      i = Filter::sparse_single(s, i, char(byte));
 #else
       i = sparse_byte(s, i, char(byte));
 #endif
@@ -218,17 +253,21 @@ struct Separator {
   }
 };
 
-// A fixed prefix followed by a repeated, captured byte and an end anchor.
+// A fixed prefix followed by a repeated byte (optionally captured) and $.
 // When the last prefix byte cannot be in the loop, the maximal trailing
 // run determines a unique alignment, even for an unanchored search.
 struct EndRun {
+#ifdef REXC_DETAIL_NEON
+  int low = -1;
+  unsigned char span = 0;
+#endif
   Bits members;
   int first = 0, length = 0;
 
   constexpr void build(const auto& p) {
-    if (p.names.size() != 2) return;
+    if (p.names.size() > 2) return;
     int pc = p.entry;
-    if (p.code[pc].op == Op::begin) pc = p.code[pc].b;
+    if (p.code[pc].op == Op::begin && !p.code[pc].a) pc = p.code[pc].b;
     first = pc;
     int count = 0, last = -1;
     while (p.code[pc].op == Op::byte) {
@@ -238,38 +277,77 @@ struct EndRun {
     }
     auto loop = p.code[pc];
     if (!count || loop.op != Op::alt || p.code[loop.b].op != Op::end ||
-        p.code[loop.b].b)
+        p.code[loop.b].a || p.code[loop.b].b)
       return;
     auto open = p.code[loop.a];
-    if (open.op != Op::save || open.a != 2) return;
-    auto branch = p.code[open.b];
-    if (branch.op != Op::alt) return;
-    auto left = p.code[branch.a], right = p.code[branch.b];
-    if (left.op != Op::byte || right.op != Op::byte || left.b != right.b) return;
-    auto close = p.code[left.b];
-    if (close.op != Op::save || close.a != 3 || close.b != pc) return;
-    members = p.sets[left.a];
-    for (int i = 0; i < 4; ++i) members.words[i] |= p.sets[right.a].words[i];
-    if (Candidate::disjoint(p.sets[last], members)) length = count;
+    if (p.names.size() == 1) {
+      if (open.op != Op::byte || open.b != pc) return;
+      members = p.sets[open.a];
+    } else {
+      if (open.op != Op::save || open.a != 2) return;
+      auto branch = p.code[open.b];
+      if (branch.op != Op::alt) return;
+      auto left = p.code[branch.a], right = p.code[branch.b];
+      if (left.op != Op::byte || right.op != Op::byte || left.b != right.b)
+        return;
+      auto close = p.code[left.b];
+      if (close.op != Op::save || close.a != 3 || close.b != pc) return;
+      members = p.sets[left.a];
+      for (int i = 0; i < 4; ++i) members.words[i] |= p.sets[right.a].words[i];
+    }
+    // With absolute anchors the prefix position is known, even when
+    // its final predicate overlaps the loop. Otherwise the disjoint
+    // predicates prove a unique cut by scanning from the end.
+    if (first != p.entry || Candidate::disjoint(p.sets[last], members))
+      length = count;
+#ifdef REXC_DETAIL_NEON
+    Interval r(members);
+    if (r.hi >= r.lo) {
+      low = r.lo;
+      span = r.hi - r.lo;
+    }
+#endif
   }
 
   constexpr void match(const auto& p, View s, bool search, size_t start,
-                       auto* out) const {
+                       auto* out, View literals = {}) const {
     if (start > s.size() || s.size() - start < size_t(length)) return;
     size_t boundary = s.size();
+#ifdef REXC_DETAIL_NEON
+    if (!std::is_constant_evaluated() && low >= 0 && boundary > start + length) {
+      // The anchored prefix can overlap the loop's alphabet. Never
+      // consume the required prefix bytes.
+      while (boundary - start >= 16) {
+        auto v = vld1q_u8(
+            reinterpret_cast<const std::uint8_t*>(s.data() + boundary - 16));
+        auto hits = vcleq_u8(vsubq_u8(v, vdupq_n_u8(low)), vdupq_n_u8(span));
+        auto mask = vget_lane_u64(
+            vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(hits), 4)), 0);
+        auto n = std::countl_one(mask) / 4;
+        boundary -= std::min<size_t>(n, boundary - start - length);
+        if (n != 16 || boundary == start + length) break;
+      }
+    }
+#endif
     while (boundary > start + length &&
            members.has((unsigned char)s[boundary - 1]))
       --boundary;
     size_t pos = boundary - length;
     if ((!search || first != p.entry) && pos != 0) return;
+    size_t cut = boundary - literals.size();
+    if (literals.size() == 2) {
+      if (s[cut] != literals[0] || s[cut + 1] != literals[1]) return;
+    } else if (!literals.empty() && s.substr(cut, literals.size()) != literals)
+      return;
     int pc = first;
-    for (size_t i = pos; i < boundary; ++i) {
+    for (size_t i = pos; i < cut; ++i) {
       auto n = p.code[pc];
       if (!p.sets[n.a].has((unsigned char)s[i])) return;
       pc = n.b;
     }
     out[0] = s.substr(pos);
-    if (boundary < s.size()) out[1] = s.substr(s.size() - 1);
+    if (p.names.size() > 1 && boundary < s.size())
+      out[1] = s.substr(s.size() - 1);
   }
 };
 
@@ -348,7 +426,7 @@ struct Sequence {
   constexpr Sequence() = default;
 
   constexpr explicit Sequence(const auto& p) : candidate(p) {
-    if (p.names.size() > 9 || p.straight || p.run_set >= 0) return;
+    if (p.names.size() > inline_slots || p.straight || p.run_set >= 0) return;
     if (p.names.size() > 1) {
       // A byte loop can leave only through its exit, regardless of
       // greediness. Skip tags and such loops to find a mandatory singleton.

@@ -10,6 +10,59 @@ struct LiteralCursor {
   size_t resume = 0;
   std::uint64_t bits = 0;
 
+  // A delimiter fixes the right edge of a candidate. Keep the remaining
+  // positions even when verification rejects a candidate inside the block.
+  template <bool Pair>
+  size_t delimiter(View s, size_t start, int a, int b = -1) {
+#if defined(REXC_DETAIL_AVX2) || defined(REXC_DETAIL_NEON)
+    constexpr size_t width = 64;
+#ifdef REXC_DETAIL_NEON
+    if constexpr (!Pair) return sparse_byte(s, start, char(a));
+#endif
+    for (;;) {
+      while (bits) {
+        auto i = resume - width + std::countr_zero(bits);
+        bits &= bits - 1;
+        if (i >= start) return i;
+      }
+      start = std::max(start, resume);
+      if (s.size() - start < width) break;
+#ifdef REXC_DETAIL_AVX2
+      auto mask = [&](size_t j) {
+        auto v = _mm256_loadu_si256(
+            reinterpret_cast<const __m256i*>(s.data() + start + j));
+        auto eq = _mm256_cmpeq_epi8(v, _mm256_set1_epi8(char(a)));
+        if constexpr (Pair)
+          eq = _mm256_or_si256(eq,
+                               _mm256_cmpeq_epi8(v, _mm256_set1_epi8(char(b))));
+        return unsigned(_mm256_movemask_epi8(eq));
+      };
+      bits = mask(0) | (std::uint64_t(mask(32)) << 32);
+#else
+      auto mask = [&](size_t j) {
+        auto v = vld1q_u8(
+            reinterpret_cast<const std::uint8_t*>(s.data() + start + j));
+        auto eq = vceqq_u8(v, vdupq_n_u8(a));
+        if constexpr (Pair) eq = vorrq_u8(eq, vceqq_u8(v, vdupq_n_u8(b)));
+        return eq;
+      };
+      constexpr uint8x16_t weights = {1, 2, 4, 8, 16, 32, 64, 128,
+                                      1, 2, 4, 8, 16, 32, 64, 128};
+      auto lo =
+          vpaddq_u8(vandq_u8(mask(0), weights), vandq_u8(mask(16), weights));
+      auto hi =
+          vpaddq_u8(vandq_u8(mask(32), weights), vandq_u8(mask(48), weights));
+      auto packed = vpaddq_u8(lo, hi);
+      bits = vgetq_lane_u64(vreinterpretq_u64_u8(vpaddq_u8(packed, packed)), 0);
+#endif
+      resume = start + width;
+    }
+#endif
+    if (start >= s.size()) return View::npos;
+    if constexpr (Pair) return scan_pair<true>(s, start, s.size() - 1, a, b);
+    return s.find(char(a), start);
+  }
+
 #if defined(REXC_DETAIL_AVX2)
   // After a nonempty greedy run, the byte at its end is a separator.
   // Keep membership bits for the unconsumed lanes in the current block.
@@ -106,17 +159,40 @@ struct LiteralCursor {
         };
         return _mm256_and_si256(eq(0), eq(gap));
       };
-      do {
-        auto p = s.data() + start;
-        auto a = mask(p), b = mask(p + 32);
-        start += 64;
-        if (_mm256_movemask_epi8(_mm256_or_si256(a, b))) {
-          bits = unsigned(_mm256_movemask_epi8(a)) |
-                 (std::uint64_t(unsigned(_mm256_movemask_epi8(b))) << 32);
-          resume = start;
-          break;
-        }
-      } while (start <= last && last - start >= 63);
+      auto save = [&](size_t at, __m256i a, __m256i b) {
+        bits = unsigned(_mm256_movemask_epi8(a)) |
+               (std::uint64_t(unsigned(_mm256_movemask_epi8(b))) << 32);
+        resume = at + 64;
+      };
+      // Stay on two vectors for dense hits. After a miss, overlap the
+      // tested block to align the first stream and probe 128 starts per
+      // branch. Retain only the first nonempty half in the cursor.
+      auto p = s.data() + start;
+      auto a = mask(p), b = mask(p + 32);
+      if (_mm256_movemask_epi8(_mm256_or_si256(a, b))) {
+        save(start, a, b);
+        continue;
+      }
+      start += 64;
+      if (start > last) return View::npos;
+      if (last - start >= 127) {
+        start -= reinterpret_cast<std::uintptr_t>(s.data() + start) & 31;
+        do {
+          p = s.data() + start;
+          auto a0 = mask(p), a1 = mask(p + 32);
+          auto a2 = mask(p + 64), a3 = mask(p + 96);
+          auto lo = _mm256_or_si256(a0, a1), hi = _mm256_or_si256(a2, a3);
+          if (_mm256_movemask_epi8(_mm256_or_si256(lo, hi))) {
+            if (_mm256_movemask_epi8(lo))
+              save(start, a0, a1);
+            else
+              save(start + 64, a2, a3);
+            break;
+          }
+          start += 128;
+        } while (start <= last && last - start >= 127);
+        if (start > last) return View::npos;
+      }
     }
   }
 #endif
@@ -125,7 +201,7 @@ struct LiteralCursor {
   size_t next(View s, size_t start, const char* word) {
 #if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_AVX2)
 #ifdef REXC_DETAIL_NEON
-    constexpr unsigned width = 16, stride = 4;
+    constexpr unsigned width = 32, stride = 2;
 #else
     constexpr unsigned width = 32, stride = 1;
 #endif
@@ -141,17 +217,20 @@ struct LiteralCursor {
       if (s.size() - start < width + 2) break;
 #ifdef REXC_DETAIL_NEON
       auto ptr = reinterpret_cast<const std::uint8_t*>(s.data() + start);
-      auto eq = [&](int j) {
-        auto v = vld1q_u8(ptr + j);
-        if constexpr (Fold) v = vorrq_u8(v, vdupq_n_u8(32));
-        return vceqq_u8(v, vdupq_n_u8(word[j]));
+      auto block = [&](int at) {
+        auto eq = [&](int j) {
+          auto v = vld1q_u8(ptr + at + j);
+          if constexpr (Fold) v = vorrq_u8(v, vdupq_n_u8(32));
+          return vceqq_u8(v, vdupq_n_u8(word[j]));
+        };
+        return vandq_u8(vandq_u8(eq(0), eq(1)), eq(2));
       };
-      auto matches = vandq_u8(vandq_u8(eq(0), eq(1)), eq(2));
-      bits =
-          vget_lane_u64(
-              vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(matches), 4)),
-              0) &
-          0x1111111111111111ULL;
+      auto a = block(0), b = block(16);
+      // Two bits per lane fit the two vectors into one register.
+      constexpr uint8x16_t weights = {1, 4, 16, 64, 1, 4, 16, 64,
+                                      1, 4, 16, 64, 1, 4, 16, 64};
+      auto packed = vpaddq_u8(vandq_u8(a, weights), vandq_u8(b, weights));
+      bits = vgetq_lane_u64(vreinterpretq_u64_u8(vpaddq_u8(packed, packed)), 0);
 #else
       auto eq = [&](int j) {
         auto v = _mm256_loadu_si256(

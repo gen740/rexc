@@ -9,7 +9,7 @@ namespace rexc::detail::arm64 {
 
 using Word = std::uint32_t;
 
-// Templates use x0 for the input, x1 for its length and x2/x3 as scratch.
+// Templates use x0 for the input, x1 for its length and x2/x3/x4 as scratch.
 // Branch immediates are patched after the labels have been bound.
 constexpr Word ne = 0x54000001, hi = 0x54000008, ls = 0x54000009,
                jump = 0x14000000;
@@ -121,13 +121,45 @@ struct Emitter {
     return finish(1);
   }
 
+  static constexpr size_t byte_capacity = Bytes;
+
+  void check_length(size_t n) {
+    put(length_check[0] | (Word(n) << 10));
+    branch(ne, 0);
+  }
+
+  // Noncontiguous sets select one 64-bit word by the high two bits.
+  // The variable shift uses the low six bits of the input byte.
+  std::uint16_t predicate(unsigned pos, Bits set) {
+    put(byte_check[0] | (pos << 10));
+    Starts pair(set);
+    if (pair.a >= 0 && (pair.b < 0 || (pair.a ^ pair.b) == 32)) {
+      if (pair.b >= 0) put(0x321b0042);  // orr w2,w2,#32
+      put(byte_check[1] | (Word(pair.b < 0 ? pair.a : pair.b) << 10));
+      branch(ne, 0);
+      return 0;
+    }
+    auto ref = used;
+    put(0x10000003);        // adr x3, table
+    put(0x53067c44);        // lsr w4,w2,#6
+    put(0xf8647863);        // ldr x3,[x3,x4,lsl #3]
+    put(0x9ac22463);        // lsr x3,x3,x2
+    put(0xf240007f);        // tst x3,#1
+    branch(0x54000000, 0);  // b.eq
+    return static_cast<std::uint16_t>(ref);
+  }
+
+  void bind_table(size_t at, size_t byte) {
+    // Both addresses are word aligned and within one 16 KiB image.
+    dst[at] |= Word(byte / 4 - at) << 5;
+  }
+
   size_t fixed(const Direct& plan) {
     if (plan.length > std::size(plan.ranges) || plan.length > 4095 ||
         (plan.run && plan.length > 1))
       return 0;
     if (plan.run) return repeated(plan);
-    put(length_check[0] | (Word(plan.length) << 10));
-    branch(length_check[1], 0);
+    check_length(plan.length);
     for (unsigned pos = 0; pos < plan.length;) {
       auto [lo, high] = plan.ranges[pos];
       if (lo == high) {

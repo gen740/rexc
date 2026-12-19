@@ -105,26 +105,33 @@ struct ClassRun {
 #else
   static constexpr bool simd = false;
 #endif
+#if defined(REXC_DETAIL_AVX2)
+  // A set bit marks a non-ASCII byte or a lane outside the mask.
+  // Standalone predicates store the complement of the accepted ASCII set.
+  __m256i outside(const char* ptr) const {
+    auto table = _mm256_broadcastsi128_si256(
+        _mm_loadu_si128(reinterpret_cast<const __m128i*>(masks)));
+    auto bits = _mm256_broadcastsi128_si256(
+        _mm_setr_epi8(1, 2, 4, 8, 16, 32, 64, -128, 0, 0, 0, 0, 0, 0, 0, 0));
+    auto m = _mm256_set1_epi8(15);
+    auto x = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(ptr));
+    // VPSHUFB indexes by low nibble and zeros high-bit lanes.
+    auto lo = _mm256_shuffle_epi8(table, x);
+    auto hi =
+        _mm256_shuffle_epi8(bits, _mm256_and_si256(_mm256_srli_epi16(x, 4), m));
+    return _mm256_cmpeq_epi8(_mm256_and_si256(lo, hi), _mm256_setzero_si256());
+  }
+#endif
+
   constexpr size_t locate(const auto& p, View s, size_t start) const {
     if (!std::is_constant_evaluated() && starts.a >= 0)
       return starts.next(s, start);
 #if defined(REXC_DETAIL_AVX2)
     if (!std::is_constant_evaluated() && start < s.size() && s.size() >= 32) {
-      auto table = _mm256_broadcastsi128_si256(
-          _mm_loadu_si128(reinterpret_cast<const __m128i*>(masks)));
-      auto bits = _mm256_broadcastsi128_si256(
-          _mm_setr_epi8(1, 2, 4, 8, 16, 32, 64, -128, 0, 0, 0, 0, 0, 0, 0, 0));
-      auto m = _mm256_set1_epi8(15);
       for (;;) {
         // Overlap the last load and mask off previously consumed lanes.
         auto base = std::min(start, s.size() - 32);
-        auto x = _mm256_loadu_si256(
-            reinterpret_cast<const __m256i*>(s.data() + base));
-        auto lo = _mm256_shuffle_epi8(table, _mm256_and_si256(x, m));
-        auto hi = _mm256_shuffle_epi8(
-            bits, _mm256_and_si256(_mm256_srli_epi16(x, 4), m));
-        unsigned candidates = _mm256_movemask_epi8(
-            _mm256_cmpeq_epi8(_mm256_and_si256(lo, hi), _mm256_setzero_si256()));
+        unsigned candidates = _mm256_movemask_epi8(outside(s.data() + base));
         candidates &= ~0u << (start - base);
         // Non-ASCII lanes also reach this check.
         while (candidates) {

@@ -16,20 +16,20 @@ and individual phases. Run from the repository root.
 JOBS=4 bash bench/run.sh rebar
 ```
 
-The runner prepares inputs, validates adapters and writes the three files
-below to `build/full/results/`. For a custom run, the same steps are:
+The runner prepares inputs, validates adapters and writes results to
+`build/full/results/`. For a custom run, start with a new output directory.
 
 ```sh
 set -e
 export CXX=clang++
 python3 -B bench/rebar/suite.py
 python3 -B bench/rebar/full.py prepare
-mkdir -p build/comparison build/full/results
+mkdir -p build/comparison
 nix build --impure --no-link --print-out-paths -f bench/comparison/deps.nix > build/comparison/paths
 bash bench/rebar/build.sh full
 python3 -B bench/rebar/check_full.py
-python3 -B bench/rebar/full.py run > build/full/results/latest.csv
-python3 -B bench/rebar/full.py run --complement > build/full/results/complement.csv
+python3 -B bench/rebar/check_blocked.py
+python3 -B bench/rebar/full.py run --output build/full/results
 JOBS=4 python3 -B bench/rebar/static_time.py > build/full/results/static-time.csv
 ```
 
@@ -49,8 +49,9 @@ The adapter implements count, count-spans, count-captures, grep,
 grep-captures, compile and regex-redux. All four engines are attempted even
 where upstream publishes counts only for a subset.
 
-All four views use the same 310 definitions. The first dynamic pass uses
-the upstream models. The complementary pass adds a compile measurement
+All four views use the same 310 definitions. The two dynamic CSVs are
+written together. `latest.csv` holds the upstream operations.
+`complement.csv` adds a compile measurement
 to each of the 271 search workloads and a warmed count to each of the 38
 compile workloads. Every build is validated with its original operation
 outside the timer. Compile-model validation texts can be very short.
@@ -62,23 +63,41 @@ sequence of searches and substitutions using those precompiled expressions.
 Both validate intermediate results and the final length. The combined
 upstream pipeline time remains in the raw first pass only.
 
-Each engine/case runs in a fresh process, with a fixed shuffle seed and a
-10-second wall limit for the entire process. Runtime compilation, runtime
-search and static search use the same limit. Validation, warm-up and all
-seven samples share that budget. A timeout during build validation
-does not establish that construction itself took ten seconds. A timed search sample is a
-batch average. The first batch doubles in length until at least one
-millisecond elapses. A compile sample measures construction, including JIT
-where enabled. Validation, scratch preparation and teardown are outside the
-compile timer. Each successful row has seven samples. The report uses their
-median. A wrong result, unsupported pattern, timeout or error removes only
-the affected engine. Each row compares valid results with rexc's reference
-count. A sole valid engine wins by default. The report separates these
-wins from head-to-head wins. Rows without a winner still count toward
-the denominator. Speedup divides the fastest eligible competitor time by the rexc
-time. It requires a valid result from both sides. The 2× card counts
-workloads where rexc takes at most half the fastest competitor time. Select a row for error details.
-These results come from local C++ bindings, not the upstream runner.
+### Runtime results
+
+Search and compile blocks for one case run back to back in seeded order.
+After a 200 ms cooldown each block starts four isolated workers. They
+warm up sequentially and take one turn each in seven shuffled rounds.
+Each engine occupies each position once or twice. Failed workers leave
+empty slots. There are no retries or frequency-based exclusions.
+
+Search doubles the batch size until an untimed batch lasts at least 1 ms.
+All seven samples use that repeat count. A compile turn times construction,
+including eager JIT work. Validation, scratch preparation and destruction
+are outside the compile timer. Each engine has 10 seconds of active wall
+time per block including setup, warm-up and validation. Waiting for other
+engines does not count. Only seven validated samples yield a median.
+
+Keep `latest.csv`, `complement.csv`, `plan.json`, `run.json` and
+`events.csv` together. Round zero records setup. The log includes
+partial results and, on pinned Linux hosts where available, clock and
+temperature readings at the edges of each turn. The harness never changes
+the CPU governor or Turbo settings. `bench/run.sh` also saves compiler
+and dependency information in `system.txt`.
+
+Copy both result directories to a checkout with the same
+`build/full/cases.csv`, then run the following command.
+
+```sh
+python3 -B bench/rebar/blocked_report.py path/to/arm path/to/intel build/report
+```
+
+The report checks both execution logs against the schedule and CSVs.
+Open `build/report/results.html` to inspect the seven rounds. A win
+requires a lower median than every validated peer and at least one peer.
+All 310 workloads stay in the denominator. The report also shows the
+score restricted to peers with the same reference count. The historical
+static views count a sole valid engine as a win.
 
 ### Static builds and searches
 
@@ -133,7 +152,8 @@ The pinned definitions supply several expected counts for three workloads
 on the complete Unicode scalar range. For `unicode/codepoints/letters-one`,
 `unicode/codepoints/letters-alt` and `wild/grapheme/codepoints`, the manifest
 uses Rebar's Unicode 16.0 counts for Rust regex as the reference for rexc.
-The other engines retain their upstream expectations. Only validated engines with the same expected count as rexc compete on these rows.
+The other engines retain their upstream expectations. Check the per-engine
+counts when comparing Unicode definitions.
 
 To check the byte offset and length of every match with ICU 76.1, run the
 following after preparing the inputs and building the full benchmark.
@@ -167,14 +187,20 @@ Ordinary report builds verify every pattern digest without the input corpora.
 The generator checks 1,240 original, 1,244 complementary and 620 static
 records per CPU, including failures. The page links to all six result files.
 
+For Pages, also package the two runtime directories as `arm/` and `intel/`
+in `docs/benchmarks/rounds.zip`. Include the common `cases.csv` at the root
+and only `latest.csv`, `complement.csv`, `plan.json`, `run.json`, `events.csv`
+and `system.txt` under each architecture. Review the host descriptions
+before publication. Run `python3 tools/site.py` to verify the archive against
+the four runtime CSVs and generate the interactive round details.
+
 The report always ranks all 310 workloads.
 The dynamic byte and Unicode adapters use `find_all(text).count()` for
 match counts. Span lengths and capture counts use ordinary `find_all`
-iteration. The December 16 dynamic runs on both CPUs use the public API
-and split grep input into lines for all engines. The latest refresh covers all 310
-searches per CPU across all four engines. The compile measurements and
-the original combined regex-redux timing come from earlier runs. ARM64
-system load varied, so treat its ranking as provisional.
+iteration. The December 19, 2026 (UTC) runtime results use the public API
+and split grep input into lines for all engines. They cover all 310
+searches and compilations on both CPUs. The extra combined regex-redux
+timing comes from the same schedule.
 The current rexc adapters
 check each capture with `m[i].has_value()`. Counts include group zero and
 empty groups that participated in the match. Validation warms the compiled

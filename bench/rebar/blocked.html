@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rexc · Rebar runtime results</title>
+<style>
+{{THEME}}
+main{max-width:1240px;margin:auto;padding:26px clamp(12px,3.25vw,44px) 62px}
+body{font-size:15px;font-variant-numeric:tabular-nums}
+h1,h2,h3,strong{letter-spacing:-.035em;line-height:1.16}
+h1{font-size:clamp(30px,4vw,48px);margin:4px 0 12px}h2{font-size:22px;margin:20px 0 9px}h3{font-size:17px}
+small,p,footer{color:var(--sub)}p{margin:8px 0 13px;max-width:86ch}small{display:block;font-size:13px;font-weight:400;line-height:1.5}
+.flex,.controls,.pair{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.flex,.controls{justify-content:space-between}.mast nav{justify-content:space-between;font-size:13px;color:#dbd0c9}
+.label{color:var(--accent);text-transform:uppercase;letter-spacing:.09em;font:700 12px var(--mono)}
+button,select,summary{cursor:pointer;font:inherit}
+select,button{color:var(--ink);border:1px solid var(--line);background:var(--paper);border-radius:7px;padding:6px 12px;font-size:14px}
+select:hover,button:hover,button[aria-pressed=true]{border-color:var(--accent);background:var(--active);color:var(--accent)}
+button[aria-pressed=true]{font-weight:650}
+.controls{margin-top:8px;position:sticky;top:0;z-index:3;background:var(--paper);padding:10px 0;border-bottom:1px solid var(--line)}
+.pair{gap:6px}
+#cards{display:grid;grid-template-columns:1.15fr 1fr 1fr;gap:12px;margin:16px 0}
+#cards div{border:1px solid var(--line);border-radius:10px;padding:16px 19px;background:var(--soft)}
+#cards strong{display:block;font-size:clamp(23px,3.1vw,35px);margin:6px 0}
+#cards div:first-child{background:var(--win)}#cards div:first-child strong,.win{color:var(--green)}
+#cards span{font-size:14px;font-weight:600}
+.wrap{overflow:auto;border:1px solid var(--line);border-radius:9px;margin:12px 0}
+#table{max-height:67vh;overscroll-behavior:contain}
+table{width:100%;border-spacing:0;font-size:14px;text-align:right;white-space:nowrap;line-height:1.44}
+th,td{padding:11px 12px;border-bottom:1px solid var(--line)}
+th{background:var(--soft);font-size:13px;position:sticky;top:0;color:var(--sub);z-index:1}
+td:first-child,th:first-child{text-align:left}tr:last-child td{border:0}
+tbody tr:hover{background:var(--soft)}
+td.best{color:var(--green);background:var(--win);font-weight:650}
+.loss,summary,button.link{color:var(--accent)}
+td.muted,.quiet{color:var(--sub);font-size:13px}
+button.link{border:0;background:none;padding:0;color:var(--ink);text-align:left;font-size:inherit;font-weight:600}
+button.link:hover{text-decoration:underline;text-underline-offset:3px;color:var(--accent)}
+#cases td:first-child{min-width:218px;max-width:350px;white-space:normal;overflow-wrap:anywhere}
+#cases td:first-child small{margin-top:3px}
+#cases tr{cursor:pointer}
+details{border-bottom:1px solid var(--line);padding:12px 0}
+summary{font-weight:600}
+details p,footer{font-size:14px}
+footer{margin:26px 0 0}
+pre,code{font-family:var(--mono);font-size:13px;overflow-wrap:anywhere}
+pre{max-height:185px;overflow:auto;padding:13px;background:var(--paper);border:1px solid var(--line);border-radius:8px;white-space:pre-wrap;line-height:1.5}
+dialog{color:var(--ink);background:var(--soft);border:1px solid var(--line);border-radius:14px;width:min(920px,96%);padding:0 20px 18px;max-height:91vh}
+dialog::backdrop{background:#0e0b09bb}dialog h2{overflow-wrap:anywhere;margin:0;max-width:84%;font-size:18px}
+dialog header{background:var(--soft);padding:16px 0;position:sticky;top:0;z-index:2;border-bottom:1px solid var(--line)}
+dialog td, dialog th{background:var(--paper)}dialog p{font-size:14px;overflow-wrap:anywhere}
+#legend{margin:0;font-size:13px}
+#jumps{font-size:13px;gap:14px}
+#jumps button{color:var(--accent)}
+#tracking{font-size:13px}
+.bars{display:grid;grid-template-columns:repeat(8,1fr);gap:6px;max-width:680px;text-align:center;margin:15px 0}
+.bars div{display:flex;flex-direction:column;justify-content:flex-end;gap:4px;font-weight:650}
+.bars i{background:var(--accent);border-radius:3px 3px 0 0;opacity:.8}
+.bars div:last-child i{background:var(--green)}
+.bars small{font-family:var(--mono);border-top:1px solid var(--line);padding-top:4px}
+@media(max-width:740px){
+  #cards{grid-template-columns:1fr;gap:7px}#cards div{display:grid;grid-template-columns:1fr auto;align-items:center;padding:10px 14px}
+  #cards small{grid-column:1/-1}#cards strong{margin:0}
+  .controls{gap:6px}button, select{padding:6px 9px;font-size:13px}
+  th,td{padding:9px;font-size:13px}#cases td:first-child{min-width:170px;max-width:200px}
+  #jumps{gap:7px 12px}dialog{padding:0 10px 10px}dialog h2{font-size:16px;max-width:72%}
+  .mast nav{font-size:12px}.mast nav span{margin-left:auto}#tracking{line-height:1.5}
+}
+</style>
+<body>
+<header class="mast"><nav><a class="brand" href="https://gen740.github.io/rexc/">rexc</a><a id="back" href="https://gen740.github.io/rexc/benchmarks/">← Full Rebar</a><a href="#method">Method ↓</a></nav></header>
+<main>
+<span class="label">Four engines · Seven rounds · One run per CPU</span>
+<h1>Search and compilation</h1>
+<p id="intro"></p>
+<div class="controls">
+ <div class="pair" id="platform" role="group" aria-label="Architecture"><button value="arm">ARM64</button><button value="intel">Intel x86-64</button></div>
+ <div class="pair" id="mode" role="group" aria-label="Measurement"><button value="search">Search time</button><button value="build">Compile time</button></div>
+</div>
+<div id="cards" aria-live="polite"></div>
+<div class="pair" id="jumps">
+ <span>Inspect</span>
+ <button class="link" data-key="imported/sherlock/holmes-coword-watson" data-mode="search">Holmes / Watson</button>
+ <button class="link" data-key="imported/leipzig/twain" data-mode="search">Twain</button>
+ <button class="link" data-key="imported/leipzig/word-ending-nn" data-mode="build">Word ending · compile</button>
+</div>
+<details id="conditions"><summary>CPU conditions, sample variation and rounds won</summary><div id="stats"></div></details>
+<div class="flex"><h2 id="heading">Workloads</h2>
+ <div class="pair">
+ <select id="filter" aria-label="Show results"><option value="all">All 310</option><option value="loss">Peer faster</option><option value="win">rexc faster</option><option value="close">Within 5%</option><option value="partial">Incomplete field</option></select>
+ <select id="sort" aria-label="Sort results"><option value="gap">Largest deficit first</option><option value="lead">Largest lead first</option><option value="mad">Most variable first</option><option value="name">Name</option></select>
+ </div>
+</div>
+<p id="legend">◆ Fastest median · Speedup = fastest valid peer / rexc · Above 1× favors rexc. Open a workload for its regex, order and timings.</p>
+<small id="disagree"></small>
+<div class="wrap" id="table" tabindex="0" aria-label="Scrollable results">
+<table><thead><tr><th id="total">Workload</th><th>Speedup</th><th>rexc</th><th>Rust regex</th><th>RE2</th><th>PCRE2-JIT</th><th>rexc wins</th></tr></thead><tbody id="cases"></tbody></table>
+</div>
+<details id="method"><summary>Method and reproducibility</summary>
+ <h3>One pass per machine</h3>
+ <p>Each workload has a search block and a compile block in randomized order. Every block starts with a 200 ms cooldown. Four isolated workers load the same input and warm up sequentially. Each ready worker takes one turn in each of seven rounds. The same seeded order runs on both CPUs.</p>
+ <p>A randomized four-round Latin square balances position and preceding engine. Three rounds from a second square follow. Each engine gets each position once or twice. Disqualified workers leave their slots empty. Frequency, rank and duration never trigger a replacement sample.</p>
+ <h3>What the timer includes</h3>
+ <p>Search uses an already compiled expression. One untimed calibration doubles the batch until it lasts at least 1 ms. Each timed batch uses that same repeat count and reports time per operation. Compile measures a fresh construction including eager JIT work. Each worker checks the expected result outside the timer. Compile also excludes scratch preparation and destruction.</p>
+ <p>Each engine gets 10 seconds of active wall time per block, including setup, warm-up and validation. Time waiting for another worker is excluded. Only seven complete validated samples enter the median. Partial samples stay in the event log. An outright win requires rexc to beat every valid peer, with at least one valid peer. A tie or a missing field of competitors contributes no win.</p>
+ <h3>Coverage</h3>
+ <p>All 310 non-test definitions from <a id="upstream">BurntSushi’s Rebar suite</a> use local C++ bindings and public regex APIs. All engines split lines for grep. The 21 pattern sets use ordered alternation. The 38 compile cases also run a count on their supplied validation input. Regex-redux measures its 15 expressions together. Its additional combined pipeline is logged separately.</p>
+ <p>Each engine must meet its own manifest count. Some Unicode definitions have different reference counts. The detail view flags them. Equal totals alone cannot prove the same capture spans.</p>
+ <p id="comparable"></p>
+ <p id="tracking"></p>
+ <pre id="system"></pre>
+</details>
+<footer class="flex"><span id="stamp"></span><span><a id="export" download>Summary CSV ↓</a> · <a href="#intro">Back to top ↑</a></span></footer>
+</main>
+<dialog id="detail" aria-labelledby="title">
+<header class="flex"><h2 id="title"></h2><button id="close">Close</button></header>
+<div id="content"></div>
+</dialog>
+<script>
+const db={{DATA}};
+const $=id=>document.getElementById(id);
+const names=['rexc','Rust regex','RE2','PCRE2-JIT'];
+const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+const seq=x=>x.toLocaleString('en-US');
+const pct=x=>(x*100).toFixed(1)+'%';
+function quantile(xs,q=.5){
+  if(!xs.length)return null;
+  const sorted=[...xs].sort((a,b)=>a-b);
+  const i=q*(sorted.length-1), f=i-Math.floor(i);
+  return sorted[Math.floor(i)]*(1-f)+sorted[Math.ceil(i)]*f;
+}
+function fmt(t){
+  if(t==null)return '—';
+  const unit=t<1000?0:t<1e6?1:t<1e9?2:3;
+  const n=t/(1000**unit);
+  return n.toFixed(n<10?3:2)+' '+['ns','µs','ms','s'][unit];
+}
+function ratio(x){return x==null?'—':x.toFixed(x>.99&&x<1.01?4:2)+'×'}
+function tab(headers,rows){
+  return '<div class="wrap"><table><thead><tr>'+headers.map(s=>'<th>'+s+'</th>').join('')+'</tr></thead><tbody>'+
+    rows.map(row=>'<tr>'+row.map(v=>'<td>'+v+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
+}
+const count=(rows,p)=>rows.filter(p).length;
+const machine=arch=>arch==='arm'?'ARM64':'Intel x86-64';
+const label=k=>k==='build'?'Compile':'Search';
+const mainSet=(a,k)=>Object.values(db.data[a][k]);
+const won=r=>r.result==='win';
+const params=new URLSearchParams(location.search);
+let cpu=params.get('cpu')==='intel'?'intel':'arm', phase=params.get('phase')==='build'?'build':'search';
+function stats(rows,host){
+  const clocked=rows.some(r=>r.cells.some(c=>c.clock.length));
+  const matrix=names.map((name,i)=>{
+    const cells=rows.map(r=>r.cells[i]).filter(c=>c.t);
+    const dev=cells.map(c=>c.mad);
+    const row=[name,cells.length+' / 310',seq(cells.length*7),pct(quantile(dev)),pct(quantile(dev,.9))];
+    if(clocked){
+      const freq=cells.flatMap(c=>c.clock.flatMap(v=>v.slice(0,2))).filter(x=>x>0);
+      row.push(freq.length?pct(count(freq,x=>x<=1e6)/freq.length):'—');
+    }
+    return row;
+  });
+  const meta=host.start;
+  let s='<p>'+esc(meta.platform)+' · '+label(phase)+' · '+esc(meta.time.slice(0,19).replace('T',' '))+' UTC start</p>';
+  if(meta.affinity.length===1) {
+    s+='<p>Logical CPU '+meta.affinity[0]+' via taskset · '+esc(meta.scaling_driver)+' · '+esc(meta.scaling_governor)+' governor · Turbo '+(meta.no_turbo==='0'?'enabled':'disabled')+'. Clock rates were not locked. The scheduler can also use the sibling thread.</p>';
+    const clocks=rows.flatMap(r=>r.cells.filter(c=>c.t).flatMap(c=>c.clock));
+    const freq=clocks.flatMap(t=>t.slice(0,2)).filter(x=>x>0);
+    const temp=clocks.flatMap(t=>t.slice(2)).filter(x=>x>0);
+    if(freq.length){
+      const amp=(xs,k,suffix)=>[0,.5,1].map(q=>(quantile(xs,q)/k).toFixed(k===1e6?2:1)).join(' / ')+suffix;
+      s+='<p>Reported clock '+amp(freq,1e6,' GHz')+' (min / median / max). '+pct(count(freq,x=>x<=1e6)/freq.length)+' of '+seq(freq.length)+' readings were at or below 1 GHz. ';
+      if(temp.length)s+='Core temperature '+amp(temp,1000,' °C')+'. ';
+      if(meta.core[2]&&host.end.core[2])s+='The core throttle counter rose by '+seq(host.end.core[2]-meta.core[2])+' over the entire run. ';
+      s+='The Linux readings bracket each successful turn. They are snapshots, so they cannot establish the clock during the timed operation.</p>';
+    }
+  } else {
+    s+='<p>System scheduling · No core pinning or CPU clock control. No per-turn hardware readings recorded.</p>';
+  }
+  s+='<p>Variation is the median absolute deviation of seven samples divided by their median. Lower means a tighter spread. These columns show the middle and 90th percentile across validated workloads.</p>';
+  s+=tab(['Engine','Validated','Samples','Median variation','P90 variation',...(clocked?['Readings ≤1 GHz']:[])],matrix);
+  const counts=Array.from({length:8},(_,i)=>count(rows,r=>r.turns===i));
+  s+='<h3>How often did rexc finish first?</h3><p>Each bar counts workloads by rounds won, from zero to seven. Only workloads with a validated comparison enter this chart.</p>';
+  s+='<div class="bars">'+counts.map((n,i)=>'<div>'+n+'<i style="height:'+100*n/Math.max(1,...counts)+'px"></i><small>'+i+'/7</small></div>').join('')+'</div>';
+  $('stats').innerHTML=s;
+}
+function list(){
+  const rows=db.data[cpu][phase], group=$('filter').value, order=$('sort').value;
+  const shown=Object.keys(rows).filter(n=>{
+    const r=rows[n];
+    if(group==='all')return true;
+    if(group==='close')return Math.abs(r.speedup-1)<=.05;
+    if(group==='partial')return r.cells.some(c=>!c.t);
+    return group===r.result;
+  });
+  const cmp=(a,b)=>a.localeCompare(b,'en');
+  shown.sort((a,b)=>{
+    const x=rows[a],y=rows[b];
+    if(order==='name')return cmp(a,b);
+    if(order==='mad')return (y.cells[0].mad??-1)-(x.cells[0].mad??-1)||cmp(a,b);
+    const direction=order==='gap'?1:-1;
+    if(x.speedup==null||y.speedup==null)return Number(x.speedup==null)-Number(y.speedup==null)||cmp(a,b);
+    return direction*(x.speedup-y.speedup)||cmp(a,b);
+  });
+  $('total').textContent='Workload · '+shown.length;
+  $('cases').innerHTML=shown.map(n=>{
+    const r=rows[n],q=db.cases[n],min=Math.min(...r.cells.map(c=>c.t??Infinity));
+    const desc=q.model+(q.unicode==='1'?' · Unicode':' · bytes')+' · '+seq(+q.size)+' B';
+    const time=r.cells.map(c=>c.t?'<td'+(c.t===min?' class="best">◆ ':'>')+fmt(c.t)+'</td>':'<td class="muted">'+esc(c.status)+'</td>').join('');
+    const arrow=won(r)?'▲ ':r.result==='loss'?'▼ ':'';
+    return '<tr><td><button class="link" data-key="'+esc(n)+'">'+esc(n)+'</button><small>'+desc+'</small></td><td class="'+r.result+'">'+arrow+ratio(r.speedup)+'</td>'+time+'<td>'+(r.turns!=null?r.turns+' / 7':'—')+'</td></tr>';
+  }).join('')||'<tr><td colspan="7">No results for this filter.</td></tr>';
+  $('table').scrollTop=0;$('table').scrollLeft=0;
+}
+function update(){
+  $('back').search='?cpu='+cpu;
+  $('back').hash=phase==='build'?'compile':'scan';
+  const host=db.hosts[cpu], rows=mainSet(cpu,phase);
+  const wins=count(rows,won), losses=count(rows,r=>r.result==='loss');
+  const passes=count(rows,r=>r.cells[0].t!=null), total=rows.filter(r=>r.speedup!=null);
+  const spread=quantile(rows.flatMap(r=>r.cells[0].t?[r.cells[0].mad]:[]));
+  for(const [group,value] of [['platform',cpu],['mode',phase]])for(const b of $(group).children)b.setAttribute('aria-pressed',b.value===value);
+  $('heading').textContent=machine(cpu)+' · '+label(phase).toLowerCase()+' time';
+  $('intro').textContent='One schedule across 310 workloads. '+(phase==='search'?'Search uses precompiled expressions after warm-up.':'Compile measures construction, including eager JIT work.');
+  const card=(h,n,sub)=>'<div><span>'+h+'</span><strong>'+n+'</strong><small>'+sub+'</small></div>';
+  $('cards').innerHTML=card('rexc fastest',wins+' / 310',losses+' peer wins · '+(310-wins-losses)+' other · '+passes+' validated')+
+    card('Won all seven rounds',count(total,r=>r.turns===7)+' / '+total.length,'Against every peer with a valid result')+
+    card('Median rexc variation',pct(spread),'Across '+passes+' workloads · relative MAD');
+  const majority=count(rows,r=>r.result==='loss'&&r.turns>=4), minority=count(rows,r=>won(r)&&r.turns<4);
+  $('disagree').textContent='Across '+total.length+' comparisons, rexc lost by median despite winning most rounds in '+majority+', and won by median without a round majority in '+minority+'.';
+  $('comparable').textContent='Only comparing peers with the same expected count gives '+count(rows,r=>r.same)+' / 310 rexc wins in this view. The main score includes every validated peer.';
+  $('upstream').href='https://github.com/BurntSushi/rebar/tree/'+db.rev;
+  $('tracking').innerHTML='C++20 · -O3 -DNDEBUG '+(cpu==='arm'?'-mcpu=native':'-march=native')+' · seed '+host.seed+'<br>Headers <code>'+esc(host.headers)+'</code><br>Schedule <code>'+esc(host.schedule)+'</code>';
+  $('system').textContent=host.system;
+  $('stamp').textContent=machine(cpu)+' · '+host.start.time.slice(0,19).replace('T',' ')+' – '+host.end.time.slice(0,19).replace('T',' ')+' UTC';
+  $('export').href=cpu+'-summary.csv';
+  stats(rows,host);
+  list();
+}
+function details(name,metric=phase){
+  const r=db.data[cpu][metric][name],q=db.cases[name];
+  $('title').textContent=name;
+  let s='<p>'+machine(cpu)+' · '+label(metric)+' · '+esc(q.model)+' · '+seq(+q.size)+' bytes · '+(q.unicode==='1'?'Unicode':'Byte mode')+(+q.fold?' · Case insensitive':'')+' · '+seq(+q.patterns)+' pattern(s)</p>';
+  const pattern=q.model==='regex-redux'?db.redux.join('\n'):db.expressions[q.pattern];
+  s+='<pre id="regex"></pre>';
+  const different=new Set(db.engines.map(e=>q[e])).size>1;
+  if(different)s+='<p>Reference counts vary across engines for this workload. Each result is checked against the count shown below.</p>';
+  s+=tab(['Engine','Median','Variation','Batch size','Expected','Valid samples'],r.cells.map((c,i)=>[
+    names[i],c.t?fmt(c.t):esc(c.status),c.t?pct(c.mad):'—',c.loops?seq(c.loops):'—',seq(+q[db.engines[i]]),c.t?'7 / 7':'—'
+  ]));
+  r.cells.forEach((c,i)=>{if(c.why)s+='<p>'+names[i]+' · '+esc(c.why)+'</p>'});
+  s+='<h3>Seven consecutive rounds</h3>';
+  s+=tab(['Round',...names,'Execution order'],r.order.map((order,i)=>{
+    const fastest=Math.min(...r.cells.filter(c=>c.t).map(c=>c.s[i]));
+    return [i+1,...r.cells.map(c=>c.t?(c.s[i]===fastest?'◆ ':'')+fmt(c.s[i]):'—'),
+      order.filter(j=>r.cells[j].t).map(j=>names[j]).join(' → ')];
+  }));
+  if(r.peer!=null) {
+    const a=r.cells[0],b=r.cells[r.peer];
+    const relative=quantile(a.s.map((v,i)=>b.s[i]/v));
+    s+='<p>Comparing the two medians gives '+ratio(r.speedup)+' against '+names[r.peer]+'. The median of the seven within-round ratios is '+ratio(relative)+'. Only the first comparison determines the ranking.</p>';
+  }
+  s+='<p>Only fully validated engines appear in the round table. The raw log retains failed attempts and their positions.</p>';
+  if(r.cells.some(c=>c.clock.length)){
+    const unit=(z,d)=>z==null?'—':(z/d).toFixed(d===1e6?2:0);
+    s+='<h3>Clock and temperature</h3><p>Before → after each turn, in execution order. These readings do not adjust the scores.</p>';
+    s+=tab(['Round','Engine','Clock · GHz','Core · °C'],r.order.flatMap((order,k)=>
+      order.filter(i=>r.cells[i].t&&r.cells[i].clock[k]).map(i=>{
+        const [a,b,c,d]=r.cells[i].clock[k];
+        return [k+1,names[i],unit(a,1e6)+' → '+unit(b,1e6),unit(c,1000)+' → '+unit(d,1000)];
+      })));
+  }
+  $('content').innerHTML=s;
+  $('regex').textContent=pattern;
+  $('detail').showModal();$('detail').scrollTop=0;
+}
+$('platform').onclick=e=>{if(e.target.value){cpu=e.target.value;update()}};
+$('mode').onclick=e=>{if(e.target.value){phase=e.target.value;update()}};
+$('jumps').onclick=e=>{if(e.target.dataset.key)details(e.target.dataset.key,e.target.dataset.mode)};
+$('cases').onclick=e=>{const btn=e.target.closest('tr')?.querySelector('button');if(btn)details(btn.dataset.key)};
+$('sort').onchange=$('filter').onchange=list;
+$('close').onclick=()=>$('detail').close();
+document.querySelector('a[href="#method"]').onclick=()=>$('method').open=true;
+update();
+const initial=params.get('case');
+if(initial&&Object.hasOwn(db.cases,initial))details(initial);
+</script>
+</body>
+</html>

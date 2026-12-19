@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <bit>
+#include <optional>
 #include <utility>
 
 #include "../engine/history.hh"
@@ -224,6 +225,15 @@ struct Compiler {
     return b;
   }
 
+  // Unescaped bytes outside classes have the same spelling in both
+  // front ends. Keep metacharacters and quantifier binding in the parser.
+  static constexpr auto ordinary = [] {
+    std::array<bool, 256> table;
+    table.fill(true);
+    for (unsigned char c : View(R"(\.[]()|^$*+?{})")) table[c] = false;
+    return table;
+  }();
+
   bool has_boundary = false, has_anchor = false;
 
   template <class Alphabet>
@@ -251,6 +261,12 @@ struct Compiler {
       dot_all = dot;
       multiline = lines;
       extended = space;
+      if constexpr (std::is_same_v<Alphabet, std::nullptr_t>) {
+        // Preserve repeated groups for the DFA's suffix and loop analysis.
+        if (dynamic && tree[child].op == Op::alt &&
+            View("*+?{").find(char(peek())) == View::npos)
+          child = byte_choice(child);
+      }
       return id ? node({Op::group, child, id}) : child;
     }
     if (peek() == '^' || peek() == '$') {
@@ -262,10 +278,10 @@ struct Compiler {
       return node({Op::byte, (*alphabet)(*this)});
     // Keep raw runs as one syntax node. A following quantifier binds
     // only the final byte, which must be parsed as a separate atom.
-    if (pattern.size() >= 128 && !insensitive && !extended) {
+    if (!extended && (dynamic || (pattern.size() >= 128 && !insensitive))) {
       auto end = pos;
       while (end < pattern.size() &&
-             View(R"(\.[]()|^$*+?{})").find(pattern[end]) == View::npos)
+             ordinary[static_cast<unsigned char>(pattern[end])])
         ++end;
       if (end > pos && end < pattern.size() &&
           View("*+?{").find(pattern[end]) != View::npos)
@@ -274,24 +290,73 @@ struct Compiler {
         check(end <= 0x7fffffff, "literal offset too large");
         auto begin = pos;
         pos = end;
-        return node({Op::literal, int(begin), int(end)});
+        return node({Op::literal, int(begin), int(end), int(insensitive)});
       }
     }
-    auto b = byte_set();
+    return byte_node(byte_set());
+  }
+
+  // Only untagged single-byte alternatives can share one predicate.
+  constexpr int byte_choice(int root_id) {
+    Bits merged;
+    for (int i = root_id;; i = tree[i].a) {
+      bool split = tree[i].op == Op::alt;
+      auto arm = tree[split ? tree[i].b : i];
+      if (arm.op != Op::byte) return root_id;
+      for (int j = 0; j < 4; ++j) merged.words[j] |= p.sets[arm.a].words[j];
+      if (!split) return byte_node(merged);
+    }
+  }
+
+  // Each predicate is interned once. Repeated byte classes and expanded
+  // groups reuse their slot. Always check all bits before accepting a hit.
+  struct SetCache {
+    std::uint16_t ids[256]{};
+  };
+
+  SetCache* cache = nullptr;
+
+  constexpr int intern_set(Bits b) {
+    std::uint16_t* slot = nullptr;
+    if (cache) {
+      auto hash = b.words[0] ^ std::rotl(b.words[1], 13) ^
+                  std::rotl(b.words[2], 31) ^ std::rotl(b.words[3], 47);
+      auto index = (hash * 0x9e3779b97f4a7c15ULL) >> 56;
+      // The cache is present from the first insertion and never erases
+      // slots. An empty slot therefore proves the predicate is new.
+      // Bound collision probes and retain the exact linear fallback.
+      for (unsigned j = 0; j < 4; ++j) {
+        slot = &cache->ids[(index + j) & 255];
+        if (!*slot) {
+          p.sets.push_back(b);
+          *slot = std::uint16_t(p.sets.size());
+          return int(p.sets.size()) - 1;
+        }
+        if (p.sets[*slot - 1] == b) return *slot - 1;
+      }
+    }
     int i = 0;
     while (i < int(p.sets.size()) && p.sets[i] != b) ++i;
     if (i == int(p.sets.size())) p.sets.push_back(b);
-    return node({Op::byte, i});
+    return i;
   }
 
-  // Balance long generated concatenations and alternatives before lowering.
-  constexpr int join(Op op, std::vector<int>& ids) {
-    if (ids.empty()) return 0;
-    for (size_t n = ids.size(); n > 1; n = (n + 1) / 2) {
+  constexpr int byte_node(Bits b) { return node({Op::byte, intern_set(b)}); }
+
+  // Nested groups share a stack of node IDs. Each group owns a suffix
+  // of completed alternatives followed by its current concatenation.
+  std::vector<int> pending{};
+
+  constexpr int join(Op op, size_t start) {
+    if (start == pending.size()) return 0;
+    auto* ids = pending.data() + start;
+    for (size_t n = pending.size() - start; n > 1; n = (n + 1) / 2) {
       for (size_t i = 0; i < n; i += 2)
         ids[i / 2] = i + 1 < n ? node({op, ids[i], ids[i + 1]}) : ids[i];
     }
-    return ids[0];
+    int result = ids[0];
+    pending.resize(start);
+    return result;
   }
 
   template <class Alphabet = std::nullptr_t>
@@ -299,8 +364,9 @@ struct Compiler {
     check(++nesting <= 64, "nesting too deep");
     int result = -1;
     bool balance = (dynamic || wide_static) && pattern.size() > 512;
-    std::vector<int> branches, terms;
+    size_t branches = pending.size();
     do {
+      size_t terms = pending.size();
       int seq = 0;
       while (peek() != -1 && peek() != ')' && peek() != '|') {
         if (extended && View(" \t\r\n\f\v#").find(pattern[pos]) != View::npos) {
@@ -334,13 +400,12 @@ struct Compiler {
           x = node({take('?') ? Op::lazy_repeat : Op::repeat, x, lo, hi});
         }
         if (balance)
-          terms.push_back(x);
+          pending.push_back(x);
         else
           seq = seq ? node({Op::seq, seq, x}) : x;
       }
       if (balance) {
-        branches.push_back(join(Op::seq, terms));
-        terms.clear();
+        pending.push_back(join(Op::seq, terms));
       } else
         result = result < 0 ? seq : node({Op::alt, result, seq});
     } while (take('|'));
@@ -389,6 +454,81 @@ struct Compiler {
 
   int budget = dynamic ? 65536 : 4096;
 
+  // A bounded predicate emits one byte per copy and an extra split for
+  // each optional copy. Counter plans must enforce the same program limit.
+  static constexpr size_t repeat_cost(Node repeat) {
+    return size_t(2 * repeat.c - repeat.b);
+  }
+
+  struct CountedRepeat {
+    int set;
+    size_t minimum, maximum;
+    bool whole;
+  };
+
+  constexpr std::optional<CountedRepeat> counted_repeat(int threshold) const {
+    auto n = tree[root];
+    // Absolute anchors reduce every operation to one full-width check.
+    // Keep captures and line anchors on the normal lowering path.
+    bool whole = false;
+    if (n.op == Op::seq && !line_anchors && tree[n.b].op == Op::end) {
+      auto prefix = tree[n.a];
+      if (prefix.op != Op::seq || tree[prefix.a].op != Op::begin) return {};
+      n = tree[prefix.b];
+      whole = true;
+    }
+    if (n.op != Op::repeat || n.b <= 0 || n.c < (whole ? 1 : threshold) ||
+        tree[n.a].op != Op::byte)
+      return {};
+    check(repeat_cost(n) + (whole ? 2 : 0) < instruction_limit(),
+          "expanded program too large");
+    return CountedRepeat{tree[n.a].a, size_t(n.b), size_t(n.c), whole};
+  }
+
+  // Every edge out of a lowered subtree points to its continuation.
+  // Lower the first copy once and rebase its local edges for each copy.
+  // Predicate IDs, assertions and capture slots are shared, never rebased.
+  constexpr int lower_copies(Node n, Op split, int exit) {
+    const int base = int(p.code.size()), remaining = budget;
+    const size_t before = p.length;
+    const int entry = lower(n.a, exit);
+    const int width = int(p.code.size()) - base;
+    const int optional = n.c - n.b;
+    const size_t total = size_t(base) + size_t(width) * n.c + optional;
+    check(total <= instruction_limit(), "expanded program too large");
+    auto extra = size_t(remaining - budget) * (n.c - 1);
+    check(extra < size_t(budget), "expansion limit exceeded");
+    budget -= int(extra);
+    p.length += (p.length - before) * (n.c - 1);
+    if (optional) p.straight = false;
+    const bool shared = split == Op::alt && optional > 32 && !nullable(n.a);
+    if (total > p.code.capacity())
+      p.code.reserve(std::max(total, p.code.capacity() * 2));
+    int next = entry;
+    if (optional) {
+      next = int(p.code.size());
+      p.code.push_back({split, entry, exit});
+    }
+    for (int i = 1; i < n.c; ++i) {
+      const int delta = int(p.code.size()) - base;
+      auto link = [&](int pc) { return pc == exit ? next : pc + delta; };
+      for (int j = 0; j < width; ++j) {
+        auto ins = p.code[base + j];
+        ins.b = link(ins.b);
+        if (ins.op == Op::alt || ins.op == Op::lazy) ins.a = link(ins.a);
+        p.code.push_back(ins);
+      }
+      int body = link(entry);
+      if (i < optional) {
+        p.code.push_back({split, body, shared ? exit : next});
+        next = int(p.code.size()) - 1;
+      } else {
+        next = body;
+      }
+    }
+    return next;
+  }
+
   constexpr int lower(int id, int next) {
     check(--budget > 0, "expansion limit exceeded");
     auto n = tree[id];
@@ -398,11 +538,11 @@ struct Compiler {
       case Op::literal:
         for (int j = n.b; j > n.a;) {
           Bits b;
-          b.set(static_cast<unsigned char>(pattern[--j]));
-          size_t i = 0;
-          while (i < p.sets.size() && p.sets[i] != b) ++i;
-          if (i == p.sets.size()) p.sets.push_back(b);
-          next = emit({Op::byte, int(i), next});
+          unsigned char c = pattern[--j];
+          b.set(c);
+          // The active flags may have changed since parsing this run.
+          if (n.c && unsigned((c | 32) - 'a') < 26) b.set(c ^ 32);
+          next = emit({Op::byte, intern_set(b), next});
         }
         return next;
       case Op::seq:
@@ -417,8 +557,9 @@ struct Compiler {
       case Op::repeat: {
         // Keep the exit on edge b so greedy scanners cannot follow a cycle.
         auto split = n.op == Op::lazy_repeat ? Op::lazy : Op::alt;
-        if ((dynamic || wide_static) && n.c >= 16 && tree[n.a].op == Op::byte) {
-          auto count = size_t(2 * n.c - n.b);
+        if ((dynamic ? n.c >= 1 : wide_static && n.c >= 16) &&
+            tree[n.a].op == Op::byte) {
+          auto count = repeat_cost(n);
           check(count < instruction_limit() &&
                     p.code.size() <= instruction_limit() - count,
                 "expanded program too large");
@@ -446,6 +587,7 @@ struct Compiler {
           }
           return next;
         }
+        if (dynamic && n.c >= 8) return lower_copies(n, split, next);
         if (n.c < 0) {
           int loop = emit({split, 0, next});
           int child = lower(n.a, loop);
@@ -509,28 +651,11 @@ struct Compiler {
     return size_t(x ^ (x >> 31));
   }
 
-  constexpr void determinize(auto emit_edge) {
+  constexpr Bits classify(int (&reps)[256]) {
     check(!p.code.empty() && p.code.size() <= limit && p.width == 0 &&
               size_t(p.entry) < p.code.size(),
           "invalid DFA input");
-    // A one-bit difference from the preceding byte starts a new class.
-    // Merge all such boundaries a machine word at a time.
-    Bits boundaries;
-    boundaries.set(0);
-    for (auto& set : p.sets) {
-      std::uint64_t carry = 0;
-      for (int i = 0; i < 4; ++i) {
-        auto w = set.words[i];
-        boundaries.words[i] |= w ^ ((w << 1) | carry);
-        carry = w >> 63;
-      }
-    }
-    // A boundary needs one bit of left context. Split the alphabet so
-    // every transition has a consistent word classification on the right.
-    if (has_boundary)
-      for (int c = 1; c < 256; ++c)
-        if (word(c) != word(c - 1)) boundaries.set(c);
-    int reps[256];
+    auto boundaries = byte_cuts(p.sets, has_boundary);
     for_each(boundaries, [&](int c) {
       check(size_t(p.width) < std::size(reps), "DFA class limit exceeded");
       reps[p.width++] = c;
@@ -540,14 +665,48 @@ struct Compiler {
       std::fill(p.classes.begin() + reps[i], p.classes.begin() + end,
                 static_cast<unsigned char>(i));
     }
+    return boundaries;
+  }
+
+  constexpr void determinize(auto emit_edge) {
+    int reps[256];
+    auto boundaries = classify(reps);
     auto estimate = p.length + 2;
     p.rows.reserve(estimate);
     if (!std::is_constant_evaluated()) p.edges.reserve(estimate * p.width);
+    // A straight program has one possible successor per consuming
+    // instruction. Saves do not affect acceptance. Number rows by byte
+    // position and send every failed predicate to one shared sink.
+    if (dynamic && p.straight) {
+      const int sink = int(p.length) + 1;
+      int row = 0;
+      bool accepts = true;
+      for (int pc = p.entry; pc; pc = p.code[pc].b) {
+        auto n = p.code[pc];
+        if (n.op != Op::byte) {
+          // Interior anchors cannot succeed on this unique path.
+          if (n.op == Op::begin && row != 0) accepts = false;
+          if (n.op == Op::end && row != sink - 1) accepts = false;
+          continue;
+        }
+        ++row;
+        p.rows.push_back({false});
+        const auto& set = p.sets[n.a];
+        for (int k = 0; k < p.width; ++k)
+          emit_edge(set.has(reps[k]) ? row : sink);
+      }
+      p.rows.push_back({accepts});
+      p.rows.push_back({false});
+      for (int k = 0; k < 2 * p.width; ++k) emit_edge(sink);
+      return;
+    }
     // Intern the destinations before epsilon expansion. Many byte classes
     // share a destination, especially the rejecting state.
     std::vector<Bits> states;
     states.reserve(estimate);
-    std::array<bool, dynamic_states> previous{};
+    // intern() writes the context before a new state can be read.
+    std::array<bool, dynamic_states> previous;
+    previous[0] = false;
     Bits first;
     first.set(p.entry);
     states.push_back(first);
@@ -596,10 +755,12 @@ struct Compiler {
     // together. Only jumps to non-adjacent successors need a scatter.
     std::uint64_t columns[256];
     std::uint64_t jumps = 0;
-    const bool packed =
-        dynamic && !has_boundary && p.code.size() <= 64 && !p.straight;
+    bool words[256];
+    const bool packed = dynamic && p.code.size() <= 64;
     if (packed) {
       std::fill_n(columns, p.width, 0);
+      if (has_boundary)
+        for (int k = 0; k < p.width; ++k) words[k] = word(reps[k]);
       for (size_t j = 1; j < p.code.size(); ++j) {
         auto n = p.code[j];
         if (n.op != Op::byte) continue;
@@ -611,10 +772,9 @@ struct Compiler {
       }
     }
     std::vector<Bits> targets;
-    if (!has_boundary &&
-        (std::is_constant_evaluated() || (dynamic && !p.straight && !packed)))
+    if (!has_boundary && (std::is_constant_evaluated() || (dynamic && !packed)))
       targets.resize(p.width);
-    int dead = 0;
+    int dead[2]{};
     size_t work = 0;
     for (size_t i = 0; !overflow && i < states.size(); ++i) {
       // Leave constexpr budget for freezing and matching. Branch-heavy
@@ -636,25 +796,39 @@ struct Compiler {
       });
       p.rows.push_back({(has_anchor || has_boundary ? final : active).has(0)});
       if (packed) {
-        std::uint64_t last = 0;
-        int dest = 0;
-        for (int k = 0; k < p.width; ++k) {
-          auto hits = active.words[0] & columns[k];
-          if (!hits) {
-            if (!dead) dead = intern(Bits{}, false);
-            emit_edge(dead);
-            continue;
+        auto offset = p.edges.size();
+        p.edges.resize(offset + p.width);
+        auto* out = p.edges.data() + offset;
+        // Word transitions need independent targets for each left
+        // context, including the empty subset. Only consuming PCs matter.
+        auto row = [&]<bool Boundary>() {
+          std::uint64_t last[2]{};
+          int dest[2]{};
+          for (int k = 0; k < p.width; ++k) {
+            bool right = Boundary && words[k];
+            auto mask = Boundary && previous[i] != right ? crossing.words[0]
+                                                         : active.words[0];
+            auto hits = mask & columns[k];
+            if (!hits) {
+              if (!dead[right]) dead[right] = intern(Bits{}, right);
+              out[k] = dead[right];
+              continue;
+            }
+            if (hits != last[right]) {
+              Bits raw;
+              raw.words[0] = (hits & ~jumps) >> 1;
+              for (auto w = hits & jumps; w; w &= w - 1)
+                raw.set(p.code[std::countr_zero(w)].b);
+              dest[right] = intern(raw, right);
+              last[right] = hits;
+            }
+            out[k] = dest[right];
           }
-          if (hits != last) {
-            Bits raw;
-            raw.words[0] = (hits & ~jumps) >> 1;
-            for (auto w = hits & jumps; w; w &= w - 1)
-              raw.set(p.code[std::countr_zero(w)].b);
-            dest = intern(raw, false);
-            last = hits;
-          }
-          emit_edge(dest);
-        }
+        };
+        if (has_boundary)
+          row.template operator()<true>();
+        else
+          row.template operator()<false>();
         continue;
       }
       // Transpose wider rows once, visiting only the classes accepted
@@ -693,9 +867,16 @@ struct Compiler {
   template <class Alphabet = std::nullptr_t>
   [[gnu::always_inline]] constexpr void parse_tree(Alphabet alphabet = nullptr) {
     auto bound = std::min<size_t>(limit, pattern.size());
-    tree.reserve(std::min<size_t>(limit, 2 * bound + 1));
-    p.sets.reserve(std::min<size_t>(bound, 32));
-    p.code.reserve(std::min<size_t>(limit, bound + 2));
+    // Size both dynamic buffers from the input as well as the inline
+    // DFA budget. A long class or a large repeat can still skew either
+    // estimate, so keep the initial reservation bounded.
+    auto initial = dynamic ? std::min(pattern.size(), dynamic_limit) : bound;
+    tree.reserve(std::max(initial, std::min<size_t>(limit, 2 * bound + 1)));
+    if constexpr (requires { alphabet->sets.reserve(bound); })
+      alphabet->sets.reserve(std::min<size_t>(bound, 8));
+    else
+      p.sets.reserve(std::min<size_t>(bound, 32));
+    p.code.reserve(std::max(initial, std::min<size_t>(limit, bound + 2)));
     tree.push_back({Op::empty});
     p.code.push_back({Op::accept});
     root = expression(alphabet);
@@ -719,8 +900,9 @@ struct Compiler {
       // A wide counted repeat may expand a tiny tree into thousands of
       // instructions. Compute its lower bound on the original tree instead.
       auto entry = p.code[p.entry];
+      bool empty_exit = entry.op == Op::alt && !entry.b && entry.a < p.entry;
       if (p.code.size() > limit && tree.size() <= limit &&
-          !(entry.op == Op::alt && !entry.b && entry.a < p.entry)) {
+          (!empty_exit || n.op == Op::alt)) {
         std::uint16_t widths[limit];
         for (size_t i = 0; i < tree.size(); ++i) {
           auto t = tree[i];
@@ -751,6 +933,7 @@ struct Compiler {
           widths[i] = std::uint16_t(std::min(width, 65535u));
         }
         p.min_bytes = widths[root];
+        if (empty_exit) empty_after = widths[n.a];
         return;
       }
       // Instructions are emitted backwards. The only forward edges are
@@ -771,8 +954,7 @@ struct Compiler {
       p.min_bytes = widths[p.entry];
       // An unconditional empty second branch wins at every position
       // once the preferred branch cannot consume its minimum width.
-      if (entry.op == Op::alt && !entry.b && entry.a < p.entry)
-        empty_after = widths[entry.a];
+      if (empty_exit) empty_after = widths[entry.a];
     }
   }
 

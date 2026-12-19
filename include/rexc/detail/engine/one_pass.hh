@@ -17,7 +17,7 @@ struct OnePass {
   std::vector<First> first;
 
   struct Run {
-    int excluded = -1, delimiter = -1, suffix = -1;
+    int excluded = -1, delimiter = -1, suffix = -1, second = -1;
     size_t before = 0, after = 0;
   };
 
@@ -63,6 +63,12 @@ struct OnePass {
     if (delim.lo != delim.hi) return;
     r.delimiter = delim.lo;
     r.excluded = x;
+    int second = p.code[i].b;
+    while (p.code[second].op == Op::save) second = p.code[second].b;
+    if (p.code[second].op == Op::byte) {
+      Interval byte(p.sets[p.code[second].a]);
+      if (byte.lo == byte.hi) r.second = byte.lo;
+    }
     int next = fixed(i, r.before);
     auto loop = p.code[next];
     if (loop.op != Op::alt && loop.op != Op::lazy) return;
@@ -120,10 +126,7 @@ struct OnePass {
       if (!visit(visit, i)) return false;
     runs.resize(p.code.size());
     for (int i = 1; i < p.entry; ++i) accelerate(p, i);
-    if (jit && whole && !speculative) {
-      auto plan = std::make_unique<Tagged>();
-      if (plan->build(p, false, true)) native = std::move(plan);
-    }
+    if (jit && whole && !speculative) native = Tagged::anchored(p, false);
     return true;
   }
 
@@ -159,9 +162,34 @@ struct OnePass {
             size_t from = pos;
             if (r.suffix >= 0 && bounded != pc && r.after < s.size()) {
               bounded = pc;
-              auto last = s.rfind(char(r.suffix), s.size() - r.after - 1);
+              auto prefix = s.substr(0, s.size() - r.after);
+#ifdef REXC_DETAIL_NEON
+              while (prefix.size() >= 16) {
+                auto ptr = reinterpret_cast<const std::uint8_t*>(
+                    prefix.data() + prefix.size() - 16);
+                if (vmaxvq_u8(vceqq_u8(vld1q_u8(ptr), vdupq_n_u8(r.suffix))))
+                  break;
+                prefix.remove_suffix(16);
+              }
+#endif
+              auto last = prefix.rfind(char(r.suffix));
               if (last != View::npos && last >= r.before)
                 from = std::max(pos, last + 1 - r.before);
+            }
+            // A common first byte (often a space) can cause many
+            // failed exits. Locate both bytes before leaving the loop.
+            if (r.second >= 0) {
+              if (from >= s.size()) return false;
+              auto at = s.find(char(r.second), from + 1);
+              while (at != View::npos && s[at - 1] != char(r.delimiter))
+                at = s.find(char(r.second), at + 1);
+              if (at == View::npos ||
+                  s.substr(pos, at - 1 - pos).find(char(r.excluded)) !=
+                      View::npos)
+                return false;
+              pos = at - 1;
+              pc = n.b;
+              continue;
             }
             auto at = s.find(char(r.delimiter), from);
             if (at == View::npos ||

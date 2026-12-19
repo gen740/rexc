@@ -21,6 +21,9 @@ static_assert(!std::is_constructible_v<u::bytes::Regex, std::string_view>);
 
 constexpr auto letters = u::regex<R"(\b(?<word>\pL+)\b)">;
 static_assert(letters.search("!猫β").group<"word">() == "猫β");
+static_assert(letters.search("🦊猫").view() == "猫");
+static_assert(!letters.search("𐐀猫", 4));
+static_assert(letters.search("\xf0\x90猫"sv, 2).view() == "猫");
 static_assert(letters.match("ЁЖ").group<1>() == "ЁЖ");
 static_assert(letters.prefix("abc!").view() == "abc");
 static_assert(!letters.search("猫β", 1));
@@ -51,7 +54,8 @@ void compare_static() {
   auto dynamic = u::compile(P.view());
   assert(dynamic && dynamic->capture_count() == fixed.capture_count());
   for (auto text : {""sv, "a b"sv, "Αβ!猫42Ёé"sv, "Καλημέρα"sv, "Иван 123"sv,
-                    "ΩſkK!猫"sv, "a\xff!猫"sv, "a\0b"sv, "１２３"sv}) {
+                    "ΩſkK!猫"sv, "a\xff!猫"sv, "a\0b"sv, "１２３"sv, "🦊𐐀猫 β"sv,
+                    "\x80\xf0\x90猫 a\xc2"sv}) {
     auto equal = [&](auto x, auto y) {
       assert(bool(x) == bool(y));
       for (size_t i = 0; i <= fixed.capture_count(); ++i) {
@@ -115,7 +119,121 @@ void check_capture_storage(Compile compile, Buffer caps) {
   }
 }
 
+static_assert(u::regex<R"((?i:[[:upper:]]+))">.test("ſKAz"));
+static_assert(!u::regex<R"((?i:[[:^lower:]]))">.test("K"));
+
+void shared_predicates() {
+  // A union must not widen the cached predicate used outside that union.
+  auto re = u::compile(R"(\d(?:\d|猫|\p{Greek})\d)");
+  assert(re && re->test("١猫۲") && re->test("123") && re->test("1λ2"));
+  assert(!re->test("猫猫1") && !re->test("1猫λ"));
+  auto flags = u::compile(R"((?i:αβ)αβ(?s:.)\pL.)");
+  assert(flags && flags->test("ΑΒαβ\n猫!"));
+  assert(!flags->test("ΑΒΑΒ\n猫!") && !flags->test("ΑΒαβ\n猫\n"));
+  auto names = [] {
+    std::string pattern = R"((?<left>\p{L}+):(?<right>[\p{L}\d]+))";
+    return u::compile(pattern);
+  }();
+  assert(names);
+  auto m = names->match("Ωλ:猫2");
+  assert(m && m["left"] == "Ωλ" && m["right"] == "猫2");
+  auto classes = u::compile(R"([aβ](?:[aβ]|[cδ])[aβ])");
+  assert(classes && classes->test("aδβ") && !classes->test("δδβ") &&
+         !classes->test("aδδ"));
+  assert(!u::compile(R"(\p{Letter}\p{Letter}\p{Letter)"));
+}
+
 int main() {
+  // Case-insensitive literal construction and the general class closure
+  // must agree even for equivalence classes with several reverse mappings.
+  for (auto pair : rexc::unicode::impl::folds) {
+    for (int scalar : {pair.from, pair.to}) {
+      rexc::unicode::impl::Set literal, reference;
+      literal.folded_literal(scalar);
+      reference.add(scalar, scalar);
+      reference.fold();
+      assert(rexc::unicode::impl::same_ranges(literal.spans, reference.spans));
+    }
+  }
+  shared_predicates();
+  {
+    auto chain = u::compile(R"(^((\w+)) +(\w+)!(\w*)$)");
+    assert(chain);
+    auto hit = chain->search("Привет κόσμος!");
+    assert(hit && hit[1] == "Привет" && hit[2] == "Привет" &&
+           hit[3] == "κόσμος" && hit[4] == "");
+    check_range(*chain, "Привет κόσμος!");
+    check_range(*chain, "Привет κόσμος!λβ");
+    auto simple = u::compile(R"(^(\w+) +(\w+)!(\w*))");
+    assert(simple);
+    check_range(*simple, "Один два!три");
+    check_range(*simple, "аа\xd0!а");
+  }
+  // An absolute counted run must consume every scalar, even in prefix
+  // and range APIs. Continuation bytes alone cannot establish a match.
+  auto check_whole = [](const auto& re, std::string_view input, bool ok) {
+    assert(re && re->test(input) == ok && re->contains(input) == ok);
+    assert(bool(re->match(input)) == ok && bool(re->prefix(input)) == ok);
+    assert(bool(re->search(input)) == ok && !re->search(input, 1));
+    assert(re->find_all(input).count() == size_t(ok));
+    size_t seen = 0;
+    for (auto m : re->find_all(input)) {
+      assert(m.view() == input);
+      ++seen;
+    }
+    assert(seen == size_t(ok));
+  };
+  auto scalar_run = u::compile(R"(^.{1,3}$)");
+  for (auto s : {"猫", "🦊🦊🦊", "aβ猫"}) check_whole(scalar_run, s, true);
+  for (auto s : {"", "aβ猫!", "a\nb", "a\xff", "\x80"})
+    check_whole(scalar_run, s, false);
+  check_whole(u::compile(R"(^\w{1}$)"), "β", true);
+  auto bytes_run = u::bytes::compile(R"(^\w{16,30}$)");
+  for (auto n : {15, 16, 17, 29, 30, 31}) {
+    auto s = std::string(n, 'A');
+    check_whole(bytes_run, s, n >= 16 && n <= 30);
+    s[n / 2] = '!';
+    check_whole(bytes_run, s, false);
+  }
+  assert(u::bytes::compile(R"((?m)^a{2}$)")->search("!\naa\n!"));
+  assert(u::bytes::compile(R"(^(a{2})$)")->match("aa")[1] == "aa");
+  assert(!u::bytes::compile(R"(^a{16382}$)"));
+
+  // Interleaved, overlapping and adjacent ranges share a transition.
+  auto either = u::compile(R"((?:\p{Lowercase}|\p{Uppercase})+)");
+  auto overlap = u::compile(R"((?:[a-fα-ζ]|[e-zδ-ω])+)");
+  assert(either && either->test("QaЖω𐐀") && !either->test("Qa1"));
+  assert(overlap && overlap->test("afgzαζηςω") && !overlap->test("aΩ"));
+  assert(overlap->search("!δxω!").view() == "δxω");
+
+  // The cached forms of a property must stay independent across compiles.
+  for (int i = 0; i < 2; ++i) {
+    auto folded = u::compile(R"((?i)\p{Lu})");
+    auto excluded = u::compile(R"((?i)\P{Lu})");
+    auto plain = u::compile(R"(\p{Lu})");
+    auto negative = u::compile(R"(\P{Lu})");
+    assert(folded && excluded && plain && negative);
+    for (auto s : {"k", "ſ", "ς", "я"}) {
+      assert(folded->test(s) && !excluded->test(s));
+      assert(!plain->test(s) && negative->test(s));
+    }
+    assert(!folded->test("猫") && excluded->test("猫"));
+    assert(u::compile(R"((?i)[\P{Lu}k])")->test("K"));
+    assert(!u::compile(R"((?i)[\P{Lu}k])")->test("ς"));
+  }
+  // Ranges spanning the ASCII word boundary, unions and folded exclusions.
+  auto all_ascii = u::compile(R"((?i:[\x00-\x7F]))");
+  auto alnum_at = u::compile(R"((?i:[[:lower:][:digit:]@]))");
+  auto other = u::compile(R"((?i:[[:^lower:]--0-9]))");
+  assert(all_ascii && alnum_at && other);
+  for (int i = 0; i < 128; ++i) {
+    char ch = char(i);
+    bool letter = ('A' <= i && i <= 'Z') || ('a' <= i && i <= 'z');
+    bool digit = '0' <= i && i <= '9';
+    assert(all_ascii->test({&ch, 1}));
+    assert(alnum_at->test({&ch, 1}) == (letter || digit || i == '@'));
+    assert(other->test({&ch, 1}) == (!letter && !digit));
+  }
   for (auto pattern : {R"(\b\w+\b)", R"(\b\w{2,}\b)", R"(\b\w{7,}\b)",
                        R"(\b\w{8,}\b)", R"(^ *(\w+) +(\w+) +(\w+))"}) {
     auto re = u::compile(pattern);
@@ -160,8 +278,8 @@ int main() {
   {
     auto re = u::compile(R"(\p{Sm})");
     assert(re);
-    for (size_t lane = 0; lane < 64; ++lane) {
-      auto text = std::string(lane, 'a') + "≤+" + std::string(65, 'b');
+    for (size_t lane = 0; lane < 130; ++lane) {
+      auto text = std::string(lane, 'a') + "≤+" + std::string(129, 'b');
       auto range = re->find_all(text);
       assert(range.count() == 2);
       auto it = range.begin();
@@ -170,6 +288,42 @@ int main() {
       assert(it != range.end() && (*it).view() == "+");
       ++it;
       assert(it == range.end());
+      text = std::string(lane, 'a') + "+\xff∑" + std::string(129, 'b');
+      assert(re->find_all(text).count() == 2);
+      check_range(*re, text);
+    }
+  }
+  {
+    // A four-scalar block must stop at the first mismatching lead or
+    // malformed continuation, including a partial block at either end.
+    auto words = u::compile(R"(\b\w+\b)");
+    assert(words);
+    std::string prefix;
+    for (size_t n = 1; n <= 32; ++n) {
+      prefix += n % 2 ? "Ж" : "я";
+      for (auto gap : {"!", "\xd0!", "\xd1\xff", "∑"}) {
+        auto text = prefix + gap + prefix;
+        assert(words->search(text).view() == prefix);
+        assert(words->find_all(text).count() == 2);
+        check_range(*words, text);
+      }
+    }
+    // U+20000..U+2003F share a full membership word. Check both lanes of
+    // the pair, including invalid tails and valid nonmembers in other pages.
+    auto letters = u::compile(R"(\p{L}{8,11})");
+    assert(letters);
+    std::string run;
+    for (unsigned i = 0; i < 11; ++i) run += i % 2 ? "𠀀" : "𠀁";
+    for (size_t i = 0; i <= 11; ++i) {
+      for (auto gap : {"\xf0\xa0\x80!", "\xf0\xa0!\x80", "🦊", "\xf0\xa0"}) {
+        auto text = run.substr(0, 4 * i) + gap + run;
+        auto m = letters->search(text);
+        assert(m && m.view().size() == (i < 8 ? run.size() : 4 * i));
+        assert(m.view().data() ==
+               text.data() + (i < 8 ? text.size() - run.size() : 0));
+        assert(letters->find_all(text).count() == (i < 8 ? 1 : 2));
+        check_range(*letters, text);
+      }
     }
   }
   // Exercise ASCII batch boundaries, malformed sequences and the return
@@ -342,6 +496,26 @@ int main() {
   }
 
   {
+    auto long_words = u::compile(R"(\b\w{24,}\b)");
+    for (size_t pad = 0; pad < 65; ++pad) {
+      for (size_t n : {23, 24, 25}) {
+        auto subject = std::string(pad, ' ') + std::string(n, 'w');
+        assert(long_words->contains(subject) == (n >= 24));
+        subject += "я";
+        assert(long_words->contains(subject));
+        subject.append(64 - pad, '\t');
+        assert(long_words->contains(subject));
+      }
+    }
+    auto alternatives = u::compile("((a)(b)(c)(d)|(w)(x)(y)(z))");
+    int branch = 0;
+    for (auto match : alternatives->find_all("abcd wxyz")) {
+      assert(!match[10] && !match[15] && !match[16]);
+      for (unsigned i = 2; i <= 9; ++i)
+        assert(bool(match[i]) == (i < 6 ? branch == 0 : branch == 1));
+      ++branch;
+    }
+    assert(branch == 2);
     auto words = u::compile(R"(^ *(\w+) +(\w+) +(\w+))");
     auto m = words->search("  Абвгдежз ищу λμ ");
     assert(m && m[1] == "Абвгдежз" && m[2] == "ищу" && m[3] == "λμ");
@@ -363,6 +537,18 @@ int main() {
     assert(r->prefix(word + "X").view() == word);
     assert(r->search("!" + word + "!").view() == word);
     assert(!u::compile(R"(\pL{1,16384})"));
+    word.clear();
+    for (int i = 0; i < 20; ++i) word += "яλ";
+    assert(r->search("!" + word + "!").view() == word);
+    word.replace(30, 2, "!");
+    assert(!r->search(word));
+    auto chain = u::compile(R"(^(?<one>\w+) +(\w+))");
+    auto names = chain->find_all("東京 Женева");
+    auto hit = *names.begin();
+    assert(hit["one"] == "東京" && hit[2] == "Женева");
+    auto plain = u::compile(R"(^(\w+) +(\w+))");
+    auto copied = *plain->find_all("aяλ z").begin();
+    assert(copied[1] == "aяλ" && copied[2] == "z" && !copied[3]);
   }
 
   for (auto pat : {R"(\r\n|[a-z]\p{M}*|\p{Any})", R"(ab|a|\p{Any})",
@@ -433,22 +619,38 @@ int main() {
   // Compare every slot, including empty captures and byte offsets, against
   // the unfiltered scalar machine on valid and malformed subjects.
   for (auto pattern :
-       {R"(^ *(\w+) +(\w+) +(\w+))", R"(^(\S{2})(\S)\b)", R"(^(\w+)(\w+))",
-        R"(\b\w+\s+мир\s+\w+\b)", R"(\w+\s+猫猫!? )", R"([^,\s](\s*)[-+]+(\s*))",
-        R"(^(\w*)\b)", R"(^(\s*)#!(.*))", R"((\s*)\b(?:abc|ab|word|bb)\b(\s*))",
+       {R"(\b\w+\b)", R"(\b\w{3,}\b)", R"(^ *(\w+) +(\w+) +(\w+))",
+        R"(^(\S{2})(\S)\b)", R"(^(\w+)(\w+))", R"(\b\w+\s+мир\s+\w+\b)",
+        R"(\w+\s+猫猫!? )", R"([^,\s](\s*)[-+]+(\s*))", R"(^(\w*)\b)",
+        R"(^(\s*)#!(.*))", R"((\s*)\b(?:abc|ab|word|bb)\b(\s*))",
         R"(([! ]*)\b(?:abc|ab|word|bb)\b([? ]*))"}) {
     rexc::unicode::impl::Plan plan(pattern);
     auto re = u::compile(pattern);
     assert(re);
-    for (std::string_view s :
-         {"  привет мир 東京", "a 猫猫! ", "a 猫猫, b 猫猫 ", "abc bb word",
-          "abc猫 bb", "猫abc!abc??", "🙂\u2003word\u3000ab", "  abc\xff bb",
-          "a\xcc\x81 b c", "猫 猫 猫", "🦊ab!", "a  +  b --", " a 𝛼 +", "  #!猫",
-          " #", "aa", "", "  "}) {
+    for (std::string_view s : {"абвгдежзий мир !",
+                               "абв\xd0!гдеёж",
+                               "  привет мир 東京",
+                               "a 猫猫! ",
+                               "a 猫猫, b 猫猫 ",
+                               "abc bb word",
+                               "abc猫 bb",
+                               "猫abc!abc??",
+                               "🙂\u2003word\u3000ab",
+                               "  abc\xff bb",
+                               "a\xcc\x81 b c",
+                               "猫 猫 猫",
+                               "🦊ab!",
+                               "a  +  b --",
+                               " a 𝛼 +",
+                               "  #!猫",
+                               " #",
+                               "aa",
+                               "",
+                               "  "}) {
       using namespace rexc::detail;
       auto check = [&](Mode mode, size_t offset, const auto& m) {
         std::vector<size_t> scratch;
-        Capture slots[9]{};
+        Capture slots[inline_slots]{};
         LargePlan::threads(plan.program, s, mode, offset, slots, scratch,
                            rexc::unicode::impl::Cursor{plan.alphabet});
         for (size_t k = 0; k < plan.program.names.size(); ++k) {
@@ -486,6 +688,47 @@ int main() {
   assert(!rexc::unicode::impl::Plan(R"(^(\w+)(\w+))").chain);
   assert(rexc::unicode::impl::Plan(R"((\s*)\b(?:abc|ab|word|bb)\b(\s*))")
              .padded.words);
+  {
+    auto keywords =
+        u::compile(R"((?<left>\s*)\b(?:abc|ab|word|bb)\b(?<right>\s*))");
+    assert(keywords);
+    check_range(*keywords, "ab \t abc!猫bb\n word \xff bb");
+    auto matches = keywords->find_all("\t ab  word\nabc");
+    auto it = matches.begin();
+    auto first = *it;
+    ++it;
+    assert((*it)["left"] == "" && (*it)["right"] == "\n");
+    assert(first["left"] == "\t " && first["right"] == "  ");
+  }
+  {
+    // Exercise both halves of the ASCII save mask. A later occurrence
+    // replaces the previous value of the final pair of capture slots.
+    auto many =
+        u::compile(R"((\p{L})(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)(l)(m)(n)([x-z])+)");
+    constexpr auto text = "abcdefghijklmnxyz abcdefghijklmnxy"sv;
+    assert(many && many->capture_count() == 15);
+    check_range(*many, text);
+    auto range = many->find_all(text);
+    auto it = range.begin();
+    assert(it != range.end() && (*it)[15] == "z");
+    ++it;
+    assert(it != range.end() && (*it)[15] == "y");
+  }
+  {
+    auto any = u::compile(R"((?s:.)+)");
+    auto plane = u::compile(R"([\x{10000}-\x{10ffff}]+)");
+    auto pair = "\xf0\x90\x80\x80\xf4\x8f\xbf\xbf"sv;
+    assert(any && plane && any->search(pair).view() == pair &&
+           plane->search(pair).view() == pair);
+    for (auto bad : {"\xf0\x8f\xbf\xbf"sv, "\xf4\x90\x80\x80"sv,
+                     "\xf0\x90\x80!"sv, "\xf2\x80!\x80"sv, "\xf1\x80"sv}) {
+      auto text = std::string(pair) + "🦊" + std::string(bad) + "猫🦊";
+      for (auto re : {&*any, &*plane}) {
+        assert(re->search(text).view().size() == 12);
+        check_range(*re, text);
+      }
+    }
+  }
 
   auto words = u::compile(R"(\b(?P<word>\w+)\b)");
   assert(words && words->capture_count() == 1);

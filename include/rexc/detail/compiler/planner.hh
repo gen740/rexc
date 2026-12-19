@@ -226,6 +226,9 @@ class SearchEngine {
   struct Deferred {
     std::once_flag ready;
     std::unique_ptr<Bidirectional> plan;
+    bool needs_full = false;
+    std::once_flag full_ready;
+    std::unique_ptr<Program> full;
   };
 
   std::variant<std::monostate, std::unique_ptr<FixedMask>,
@@ -250,7 +253,24 @@ class SearchEngine {
 
   bool empty() const { return value.index() == 0; }
 
-  void defer() { set(std::make_unique<Deferred>()); }
+  void defer(bool full = false) {
+    auto plan = std::make_unique<Deferred>();
+    plan->needs_full = full;
+    set(std::move(plan));
+  }
+
+  // A search never reads the full-match table. Build it on a private
+  // graph so simultaneous searches can keep using the original program.
+  const Program& full_program(const Program& p) const {
+    auto d = get<Deferred>();
+    if (!d || !d->needs_full) return p;
+    std::call_once(d->full_ready, [&] {
+      Compiler compiler{View{}, true};
+      compiler.p = p;
+      d->full = std::make_unique<Program>(compiler.finish());
+    });
+    return *d->full;
+  }
 
   bool needs_entry() const {
     return !get<TokenDfa>() && !get<Bidirectional>() && !get<Deferred>();
@@ -279,7 +299,7 @@ struct Planner {
               auto keyword_set, auto&& predicates, bool scalar) const {
     if (!engine.empty()) return;
     if (boundary) engine.set(Keywords::build(p, keyword_set));
-    if (!engine.empty() || !facts.captured || p.names.size() <= 9 ||
+    if (!engine.empty() || !facts.captured || p.names.size() <= inline_slots ||
         (scalar && p.code.size() > 4096))
       return;
     TokenDfa plan;
@@ -293,27 +313,48 @@ struct Planner {
       engine.set(std::make_unique<OrderedScan>(std::move(plan)));
   }
 
+  // Two selective heads already provide the lazy scanner's entry
+  // filter. Avoid eager subset expansion for branching, cyclic tails.
+  bool prefer_lazy_pair(const Program& p) const {
+    if (!facts.alternatives() || !facts.compact || !facts.cyclic ||
+        facts.splits * facts.columns < 64 || !p.min_bytes)
+      return false;
+    TripleKeys pair;
+    return pair.add(p, facts.head.a, 0) && pair.add(p, facts.head.b, 1);
+  }
+
   bool prefer_ordered(bool boundary) const {
     return facts.alternatives() && facts.compact && facts.lazy &&
            facts.columns >= 20 && !boundary;
+  }
+
+  // Wide cyclic graphs already need a span finder. Reuse it for
+  // a single capture instead of also determinizing the entire graph.
+  bool prefer_span(const Program& p) const {
+    return p.names.size() == 2 && facts.cyclic && !facts.lazy &&
+           facts.head.op != Op::begin && facts.columns >= 5 &&
+           facts.splits * facts.columns >= 64 && p.min_bytes;
   }
 
   bool prefer_tagged(const Program& p) const {
     if (!facts.captured || !facts.compact || p.straight) return false;
     bool branching = facts.splits * (facts.columns + p.names.size()) >= 64;
     if (facts.head.op == Op::begin) return branching;
+    if (prefer_span(p)) return true;
     return (branching || (!facts.cyclic && facts.splits > 1)) &&
-           facts.columns >= 5 && p.names.size() > 2 && p.names.size() <= 9 &&
-           p.min_bytes;
+           facts.columns >= 5 && p.names.size() > 2 &&
+           p.names.size() <= inline_slots && p.min_bytes;
   }
 
   enum class Ordered { skip, first, fallback };
 
   Ordered extraction(const Program& p, const Prefilter& filter) const {
-    if (p.straight || !facts.captured || p.names.size() > 9 || !facts.compact)
+    if (p.straight || !facts.captured || p.names.size() > inline_slots ||
+        !facts.compact)
       return Ordered::skip;
     // A mandatory byte and a deterministic tagged scan can handle
     // rejection and extraction without a second automaton.
+    if (prefer_span(p)) return Ordered::fallback;
     if (!facts.lazy && p.rows.empty() && filter.required.byte >= 0)
       return Ordered::first;
     if (facts.head.op == Op::begin || facts.head.op == Op::boundary ||

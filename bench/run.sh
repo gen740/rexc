@@ -62,9 +62,27 @@ measure() {
 if [[ $mode != static ]]; then
   bash bench/rebar/build.sh full
   python3 -B bench/rebar/check_full.py
+  python3 -B bench/rebar/check_blocked.py
   if [[ $mode == check ]]; then exit; fi
-  measure latest.csv bench/rebar/full.py run
-  measure complement.csv bench/rebar/full.py run --complement
+  # Both metrics share one precomputed case order and one audit trail.
+  runner=(python3 -B bench/rebar/full.py run --output "$tmp/dynamic")
+  if [[ -n ${BENCH_CPU:-} ]]; then runner=(taskset -c "$BENCH_CPU" "${runner[@]}"); fi
+  {
+    "$CXX" --version
+    uname -smr
+    if [[ $(uname -s) == Darwin ]]; then
+      sysctl -n machdep.cpu.brand_string || true
+    else
+      grep -m1 '^model name' /proc/cpuinfo || true
+    fi
+    sed 's|.*/||' build/comparison/paths
+  } > "$tmp/system.txt"
+  "${runner[@]}"
+  mv "$tmp/system.txt" "$out/system.txt"
+  for file in latest.csv complement.csv plan.json events.csv run.json; do
+    mv "$tmp/dynamic/$file" "$out/$file"
+    echo "Wrote $out/$file"
+  done
 fi
 if [[ $mode != dynamic ]]; then
   measure static-time.csv bench/rebar/static_time.py

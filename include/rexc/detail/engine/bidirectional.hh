@@ -15,7 +15,7 @@ class Bidirectional : private LazyRows {
   TripleKeys prefixes;
   std::atomic_flag busy = ATOMIC_FLAG_INIT;
   unsigned char classes[256]{};
-  int width = 0;
+  int width = 0, stride = 0;
 
   // Intrusive adjacency lists for the reverse program.
   struct Edge {
@@ -79,10 +79,72 @@ class Bidirectional : private LazyRows {
     return fill<Back>(p, d, state, c, edge);
   }
 
+  // Prefixed searches can spend most of their time inside a long run.
+  // The extra column holds a local skip proof for nonaccepting self-loops.
+  // A zero-initialized row has no proof. No DFA transition reads this column.
+  struct Loop {
+    enum Status : unsigned char { empty, sampled, ready, disabled };
+
+    Status status;
+    unsigned char a, b, c;
+
+    void observe(const Program& p, const std::vector<Id>& active,
+                 unsigned char byte) {
+      if (status == ready || status == disabled) return;
+      // All bytes agreeing on every active predicate yield the very same
+      // ordered closure, in either direction. Take the union of at most
+      // two such classes after observing their actual self-transitions.
+      auto differences = [&](unsigned char ch) {
+        Bits changed;
+        for (size_t k = 1; k < active.size(); ++k) {
+          auto set = p.sets[p.code[active[k]].a];
+          if (set.has(ch)) set.invert();
+          for (int i = 0; i < 4; ++i) changed.words[i] |= set.words[i];
+        }
+        return changed;
+      };
+      auto exits = differences(byte);
+      if (status == sampled) {
+        auto previous = differences(a);
+        if (previous == exits) return;
+        for (int i = 0; i < 4; ++i) exits.words[i] &= previous.words[i];
+      }
+
+      unsigned char stop[3]{};
+      size_t n = 0;
+      for (unsigned i = 0; i < 4; ++i) {
+        for (auto word = exits.words[i]; word; word &= word - 1) {
+          if (n == 3) {
+            status = status == empty ? sampled : disabled;
+            a = byte;
+            return;
+          }
+          stop[n++] = i * 64 + std::countr_zero(word);
+        }
+      }
+      // Duplicates and an extra stop at NUL are always conservative.
+      *this = {ready, stop[0], n > 1 ? stop[1] : stop[0],
+               n > 2 ? stop[2] : stop[0]};
+    }
+
+    template <bool Back>
+    size_t skip(View text, size_t pos) const {
+      if (status != ready) return pos;
+      constexpr size_t block = ByteBlock::width;
+      while ((Back ? pos : text.size() - pos) >= block) {
+        auto ptr = text.data() + (Back ? pos - block : pos);
+        auto n = ByteBlock::skip<Back>(ptr, a, b, c);
+        pos = Back ? pos - n : pos + n;
+        if (n != block) break;
+      }
+      return pos;
+    }
+  };
+
   template <bool Back>
   [[gnu::noinline]] Row fill(const Program& p, Dfa& d, Row state,
                              unsigned char c, int edge) {
-    auto& active = *d.states[(state & offset) / width];
+    auto& active = *d.states[(state & offset) / stride];
     reset(active[0] & stop);
     for (size_t i = 1; i < active.size(); ++i) {
       auto pc = active[i];
@@ -93,7 +155,14 @@ class Bidirectional : private LazyRows {
       }
     }
     if (!Back && !(key[0] & stop)) close<false>(p, p.entry);
-    Row next = d.intern(key, width);
+    Row next = d.intern(key, stride);
+    if (stride != width && next == state && !(state & (accept | terminal)) &&
+        state != d.initial) {
+      auto& hint = d.edges[state + width];
+      auto loop = std::bit_cast<Loop>(hint);
+      loop.observe(p, active, c);
+      hint = std::bit_cast<Row>(loop);
+    }
     d.edges[edge] = next;
     return next;
   }
@@ -120,31 +189,15 @@ class Bidirectional : private LazyRows {
       prefixes.ready =
           prefixes.add(p, entry.a, 0) && prefixes.add(p, entry.b, 1);
     inner.build(p);
-    // Contiguous columns avoid an O(256 * predicates) refinement
-    // when a small number of ranges already describes the alphabet.
-    Bits cuts;
-    cuts.set(0);
-    for (auto& set : p.sets) {
-      std::uint64_t carry = 0;
-      for (int i = 0; i < 4; ++i) {
-        auto v = set.words[i];
-        cuts.words[i] |= v ^ ((v << 1) | carry);
-        carry = v >> 63;
-      }
-    }
-    int last = 0;
-    for (int i = 0; i < 4; ++i)
-      for (auto m = cuts.words[i]; m; m &= m - 1) {
-        int c = i * 64 + std::countr_zero(m);
-        if (c)
-          std::fill(classes + last, classes + c,
-                    static_cast<unsigned char>(width++));
-        last = c;
-      }
-    std::fill(classes + last, classes + 256,
-              static_cast<unsigned char>(width++));
-    if (width > 32) width = partition_bytes(classes, p.sets, 256, false, 256);
-    forward.initial = forward.intern(key, width);
+    // Small graphs rarely fill the cache. Keep their contiguous columns
+    // when a row fits in 256 bytes, avoiding a full predicate refinement.
+    width = partition_bytes(classes, p.sets, 256, false, 256,
+                            p.code.size() > limit ? 32 : 64);
+    stride = width;
+#if defined(REXC_DETAIL_AVX2) || defined(REXC_DETAIL_NEON)
+    if (prefixes.ready) ++stride;
+#endif
+    forward.initial = forward.intern(key, stride);
     return true;
   }
 
@@ -165,7 +218,7 @@ class Bidirectional : private LazyRows {
     }
     reset(true);
     close<true>(p, 0);
-    reverse.initial = reverse.intern(key, width);
+    reverse.initial = reverse.intern(key, stride);
   }
 
   // Readers never wait on the cache.
@@ -173,26 +226,134 @@ class Bidirectional : private LazyRows {
   // A window can contain several hits. Drain it before looking for the
   // next disjoint window, even when the mandatory pair is very dense.
   template <class F>
-  Capture next(const Program& p, View text, size_t start, size_t& window_end,
-               F fallback) {
+  Capture next(const Program& p, View text, size_t start,
+               InnerLiteral::Cursor& cursor, F fallback) {
     Capture out;
     auto scan = [&](View window) {
       // A full cache or a concurrent reader only affects this window.
       if (!search(p, window, 0, out)) out = fallback(window);
       return bool(out);
     };
-    if (start < window_end) {
-      if (scan(text.substr(start, window_end - start))) return out;
-      start = window_end;
+    if (start < cursor.end) {
+      if (scan(text.substr(start, cursor.end - start))) return out;
+      start = cursor.end;
     }
     if (!inner.radius || text.size() - start <= 4 * inner.radius)
       scan(text.substr(start));
     else
-      inner.windows(text.substr(start), [&](View window) {
-        window_end = size_t(window.data() - text.data()) + window.size();
+      inner.windows(text.substr(start), cursor, [&](View window) {
+        cursor.end = size_t(window.data() - text.data()) + window.size();
         return scan(window);
       });
     return out;
+  }
+
+ private:
+  // For a subject exactly as wide as the shortest match, every byte
+  // must participate. Represent each shortest path by one bit. Intersect
+  // the masks for independent columns instead of chasing dependent rows.
+  std::vector<std::uint64_t> shortest;
+  unsigned requests = 0;
+
+  void build_shortest(const Program& p) {
+    if (p.min_bytes * width > 8192 || p.min_bytes < 16) return;
+
+    struct Cost {
+      unsigned length, paths;
+    };
+
+    std::vector<Cost> cost(p.code.size());
+    cost[0] = {0, 1};
+    for (int i = 1; i < int(p.code.size()); ++i) {
+      auto n = p.code[i];
+      if (n.b >= i) return;
+      auto v = cost[n.b];
+      if (n.op == Op::byte) ++v.length;
+      if (n.op == Op::begin) v.paths = 0;
+      if ((n.op == Op::alt || n.op == Op::lazy) && n.a < i) {
+        auto left = cost[n.a];
+        if (left.length < v.length)
+          v = left;
+        else if (left.length == v.length)
+          v.paths = std::min(65u, v.paths + left.paths);
+      }
+      cost[i] = v;
+    }
+    auto root = cost[p.entry];
+    if (root.paths < 1 || root.paths > 64 || root.length != p.min_bytes) return;
+    // Every loop body consumes a byte or returns to the same split.
+    // Taking its exit suffices for all shortest paths.
+    unsigned char representative[256];
+    for (unsigned c = 0; c < 256; ++c) representative[classes[c]] = c;
+    std::vector<std::uint64_t> rows(p.min_bytes * width);
+    std::vector<std::uint64_t> paths(p.code.size());
+    paths[p.entry] = ~std::uint64_t(0) >> (64 - root.paths);
+    for (int i = p.entry; i; --i) {
+      auto active = paths[i];
+      if (!active) continue;
+      auto n = p.code[i];
+      if (n.op == Op::byte) {
+        auto row = rows.data() + (p.min_bytes - cost[i].length) * width;
+        for (int j = 0; j < width; ++j)
+          if (p.sets[n.a].has(representative[j])) row[j] |= active;
+      } else if ((n.op == Op::alt || n.op == Op::lazy) && n.a < i &&
+                 cost[n.a].length == cost[i].length) {
+        if (cost[n.b].length != cost[i].length) {
+          paths[n.a] |= active;
+          continue;
+        }
+        // Each incoming prefix owns a consecutive block of path bits.
+        auto left = cost[n.a].paths;
+        if (left == 64) {
+          paths[n.a] |= active;
+          continue;
+        }
+        while (active) {
+          auto shift = std::countr_zero(active);
+          auto mask = (~std::uint64_t(0) >> (64 - cost[i].paths)) << shift;
+          auto take = ((std::uint64_t(1) << left) - 1) << shift;
+          paths[n.a] |= take;
+          paths[n.b] |= mask ^ take;
+          active &= ~mask;
+        }
+        continue;
+      }
+      paths[n.b] |= active;
+    }
+    shortest.swap(rows);
+  }
+
+ public:
+  // At minimum width no intermediate row can accept. Keep plain row
+  // offsets on the hot path and test acceptance only on the last byte.
+  std::optional<bool> minimum_match(const Program& p, View text) {
+    if (text.empty() || text.size() != p.min_bytes) return {};
+    if (busy.test_and_set(std::memory_order_acquire)) return {};
+    Lease lease{busy};
+    if (requests < 8 && ++requests == 8) build_shortest(p);
+    if (!shortest.empty()) {
+      auto masks = shortest.data();
+      std::uint64_t paths = ~std::uint64_t(0);
+      for (unsigned char byte : text) {
+        paths &= masks[classes[byte]];
+        masks += width;
+      }
+      return paths != 0;
+    }
+    Row state = forward.initial;
+    for (size_t i = 0; i + 1 < text.size(); ++i) {
+      auto c = static_cast<unsigned char>(text[i]);
+      Row next = forward.edges[state + classes[c]];
+      if (!next) {
+        next = fill<false>(p, forward, state, c, state + classes[c]);
+        if (!next) return {};
+      }
+      if (next & (terminal | accept)) return bool(next & accept);
+      state = next;
+    }
+    Row last = step<false>(p, forward, state, text.back());
+    if (!last) return {};
+    return bool(last & accept);
   }
 
   // Existence needs no reverse walk. Stop at the first accepting row.
@@ -248,20 +409,59 @@ class Bidirectional : private LazyRows {
   bool forward_end(const Program& p, View text, size_t start, size_t& end) {
     Row state = forward.initial;
     end = View::npos;
-    // Short spans seldom amortize prefix or repeated-block detection.
-    if (text.size() - start < 16 && !prefixes.ready) {
-      for (size_t i = start; i < text.size(); ++i) {
-        state = step<false>(p, forward, state, text[i]);
-        if (!state) return false;
-        if (state & accept) end = i + 1;
-        if (state & terminal) break;
+    // Most dense hits are short even when the remaining input is long.
+    // Pay for repeated-block detection only after the first cache line.
+    if (!prefixes.ready) {
+      auto stop_at = start + std::min<size_t>(64, text.size() - start);
+      for (size_t i = start; i < stop_at; ++i) {
+        auto c = static_cast<unsigned char>(text[i]);
+        auto edge = state + classes[c];
+        Row next = forward.edges[edge];
+        if (next - 1 >= accept - 1) {
+          if (!next) next = fill<false>(p, forward, state, c, edge);
+          if (!next) return false;
+          if (next & accept) end = i + 1;
+          if (next & terminal) return true;
+          next &= offset;
+        }
+        state = next;
       }
-      return true;
+      if (stop_at == text.size()) return true;
+      return walk_rows<false>(p, text, stop_at, end, state);
     }
+    return walk_rows<true>(p, text, start, end, state);
+  }
+
+  // Keep prefix probes and their cached lookahead out of the general
+  // per-byte loop, including capture-heavy scans without a literal head.
+  template <bool Prefixed>
+  bool walk_rows(const Program& p, View text, size_t start, size_t& end,
+                 Row state) {
     for (size_t i = start; i < text.size(); ++i) {
-      if (prefixes.ready && state == forward.initial) {
+      if (Prefixed && state == forward.initial) {
         i = prefixes.next(text, i);
         if (i == View::npos) break;
+      }
+      // Follow cached nonaccepting transitions in batches. Stop before
+      // a miss or an observable state so the ordinary step handles it.
+      if (Prefixed && text.size() - i >= 4 && text[i] != text[i + 1]) {
+        const Row* edges = forward.edges.data();
+        auto advance = [&](size_t at) {
+          auto c = static_cast<unsigned char>(text[at]);
+          auto next = edges[(state & offset) + classes[c]];
+          if (!next || (next & (accept | terminal)) || next == forward.initial)
+            return false;
+          state = next;
+          return true;
+        };
+        auto from = state;
+        if (advance(i) && advance(++i) && advance(++i) && advance(++i)) {
+          if (stride != width && from == state)
+            i = std::bit_cast<Loop>(edges[state + width])
+                    .skip<false>(text, i + 1) -
+                1;
+          continue;
+        }
       }
       Row prev = state;
       state = step<false>(p, forward, state, text[i]);
@@ -293,7 +493,11 @@ class Bidirectional : private LazyRows {
       Row prev = state;
       state = step<true>(p, reverse, state, text[--i]);
       if (!state) return false;
-      if (state == prev && i - start >= 16 && text[i - 1] == text[i] &&
+      if (stride != width && state == prev && !(state & (accept | terminal))) {
+        auto loop = std::bit_cast<Loop>(reverse.edges[state + width]);
+        i = start + loop.skip<true>(text.substr(start), i - start);
+      }
+      if (i - start >= 16 && state == prev && text[i - 1] == text[i] &&
           text[i - 16] == text[i]) {
         while (i - start >= 16 &&
                !std::memcmp(text.data() + i - 16, text.data() + i - 15, 16))

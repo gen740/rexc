@@ -92,6 +92,39 @@ struct Emitter {
     }
   }
 
+  static constexpr size_t byte_capacity = Bytes;
+
+  void check_length(size_t n) {
+    emit(0x48, 0x83, 0xfe, n);  // cmp rsi,length
+    branch(0x85, 0);
+  }
+
+  std::uint16_t predicate(unsigned pos, Bits set) {
+    Starts pair(set);
+    if (pair.a >= 0 && pair.b < 0) {
+      emit(0x80, 0x7f, pos, pair.a);
+      branch(0x85, 0);
+      return 0;
+    }
+    emit(0x0f, 0xb6, 0x47, pos);  // movzx eax,byte [rdi+pos]
+    if (pair.a >= 0 && (pair.a ^ pair.b) == 32) {
+      emit(0x0c, 32, 0x3c, pair.b);  // or al,32; cmp al,imm8
+      branch(0x85, 0);
+      return 0;
+    }
+    // BT takes a bit-string index. Zero extension bounds it to 0..255.
+    emit(0x48, 0x0f, 0xa3, 0x05);  // bt [rip+disp32],rax
+    auto ref = used;
+    emit(0, 0, 0, 0);
+    branch(0x83, 0);  // jnc
+    return static_cast<std::uint16_t>(ref);
+  }
+
+  void bind_table(size_t at, size_t byte) {
+    std::uint32_t rel = static_cast<std::uint32_t>(byte - at - 4);
+    std::memcpy(dst + at, &rel, 4);
+  }
+
   size_t fixed(const Direct& p) {
     if (p.length > std::size(p.ranges) || p.length > 127 ||
         (p.run && p.length > 1))
@@ -106,8 +139,7 @@ struct Emitter {
       branch(0x85, 0);
       return finish(1);
     }
-    emit(0x48, 0x83, 0xfe, p.length);  // cmp rsi,length
-    branch(0x85, 0);
+    check_length(p.length);
     for (unsigned i = 0; i < p.length;) {
       unsigned n = 0;
       while (n < 4 && i + n < p.length &&

@@ -12,6 +12,8 @@ struct ScalarColumns {
   detail::Program projected;
   detail::Bidirectional scanner;
   std::vector<Spans> predicates;
+  // Direct projection for every non-ASCII two-byte UTF-8 scalar.
+  unsigned char pairs[2048 - 128];
 
   static Spans high(const Set& set) {
     auto ranges = Spans(set.spans);
@@ -65,7 +67,15 @@ struct ScalarColumns {
       }
       n.a = id;
     }
-    return scanner.build(projected);
+    if (!scanner.build(projected)) return false;
+    std::fill_n(pairs, sizeof(pairs), 128);
+    for (size_t i = 0; i < predicates.size(); ++i)
+      for (auto span : predicates[i]) {
+        if (span.lo >= 2048) break;
+        for (int c = std::max(128, span.lo); c <= std::min(2047, span.hi); ++c)
+          pairs[c - 128] |= 1u << i;
+      }
+    return true;
   }
 
   // Project once per iterator. Keep offsets rather than pointers so a
@@ -82,6 +92,7 @@ struct ScalarColumns {
   };
 
   unsigned symbol(int value) const {
+    if (value >= 128 && value < 2048) return pairs[value - 128];
     unsigned code = 128;
     for (size_t i = 0; i < predicates.size(); ++i)
       if (contains(predicates[i], value)) code |= 1u << i;

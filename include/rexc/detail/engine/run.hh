@@ -74,7 +74,9 @@ constexpr bool reject_suffix(const auto& p, View s, int required) {
 
 constexpr bool reject_captures(const auto& p, View s, int required, auto test) {
   if (reject_suffix(p, s, required)) return true;
-  return required < 0 && s.size() <= 64 && !test();
+  // A speculative rejection must not build a deferred verifier or run
+  // a second Thompson pass before extracting the captures.
+  return required < 0 && s.size() <= 64 && !p.rows.empty() && !test();
 }
 
 // A single path has fixed width. Capture offsets are independent of input,
@@ -104,7 +106,7 @@ constexpr void straight_match(const auto& p, View text, Mode mode, size_t start,
     if (pc) continue;
     out[0] = text.substr(i, p.length);
     if (p.names.size() > 1) {
-      size_t opens[33]{};
+      size_t opens[Names::compact]{};
       pos = i;
       for (int j = p.entry; j; j = p.code[j].b) {
         auto n = p.code[j];
@@ -146,10 +148,15 @@ constexpr void scan_run(const auto& p, View text, Mode mode, size_t start,
   scan_class(p.sets[p.run_set], p.minimum, text, mode, start, out);
 }
 
+// The ordered runner alternates between two banks of capture boundaries.
+constexpr size_t bank_words(size_t lanes, size_t slots) {
+  return 2 * lanes * (2 * slots);
+}
+
 // Ordered Thompson simulation. The first path reaching an instruction
 // dominates all later paths there, including starts at later offsets.
 template <class P, size_t Capacity = limit, size_t Groups = Names::compact,
-          size_t Bank = 0>
+          size_t Bank = 0, bool TrackCaptures = true>
 struct Runner {
   const P& p;
   View text;
@@ -173,7 +180,7 @@ struct Runner {
         mode(operation),
         banks(scratch),
         output(out),
-        stride(2 * p.names.size()),
+        stride(TrackCaptures ? 2 * p.names.size() : 2),
         pos(start) {
     std::fill_n(visited, p.code.size(), size_t{0});
   }
@@ -211,6 +218,7 @@ struct Runner {
       case Op::alt:
         return visit(n.a, regs) || visit(n.b, regs);
       case Op::save: {
+        if constexpr (!TrackCaptures) return visit(n.b, regs);
         if (!valid_tag(n.a, p.names.size())) throw Error{0, "invalid NFA tag"};
         auto old = regs[n.a];
         regs[n.a] = pos;
@@ -278,8 +286,8 @@ struct Runner {
     if (pos && count == active && count * stride <= 64 &&
         text.size() - pos >= 3 && text[pos] == text[pos - 1] &&
         text[pos] == text[pos + 1]) {
-      auto src = banks + bank * p.code.size() * stride;
-      auto dst = banks + (1 - bank) * p.code.size() * stride;
+      auto src = banks + bank * bank_size() * stride;
+      auto dst = banks + (1 - bank) * bank_size() * stride;
       advance_cycle<1>(pending[bank], src, dst, previous);
       return;
     }
@@ -290,7 +298,7 @@ struct Runner {
         count * stride > 64 || text[pos] == text[pos - 1] ||
         text[pos + 1] != text[pos - 1] || text[pos + 2] != text[pos])
       return;
-    auto dst = banks + (1 - bank) * p.code.size() * stride;
+    auto dst = banks + (1 - bank) * bank_size() * stride;
     if (pos > 1 && phase.pos == pos - 2 && phase.count == count)
       advance_cycle<2>(phase.pc, phase.tags, dst, phase.drift);
     else
@@ -345,12 +353,25 @@ struct Runner {
   }
 };
 
+// Boolean fallback for compact programs without a full DFA. Save edges
+// are epsilon transitions here. Only the whole-match span has storage.
+[[gnu::noinline]] inline bool test_threads(const Program& p, View text) {
+  if (p.code.size() > limit) throw Error{0, "invalid small program"};
+  size_t scratch[4 * limit];
+  Capture hit;
+  Runner<Program, limit, 1, 0, false> runner{p,       text, Mode::full,
+                                             scratch, &hit, 0};
+  runner.run(Candidate{});
+  return runner.found;
+}
+
 template <bool Accelerate = false, class P>
 constexpr void execute(const P& p, View text, Mode mode, size_t start,
                        size_t* scratch, Capture* out, Candidate candidate = {},
                        const LazySearch::Resume* resume = nullptr) {
   if (start > text.size()) return;
-  if (!p.names.size() || p.names.size() > 33 || p.code.size() > limit)
+  if (!p.names.size() || p.names.size() > Names::compact ||
+      p.code.size() > limit)
     throw Error{0, "invalid small program"};
   Runner<P> runner{p, text, mode, scratch, out, start};
   if (resume && resume->pos != View::npos) {

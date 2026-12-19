@@ -94,7 +94,7 @@ void bounds() {
   assert(!k.publish() && !k.image);
   auto p = Compiler{"(a+)b"}.build();
   for (auto& n : p.code)
-    if (n.op == Op::save) n.a = 18;
+    if (n.op == Op::save) n.a = inline_tags;
   assert(!Tagged{}.build(p));
   Names names;
   for (size_t i = 1; i < Names::capacity; ++i) names.push_back({});
@@ -118,7 +118,7 @@ std::string pattern;
 
 template <class R>
 void compare(const R& re, const Program& p, View s, bool utf = false) {
-  std::vector<size_t> scratch(4 * p.names.size() * p.code.size());
+  std::vector<size_t> scratch(bank_words(p.code.size(), p.names.size()));
   for (auto mode : {Mode::full, Mode::prefix, Mode::search}) {
     size_t start = mode == Mode::search ? rng() % (s.size() + 1) : 0;
     size_t pos = utf ? rexc::utf8::impl::boundary(s, start) : start;

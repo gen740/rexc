@@ -67,53 +67,9 @@ struct PairKeys {
     if (count == 1)
       return scan_pair<false, Fold>(s, pos, s.size() - gap - 1, x[0], y[0], gap);
     if (count == 2) {
-#if defined(REXC_DETAIL_NEON)
-      auto match = [&](const std::uint8_t* p) {
-        auto a = vorrq_u8(vld1q_u8(p), vdupq_n_u8(Fold ? 32 : 0));
-        auto b = vorrq_u8(vld1q_u8(p + gap), vdupq_n_u8(Fold ? 32 : 0));
-        auto eq = [&](int j) {
-          return vandq_u8(vceqq_u8(a, vdupq_n_u8(x[j])),
-                          vceqq_u8(b, vdupq_n_u8(y[j])));
-        };
-        return vorrq_u8(eq(0), eq(1));
-      };
-      for (; s.size() - pos >= 32 + gap; pos += 32) {
-        auto p = reinterpret_cast<const std::uint8_t*>(s.data() + pos);
-        auto a = match(p), b = match(p + 16);
-        if (vmaxvq_u8(vorrq_u8(a, b))) {
-          auto bits = [](uint8x16_t v) {
-            return vget_lane_u64(
-                vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(v), 4)), 0);
-          };
-          auto lo = bits(a);
-          return pos + (lo ? std::countr_zero(lo) / 4
-                           : 16 + std::countr_zero(bits(b)) / 4);
-        }
-      }
-#elif defined(REXC_DETAIL_AVX2)
-      auto match = [&](const char* p) {
-        auto load = [](const char* t) {
-          return _mm256_or_si256(
-              _mm256_loadu_si256(reinterpret_cast<const __m256i*>(t)),
-              _mm256_set1_epi8(Fold ? 32 : 0));
-        };
-        auto a = load(p), b = load(p + gap);
-        auto eq = [&](int j) {
-          return _mm256_and_si256(_mm256_cmpeq_epi8(a, _mm256_set1_epi8(x[j])),
-                                  _mm256_cmpeq_epi8(b, _mm256_set1_epi8(y[j])));
-        };
-        return _mm256_or_si256(eq(0), eq(1));
-      };
-      for (; s.size() - pos >= 64 + gap; pos += 64) {
-        auto p = s.data() + pos;
-        auto a = match(p), b = match(p + 32);
-        if (_mm256_movemask_epi8(_mm256_or_si256(a, b))) {
-          auto bits = unsigned(_mm256_movemask_epi8(a)) |
-                      (std::uint64_t(unsigned(_mm256_movemask_epi8(b))) << 32);
-          return pos + std::countr_zero(bits);
-        }
-      }
-#endif
+      auto at = scan_two_keys<gap, false, Fold>(
+          s, pos, [&](int i, int j) { return j ? y[i] : x[i]; });
+      if (at != View::npos) return at;
     }
     // Limit the lookahead of each stream when keys have unequal density.
     for (; s.size() - pos > gap;) {

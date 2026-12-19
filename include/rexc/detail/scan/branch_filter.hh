@@ -1,5 +1,6 @@
 #pragma once
 #include "../engine/run.hh"
+#include "scan_class.hh"
 #include "triple_keys.hh"
 
 namespace rexc::detail {
@@ -20,6 +21,12 @@ struct BranchFilter {
   int common = -1;
   Bits second;
   TripleKeys triples;
+  // Equal-width literal alternatives converging on one repeated class.
+  int shared_tail = -1;
+  unsigned run_length = 0;
+  unsigned prefix_width = 0;
+  std::uint64_t literals[4]{};
+  ClassRun suffix;
 
   // A common first byte allows grep to reject the whole line before
   // setting up per-branch cursors or capture storage.
@@ -35,6 +42,36 @@ struct BranchFilter {
     return i;
   }
 
+  constexpr bool build(const auto& p, int entry) {
+    if (p.code.size() > limit || p.names.size() > inline_slots ||
+        p.code[entry].op != Op::alt || !collect(p, entry))
+      return false;
+    prepare(p);
+    return true;
+  }
+
+  void prepare_run(const Program& p) {
+#if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_SSSE3) || \
+    defined(REXC_DETAIL_WASM)
+    if (std::endian::native != std::endian::little || shared_tail < 0 ||
+        !prefix_width || prefix_width > sizeof(literals[0]) ||
+        prefix_width + 16 > p.min_bytes)
+      return;
+    const auto& set = p.sets[p.code[shared_tail].a];
+    if (set.words[2] || set.words[3]) return;
+    for (int word = 0; word < 2; ++word) {
+      for (auto bits = set.words[word]; bits; bits &= bits - 1) {
+        auto i = word * 64 + std::countr_zero(bits);
+        suffix.masks[i & 15] |= 1 << (i >> 4);
+      }
+    }
+    run_length = p.min_bytes - prefix_width;
+#else
+    (void)p;
+#endif
+  }
+
+ private:
   constexpr void common_head(const auto& p) {
     if (p.min_bytes < 2) return;
     int value = -1;
@@ -76,10 +113,20 @@ struct BranchFilter {
     auto& b = branches[count++];
     b.pc = pc;
     bool loop = false;
+    // Only a literal prefix followed by a shared homogeneous class
+    // run qualifies for the exact-width SIMD verifier. Keep collecting
+    // ordinary branch probes when that stronger proof fails.
+    bool candidate = p.min_bytes > 16 && (count == 1 || shared_tail >= 0);
     for (; pc; pc = n.b) {
+      if (candidate && count > 1 && pc == shared_tail &&
+          b.width == prefix_width) {
+        b.width = branches[0].width;
+        return b.filter.gap != 0;
+      }
       n = p.code[pc];
       if (n.op == Op::save) continue;
       if (loop) return false;
+      if (n.op != Op::byte) candidate = false;
       if (n.op == Op::begin || n.op == Op::end) continue;
       if (n.op == Op::alt) {
         auto child = p.code[n.a];
@@ -88,16 +135,35 @@ struct BranchFilter {
         continue;
       }
       if (n.op != Op::byte) return false;
+      if (candidate && count == 1 && shared_tail >= 0) {
+        if (p.code[shared_tail].a == n.a) {
+          ++b.width;
+          continue;
+        }
+        candidate = false;
+      }
       Interval r(p.sets[n.a]);
-      if (r.lo == r.hi) b.filter.add(r.lo, b.width);
+      if (r.lo == r.hi) {
+        b.filter.add(r.lo, b.width);
+        if (candidate && b.width < sizeof(literals[0]))
+          literals[count - 1] |= std::uint64_t(r.lo) << (8 * b.width);
+        else
+          candidate = false;
+      } else if (candidate && count == 1) {
+        shared_tail = pc;
+        prefix_width = b.width;
+      } else {
+        candidate = false;
+      }
       ++b.width;
     }
+    if (!candidate || count > 1) shared_tail = -1;
     return b.filter.gap != 0;
   }
 
   template <bool Tagged>
   static bool verify(const auto& p, View s, size_t start, int pc, Capture* out) {
-    size_t pos = start, offsets[18]{};
+    size_t pos = start, offsets[inline_tags]{};
     while (pc) {
       auto n = p.code[pc];
       if (n.op == Op::byte) {
@@ -124,6 +190,21 @@ struct BranchFilter {
       if (end) out[j] = s.substr(start + begin - 1, end - begin);
     }
     return true;
+  }
+
+ public:
+  bool fits(View text) const {
+#if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_SSSE3) || \
+    defined(REXC_DETAIL_WASM)
+    std::uint64_t word = 0;
+    std::memcpy(&word, text.data(), prefix_width);
+    for (size_t i = 0; i < count; ++i)
+      if (word == literals[i])
+        return suffix.vector_test(text.substr(prefix_width));
+#else
+    (void)text;
+#endif
+    return false;
   }
 
   template <bool Tagged = true>

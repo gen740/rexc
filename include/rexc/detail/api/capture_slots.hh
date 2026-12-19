@@ -9,7 +9,7 @@ namespace rexc::detail {
 // Runtime matches own their slots unless the byte caller supplies a buffer.
 // Slot zero is the whole match. Each slot uses two tags in the verifier.
 struct CaptureSlots {
-  std::array<Capture, inline_tags / 2> small{};
+  std::array<Capture, inline_slots> small{};
   // Zero selects regular slots. A keyword hit sets its group index or
   // npos for an alternative without a capture.
   size_t single = 0;
@@ -23,6 +23,10 @@ struct CaptureSlots {
     slots.assign(count, std::nullopt);
     return slots.data();
   }
+
+  // Iterators own their slots. Invalidate the whole span to signal EOF
+  // without clearing the other captures or releasing reusable storage.
+  void finish() { (large.empty() ? small[0] : large[0]).reset(); }
 
   Capture alternative(size_t i) const {
     if (i != single || i == View::npos) return {};

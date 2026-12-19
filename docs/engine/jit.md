@@ -15,8 +15,8 @@ SIMD path in both modes.
 - **JIT.** On macOS and Linux with little-endian
   [AArch64](../../include/rexc/detail/jit/jit_arm64.hh) or
   [x86-64](../../include/rexc/detail/jit/jit_x86.hh), emitters patch local branches
-  before publishing an image. Direct plans use stack storage. General DFA
-  compilation uses a temporary heap buffer. The
+  before publishing an image. Direct plans and small DFAs use a 2 KiB
+  stack buffer for code. Larger DFAs use a temporary heap buffer. The
   [shared code slab](../../include/rexc/detail/jit/jit.hh) reserves 16 MiB of
   virtual address space on first use. Each image can use up to 16 KiB.
   Padding in its slot contains trap instructions. The last owner of an
@@ -32,9 +32,17 @@ SIMD path in both modes.
   never changes permissions to accommodate another image.
 - **Dispatch.** `re->jit_status() == rexc::JitStatus::ready` reports whether native code is available.
   `rexc::diagnostics::code_size(*re)` reports emitted bytes, or zero without a JIT image.
-  Capture-free variable-width plans without a search window defer the native
-  full-match verifier until a full test needs it or a caller queries JIT
-  status. Copies share the result. Sampling code size does not trigger compilation.
+  Literal, class and some capture scans work without a full-match verifier.
+  For these plans, the first full test or JIT status query can build it
+  once across all copies. Sampling code size does not trigger compilation.
+  A zero-width direct pattern tests the input length without requesting
+  native code. For selected cyclic patterns the search plan builds only
+  the byte classes. The verifier can later build a full transition table
+  on a private copy of the graph. Fixed suffixes, deterministic runs
+  with a delimiter and some cyclic captures with lazy quantifiers can
+  defer this table too. For bounded whole matches, the compiler records
+  the width limits so search can reject impossible lengths immediately.
+  To measure a one-shot check, time `compile()` and the first `test()` together.
   Fixed-width searches filter candidates before invoking the native check.
   Fixed-width captures use precomputed offsets. For deterministic sequences
   with disjoint loop exits and up to eight captures, a native verifier

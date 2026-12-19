@@ -1,4 +1,6 @@
 #pragma once
+#include <cstring>
+
 #include "../scan/delimited.hh"
 #include "../scan/fixed_mask.hh"
 #include "../scan/word_runs.hh"
@@ -10,6 +12,9 @@ namespace rexc::unicode::impl {
 // select whole words. Count scalars, but report original byte offsets.
 struct ScalarWords {
   size_t minimum = 0;
+#if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_SSE2)
+  std::uint32_t complete = 0;
+#endif
 
   void build(const detail::Program& p, const Alphabet& alphabet) {
     using detail::Op;
@@ -29,10 +34,22 @@ struct ScalarWords {
     if (tail.op != Op::boundary || tail.a || tail.b) return;
     const auto& ranges = alphabet.sets[id].spans;
     const auto& ref = property("word", 0);
-    if (std::equal(
-            ranges.begin(), ranges.end(), ref.begin(), ref.end(),
-            [](Interval a, Interval b) { return a.lo == b.lo && a.hi == b.hi; }))
-      minimum = n;
+    if (!same_ranges(ranges, ref)) return;
+    minimum = n;
+#if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_SSE2)
+    if (minimum < 8) {
+      static const auto blocks = [] {
+        std::uint32_t mask = 0;
+        for (auto r : property("word", 0)) {
+          if (r.lo >= 2048) break;
+          for (int lead = 2; lead < 32; lead += 2)
+            if (r.lo <= lead * 64 && r.hi >= lead * 64 + 127) mask |= 3u << lead;
+        }
+        return mask;
+      }();
+      complete = blocks;
+    }
+#endif
   }
 
   static bool member(int c) {
@@ -46,6 +63,47 @@ struct ScalarWords {
       return map;
     }();
     return c >= 0 && (c < 2048 ? table[c] : word(c));
+  }
+
+  // A run of at least 24 scalars contains at least 24 bytes above
+  // ASCII space. At least 12 of them share one 32-byte block. Overlap
+  // the tail so that the final partial block is checked as well.
+  bool possible_run(View s) const {
+#if defined(REXC_DETAIL_AVX2) || defined(REXC_DETAIL_NEON)
+    if (minimum < 24) return true;
+    // When fewer than two minimum-width windows fit, every possible
+    // match must cover their intersection.
+    if (s.size() < minimum) return false;
+    if (s.size() - minimum <= minimum - 8) {
+      auto p = s.data() + minimum - 8;
+      std::uint64_t v;
+      std::memcpy(&v, p, 8);
+      if ((v - 0x2121212121212121ULL) & ~v & 0x8080808080808080ULL) return false;
+      if (s.size() < 32) return true;
+    }
+    for (size_t i = 0;; i = std::min(i + 32, s.size() - 32)) {
+#ifdef REXC_DETAIL_AVX2
+      auto v =
+          _mm256_loadu_si256(reinterpret_cast<const __m256i*>(s.data() + i));
+      auto space = _mm256_set1_epi8(32);
+      auto gaps = _mm256_cmpeq_epi8(_mm256_min_epu8(v, space), v);
+      unsigned run = ~unsigned(_mm256_movemask_epi8(gaps));
+      run &= run >> 1;
+      run &= run >> 2;
+      if (run & (run >> 4) & (run >> 8)) return true;
+#else
+      // Any 24-byte span contains a complete aligned eight-byte lane.
+      auto p = reinterpret_cast<const std::uint8_t*>(s.data() + i);
+      auto a = vpminq_u8(vld1q_u8(p), vld1q_u8(p + 16));
+      auto b = vpminq_u8(a, a);
+      if (vmaxvq_u8(vpminq_u8(b, b)) > 32) return true;
+#endif
+      if (s.size() - i == 32) return false;
+    }
+#else
+    (void)s;
+    return true;
+#endif
   }
 
   bool ascii_only(View s) const {
@@ -64,11 +122,7 @@ struct ScalarWords {
       return;
     }
     bool skip = false;
-    if (pos && !at_boundary) {
-      auto left = pos - 1;
-      while (left && pos - left < 4 && (s[left] & 0xc0) == 0x80) --left;
-      skip = member(utf8::impl::scalar(s.substr(0, pos), left)) && left == pos;
-    }
+    if (pos && !at_boundary) skip = member(utf8::impl::previous(s, pos).value);
     size_t start = pos, count = 0;
     while (pos < s.size()) {
       // In an ASCII block shorter than the minimum, only the two
@@ -91,6 +145,27 @@ struct ScalarWords {
         }
         continue;
       }
+#if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_SSE2)
+      auto lead = static_cast<unsigned char>(s[pos]);
+      if (minimum < 8 && lead >= 194 && lead < 224 &&
+          ((complete >> (lead - 192)) & 1)) {
+        if (s.size() - pos >= 8) {
+          // Each pair of lead bytes covers 128 word scalars. Check both
+          // bytes of four encodings at once and consume only the complete
+          // leading pairs. Unmatched bytes go through the normal decoder.
+          std::uint64_t block;
+          std::memcpy(&block, s.data() + pos, sizeof block);
+          const auto key = (0x8000u | (lead & ~1u)) * 0x0001000100010001ULL;
+          auto different = (block ^ key) & 0xc0fec0fec0fec0feULL;
+          auto run = std::countr_zero(different) / 16;
+          if (run) {
+            count += run;
+            pos += run * 2;
+            continue;
+          }
+        }
+      }
+#endif
       auto at = pos;
       int c = utf8::impl::scalar(s, pos);
       if (member(c)) {
@@ -117,8 +192,9 @@ struct WordAlternatives {
   bool build(const detail::Program& p, const Alphabet& a) {
     using detail::Op;
     auto head = p.code[p.entry];
-    if (a.mixed || head.op != Op::boundary || head.a || p.names.size() > 9 ||
-        p.names.size() < 2 || p.code.size() > detail::limit)
+    if (a.mixed || head.op != Op::boundary || head.a ||
+        p.names.size() > detail::inline_slots || p.names.size() < 2 ||
+        p.code.size() > detail::limit)
       return false;
     std::vector<int> todo{head.b};
     size_t budget = p.code.size();
@@ -141,11 +217,7 @@ struct WordAlternatives {
         if (id != cur) {
           auto& x = a.sets[id].spans;
           auto& y = a.sets[cur].spans;
-          if (!std::equal(x.begin(), x.end(), y.begin(), y.end(),
-                          [](Interval l, Interval r) {
-                            return l.lo == r.lo && l.hi == r.hi;
-                          }))
-            return false;
+          if (!same_ranges(x, y)) return false;
         }
         pc = p.code[pc].b;
       }

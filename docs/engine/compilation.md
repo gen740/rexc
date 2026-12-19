@@ -12,11 +12,11 @@ use the runtime compiler's per-class traversal to account for left and right
 context. Only the used entries go into the final arrays. The
 [runtime plan](../../include/rexc/detail/compiler/compiled.hh) owns the compiled program, search filters and native code.
 
-For dynamic byte patterns without word boundaries, a branching program of
-up to 64 instructions fits in one machine word. Each byte class selects the
-active instructions that can consume it. A shift advances adjacent successors,
-and explicit jumps handle the rest. Wider programs accumulate destinations
-per class and reuse the state ID for adjacent identical destinations.
+For dynamic byte patterns with up to 64 instructions, one machine word
+holds the active set. Each byte class selects the instructions that can
+consume it. A shift advances adjacent successors and explicit jumps handle
+the rest. For `\b` and `\B`, the compiler keeps separate destinations for
+word and non-word bytes, even when the instruction sets coincide.
 
 ## Allocation
 
@@ -26,9 +26,11 @@ For repeated byte searches, declare `rexc::bytes::Captures caps;` outside
 the loop and call `re->search(text, caps)`. Consume each borrowed result
 before reusing or destroying `caps`.
 
-The compact Thompson runner keeps up to 512 words of capture scratch on
-the stack. The byte and Unicode worklist engines use up to 256 stack words
-when no reusable buffer fits. Larger worklists use heap storage.
+The compact dynamic Thompson runner keeps up to 512 words of capture scratch
+on the stack. Its Boolean fallback skips capture saves and reserves two
+offsets per instruction in each of two banks, up to 1,024 words in total.
+The byte and Unicode worklist engines use up to 256 stack words when no
+reusable buffer fits. Larger worklists use heap storage.
 
 ## Byte plans
 
@@ -74,10 +76,14 @@ when no reusable buffer fits. Larger worklists use heap storage.
 
 ## Full matches
 
-- **Full-match tests.** `test` uses a DFA with a transition table compressed
-  by character class. For word boundaries the DFA remembers whether the
+- **Full-match tests.** A straight sequence of byte predicates can test
+  the input directly. Branching programs can use a DFA with one column per
+  character class. When a separate scanner already proves the match span,
+  the first full test or JIT status query can build the verifier on demand.
+  For word boundaries the DFA remembers whether the
   previous byte was a word character. It resolves assertions using that bit
-  and the next byte, treating both input edges as non-word context. For short, fixed-width static patterns, the compiler
+  and the next byte, treating both input edges as non-word context.
+  For short, fixed-width static patterns, the compiler
   precomputes byte tests and capture positions. Straight-line patterns
   consuming 1–32 bytes use the direct verifier for every operation and
   omit the unused DFA table. For a leading byte class
@@ -103,6 +109,17 @@ when no reusable buffer fits. Larger worklists use heap storage.
   optional outer anchors and up to eight captures. It also handles a single
   contiguous class with `+` or `*`. The source limit for this optimization
   is 120 bytes. Other patterns use the general compiler.
+- **Shared predicates.** Repeated Unicode atoms can reuse normalized ranges
+  within one parse. The cache checks both the spelling and active flags.
+  A branch that merges classes copies a shared set before changing it.
+  For longer byte patterns the compiler checks up to four cache entries
+  for an identical 256-bit predicate. On a collision it can still search
+  the full list.
+- **Counted repeats.** For a compound body such as `(ab|cd){8,20}`,
+  the dynamic compiler emits the body once and copies its instructions.
+  Each copy moves internal jumps and redirects exits to its continuation.
+  Capture numbers and predicate IDs stay fixed. All copies count toward
+  the expansion limit.
 - **Large programs.** The parser groups long runs of literal bytes and
   balances long dynamic concatenations and alternatives. Raw literals of
   256 bytes or more use a Knuth–Morris–Pratt prefix table. Other dynamic
@@ -118,11 +135,10 @@ selection of keyword, token and ordered engines. The Unicode planner projects
 predicates onto ASCII only where a scalar fallback remains available. Byte
 width and adjacent-byte proofs apply only to byte programs.
 
-Capture-free byte scans select one of five families. Literal, class,
-multi-literal, anchored and direct scans retain their specialized kernels.
-The same dispatch handles existence checks, spans and capture results.
-A range keeps its own SIMD cursor so it can consume pending candidates
-without restarting the filter.
+For capture-free byte searches, the compiler picks a single `ScanKind`.
+One-shot searches and range iteration share the same scan routine.
+A range keeps its own SIMD cursor to reuse pending candidates across
+matches. The general path handles empty matches and capture extraction.
 
 The [planner](../../include/rexc/detail/compiler/planner.hh) separates three decisions.
 

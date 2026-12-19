@@ -196,24 +196,46 @@ class Native {
     state = JitStatus::disabled;
   }
 
+  // Both emitters need at most 16 bytes for entry and returns, then
+  // 16 per row plus 8 per transition (including the default branch).
+  static constexpr size_t small_bytes = 2048;
+
+  static bool fits_stack(const Program& p) {
+    if (16 + 16 * p.rows.size() + 8 * p.edges.size() < small_bytes) return true;
+    // Adjacent columns with the same destination share a branch. Count
+    // the runs only when the dense upper bound would require a heap buffer.
+    size_t bytes = 16 + 24 * p.rows.size();
+    if (bytes >= small_bytes || p.width < 1 || p.width > 256 ||
+        p.edges.size() != p.rows.size() * p.width)
+      return false;
+    for (size_t i = 0; i < p.edges.size(); i += p.width) {
+      auto row = p.edges.data() + i;
+      size_t changes = 0;
+      for (int j = 1; j < p.width; ++j) changes += row[j - 1] != row[j];
+      bytes += 8 * changes;
+      if (bytes >= small_bytes) return false;
+    }
+    return true;
+  }
+
+  void build_predicates([[maybe_unused]] const Program& p) {
+    reset();
+    state = JitStatus::unsupported;
+#ifdef REXC_NATIVE_EMITTER
+    generate(32 + 28 * p.length + sizeof(Bits) * p.sets.size() <= small_bytes,
+             [&](auto& writer) { return emit_predicates(writer, p); });
+#endif
+  }
+
   void build([[maybe_unused]] const Program& p,
              [[maybe_unused]] const Direct& plan) {
     reset();
     state = JitStatus::unsupported;
     if (!plan.active && p.rows.empty()) return;
 #ifdef REXC_NATIVE_EMITTER
-    if (plan.active) {
-      Workspace<2048> small;
-      emit(small, p, plan);
-    } else {
-      using Buffer = Workspace<pages::mapping_size>;
-      std::unique_ptr<Buffer> large(new (std::nothrow) Buffer);
-      if (!large) {
-        state = JitStatus::allocation_failed;
-        return;
-      }
-      emit(*large, p, plan);
-    }
+    generate(plan.active || fits_stack(p), [&](auto& writer) {
+      return plan.active ? writer.fixed(plan) : writer.dfa(p);
+    });
 #endif
   }
 
@@ -221,16 +243,32 @@ class Native {
 #ifdef REXC_NATIVE_EMITTER
   template <size_t N>
   struct Workspace {
-    alignas(16) unsigned char code[N]{};
+    // Emitters write every byte up to the returned length. Only that
+    // prefix is published, with trap padding applied at the destination.
+    alignas(16) unsigned char code[N];
     REXC_NATIVE_EMITTER<N> writer;
 
     Workspace() : writer(code) {}
   };
 
+  template <class Emit>
+  void generate(bool stack, Emit emit) {
+    if (stack) {
+      Workspace<small_bytes> small;
+      publish(small, emit(small.writer));
+    } else {
+      using Buffer = Workspace<pages::mapping_size>;
+      std::unique_ptr<Buffer> large(new (std::nothrow) Buffer);
+      if (!large) {
+        state = JitStatus::allocation_failed;
+        return;
+      }
+      publish(*large, emit(large->writer));
+    }
+  }
+
   template <size_t N>
-  void emit(Workspace<N>& scratch, const Program& p, const Direct& plan) {
-    auto& writer = scratch.writer;
-    auto size = plan.active ? writer.fixed(plan) : writer.dfa(p);
+  void publish(Workspace<N>& scratch, size_t size) {
     if (!size) {
       state = JitStatus::emission_failed;
       return;

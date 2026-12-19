@@ -86,7 +86,7 @@ struct FixedMask {
 
   bool build(const Program& p, auto bytes, int alphabet) {
     if (!p.straight || p.names.size() != 1 || p.code.size() < 4 ||
-        p.code.size() > 65)
+        p.code.size() > 65 || (alphabet != 128 && alphabet != 256))
       return false;
     for (int pc = p.entry; pc; pc = p.code[pc].b) {
       auto n = p.code[pc];
@@ -94,8 +94,9 @@ struct FixedMask {
       auto set = bytes(n.a);
       ids[length] = n.a;
       accept = Mask{1} << length++;
-      for (int i = 0; i < alphabet; ++i)
-        if (set.has(i)) masks[i] |= accept;
+      for (int j = 0; j < alphabet / 64; ++j)
+        for (auto word = set.words[j]; word; word &= word - 1)
+          masks[j * 64 + std::countr_zero(word)] |= accept;
     }
     return true;
   }

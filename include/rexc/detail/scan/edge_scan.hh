@@ -17,6 +17,7 @@ struct EdgeScan {
     word_suffix,
     between_words,
     word_run,
+    enclosed,
     separated,
     records,
     fallback_run
@@ -27,12 +28,6 @@ struct EdgeScan {
   size_t length = 0;
   char marker[64]{};
   Filter filter;
-
-  static constexpr bool words(const Bits& set) {
-    for (int c = 0; c < 256; ++c)
-      if (set.has(c) != word(c)) return false;
-    return true;
-  }
 
   // Repeated records with disjoint fields. Only the leading byte can
   // start a record, so an incomplete chain never needs to be replayed.
@@ -120,6 +115,32 @@ struct EdgeScan {
         kind = fixed;
       return;
     }
+    // A literal opener and a body that excludes only its terminator
+    // uniquely determine the end. A missing terminator rules out every
+    // later start as well.
+    auto open = p.code[pc];
+    if (open.op == Op::byte) {
+      auto loop = open.b;
+      if (p.code[loop].op == Op::byte) {
+        auto first = p.code[loop];
+        if (Delimited::star(p, first.b) == first.a) loop = first.b;
+      }
+      auto body = Delimited::star(p, loop);
+      auto close = p.code[body >= 0 ? p.code[loop].b : 0];
+      if (body >= 0 && close.op == Op::byte && !close.b) {
+        Interval a(p.sets[open.a]), b(p.sets[close.a]);
+        auto excluded = p.sets[body];
+        excluded.invert();
+        if (a.lo >= 0 && a.lo == a.hi && b.lo >= 0 && b.lo == b.hi &&
+            excluded == p.sets[close.a]) {
+          kind = enclosed;
+          head = a.lo;
+          tail = b.lo;
+          length = loop == open.b ? 0 : 1;
+          return;
+        }
+      }
+    }
     // C* D | E, with three arbitrary byte predicates. A failed greedy
     // arm proves that no start inside the same run can reach D either.
     auto split = p.code[pc];
@@ -160,12 +181,13 @@ struct EdgeScan {
       pc = p.code[pc].b;
       auto first = pc;
       size_t minimum = 0;
-      while (p.code[first].op == Op::byte && words(p.sets[p.code[first].a])) {
+      while (p.code[first].op == Op::byte &&
+             p.sets[p.code[first].a] == word_bytes) {
         ++minimum;
         first = p.code[first].b;
       }
       int body = Delimited::star(p, first);
-      if (body >= 0 && words(p.sets[body])) {
+      if (body >= 0 && p.sets[body] == word_bytes) {
         auto end = p.code[p.code[first].b];
         if (minimum && end.op == Op::boundary && !end.b) {
           kind = word_run;
@@ -175,7 +197,7 @@ struct EdgeScan {
         }
       }
       int next = Candidate::plus(p, pc);
-      if (next < 0 || !words(p.sets[p.code[pc].a])) return;
+      if (next < 0 || p.sets[p.code[pc].a] != word_bytes) return;
       head = p.code[pc].a;
       pc = next;
       next = Candidate::plus(p, pc);
@@ -204,12 +226,13 @@ struct EdgeScan {
       if (tail >= 0) {
         auto first = pc;
         size_t minimum = 0;
-        while (p.code[first].op == Op::byte && words(p.sets[p.code[first].a])) {
+        while (p.code[first].op == Op::byte &&
+               p.sets[p.code[first].a] == word_bytes) {
           ++minimum;
           first = p.code[first].b;
         }
         int body = Delimited::star(p, first);
-        if (body >= 0 && words(p.sets[body])) {
+        if (body >= 0 && p.sets[body] == word_bytes) {
           auto end = p.code[p.code[first].b];
           if (minimum && end.op == Op::boundary && !end.b) {
             kind = word_run;
@@ -238,6 +261,14 @@ struct EdgeScan {
     }
   }
 
+  // Each of these scans both locates the earliest possible start and
+  // consumes the longest possible span there. Comparing the endpoints is
+  // sufficient for a full match or a prefix match as well.
+  bool complete() const {
+    return kind == fixed || kind == inner || kind == word_run ||
+           kind == anchored || kind == word_suffix || kind == between_words;
+  }
+
   Capture greedy(const auto& p, View s, size_t start, size_t& resume) const {
     auto in = [&](int id, size_t i) {
       return p.sets[id].has(static_cast<unsigned char>(s[i]));
@@ -261,6 +292,15 @@ struct EdgeScan {
   }
 
   Capture search(const auto& p, View s, size_t start) const {
+    if (kind == enclosed) {
+      while ((start = s.find(char(head), start)) != View::npos) {
+        auto end = s.find(char(tail), start + 1);
+        if (end == View::npos) break;
+        if (end - start > length) return s.substr(start, end - start + 1);
+        start = end;
+      }
+      return {};
+    }
     if (kind == separated) {
       auto end = s.find(char(tail), start);
       if (end == View::npos) return {};

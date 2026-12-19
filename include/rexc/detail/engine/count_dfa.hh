@@ -108,9 +108,23 @@ class CountDfa : private LazyRows {
       }
       Row state = first;
       size_t end = pos;
-      for (size_t i = pos; i <= text.size(); ++i) {
+      size_t i = pos;
+#if defined(REXC_DETAIL_NEON)
+      // Unroll hot transitions, resuming at the first cold or accepting edge.
+      for (; text.size() - i >= 4;) {
+        auto step = [&]() {
+          Row next = rows.edges[state + static_cast<unsigned char>(text[i])];
+          if (next - 1 >= accept - 1) return false;
+          state = next;
+          ++i;
+          return true;
+        };
+        if (!step() || !step() || !step() || !step()) break;
+      }
+#endif
+      for (; i <= text.size(); ++i) {
         int c = i == text.size() ? eof : static_cast<unsigned char>(text[i]);
-        Row next = rows.edges[(state & offset) + c];
+        Row next = rows.edges[state + c];
         // One unsigned comparison handles zero (cold transition) and
         // both flag bits. Ordinary edges are positive row offsets.
         if (next - 1 >= accept - 1) {
@@ -118,6 +132,7 @@ class CountDfa : private LazyRows {
           if (!next) return {};
           if (next & accept) end = i;
           if (next & terminal) break;
+          next &= offset;
         }
         state = next;
       }

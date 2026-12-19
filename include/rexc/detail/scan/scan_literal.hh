@@ -105,17 +105,19 @@ struct Filter {
     }
   }
 
-  // The last two bytes are lookahead for a constraint at offset two.
+  // The last Gap bytes are lookahead for the second constraint.
+  // Gap zero scans a single byte and can return the first positive lane.
   // Reduce eight aligned vectors before crossing to scalar registers.
   // Clusters switch back to the paired scan for the rest of the input.
+  template <size_t Gap = 2>
   [[gnu::noinline]] static size_t sparse_pair(View v, char a, char b) {
     constexpr int width = 256;
     auto p = v.data();
-    auto n = v.size() - 2;
+    auto n = v.size() - Gap;
     size_t i = 0;
     auto k = _mm256_set1_epi8(a);
     while (i < n && (std::uintptr_t(p + i) & 31)) {
-      if (p[i] == a && p[i + 2] == b) return i;
+      if (p[i] == a && p[i + Gap] == b) return i;
       ++i;
     }
     auto eq = [&](size_t j) {
@@ -123,6 +125,9 @@ struct Filter {
           k, _mm256_load_si256(reinterpret_cast<const __m256i*>(p + i + j)));
     };
     for (; n - i >= width; i += width) {
+      // The sparse loop can outrun the hardware stream prefetcher at
+      // page crossings. Touch only in-range addresses, one per block.
+      if (n - i > 4096) _mm_prefetch(p + i + 4096, _MM_HINT_T0);
       auto mask = [&](size_t j) {
         return _mm256_or_si256(_mm256_or_si256(eq(j), eq(j + 32)),
                                _mm256_or_si256(eq(j + 64), eq(j + 96)));
@@ -132,11 +137,15 @@ struct Filter {
       if (_mm256_movemask_epi8(x)) {
         for (int j = 0; j < width; j += 32) {
           unsigned bits = _mm256_movemask_epi8(eq(j));
+          if constexpr (!Gap) {
+            if (bits) return i + j + std::countr_zero(bits);
+            continue;
+          }
           if (std::popcount(bits) > 4)
-            return scan_pair<false>(v, i + j, n - 1, a, b, 2);
+            return scan_pair<false>(v, i + j, n - 1, a, b, Gap);
           while (bits) {
             size_t h = i + j + std::countr_zero(bits);
-            if (p[h + 2] == b) return h;
+            if (p[h + Gap] == b) return h;
             bits &= bits - 1;
           }
         }
@@ -144,9 +153,15 @@ struct Filter {
     }
     for (; i < n; ++i) {
       i = v.substr(0, n).find(a, i);
-      if (i == View::npos || p[i + 2] == b) return i;
+      if (i == View::npos || p[i + Gap] == b) return i;
     }
     return View::npos;
+  }
+
+  static size_t sparse_single(View s, size_t start, char byte) {
+    if (s.size() - start < 4096) return s.find(byte, start);
+    auto pos = sparse_pair<0>(s.substr(start), byte, byte);
+    return pos == View::npos ? pos : start + pos;
   }
 
   size_t ranged(View s, size_t start, size_t last) const {

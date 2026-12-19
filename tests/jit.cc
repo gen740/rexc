@@ -27,8 +27,9 @@ void compare(std::string_view pattern, std::string_view value) {
   assert(result->test(value) == rexc::detail::test(general, value));
   for (auto mode : {rexc::detail::Mode::full, rexc::detail::Mode::search,
                     rexc::detail::Mode::prefix}) {
-    std::array<rexc::detail::Capture, 33> expected{};
-    std::vector<size_t> scratch(4 * general.code.size() * general.names.size());
+    std::array<rexc::detail::Capture, rexc::detail::Names::compact> expected{};
+    std::vector<size_t> scratch(
+        rexc::detail::bank_words(general.code.size(), general.names.size()));
     rexc::detail::execute(general, value, mode, 0, scratch.data(),
                           expected.data());
     if (mode == rexc::detail::Mode::full)
@@ -36,11 +37,66 @@ void compare(std::string_view pattern, std::string_view value) {
     auto got = mode == rexc::detail::Mode::full     ? result->match(value)
                : mode == rexc::detail::Mode::prefix ? result->prefix(value)
                                                     : result->search(value);
+    if (mode == rexc::detail::Mode::search)
+      assert(result->contains(value) == bool(expected[0]));
     for (size_t i = 0; i < general.names.size(); ++i) {
       assert(expected[i] == got[i]);
       if (expected[i]) assert(expected[i]->data() == got[i]->data());
     }
   }
+}
+
+void predicate_images() {
+  // Exercise every bit of all four words, including both sides of each
+  // 64-bit boundary, and both JIT scratch sizes. Inputs may contain NUL.
+  auto source = R"([\x00\x3f\x40\x7f\x80\xbf\xc0\xff])"sv;
+  for (auto length : {1, 2, 8, 64, 65, 96, 127, 128}) {
+    auto pattern = std::string(source) + "{" + std::to_string(length) + "}!";
+    auto re = rexc::bytes::compile(pattern);
+    auto portable = rexc::bytes::compile(pattern, rexc::no_jit);
+    assert(re && portable);
+    if (length < 127 && std::getenv("REXC_REQUIRE_JIT"))
+      assert(re->jit_status() == rexc::JitStatus::ready);
+    std::string text(length, '\0');
+    text += '!';
+    for (int byte = 0; byte < 256; ++byte) {
+      text[length / 2] = static_cast<char>(byte);
+      bool accepted = byte % 64 == 0 || byte % 64 == 63;
+      assert(re->test(text) == accepted && portable->test(text) == accepted);
+      assert(re->contains(text) == accepted);
+      assert(bool(re->prefix(text)) == accepted);
+      assert(bool(portable->search(text)) == accepted);
+      assert(!re->test(std::string_view(text).substr(1)));
+    }
+  }
+  auto anchored = rexc::bytes::compile(R"(^.(?<key>ab)(x|y))");
+  assert(anchored && anchored->prefix("!aby!")["key"] == "ab");
+  assert(!anchored->search("\naby") && !anchored->search("!aby", 1));
+  assert(!anchored->test("!aby!") && anchored->test("!aby"));
+  assert(anchored->match("!abx")[2] == "x");
+  // A span scanner can defer the full-test DFA. Its end assertion must
+  // survive the private copy, and the portable plan must agree.
+  for (bool jit : {false, true}) {
+    auto suffix = jit ? rexc::bytes::compile("[ab]*bc$")
+                      : rexc::bytes::compile("[ab]*bc$", rexc::no_jit);
+    assert(suffix && suffix->search("!abc").view() == "abc");
+    assert(suffix->test("abc") && !suffix->test("abc!"));
+    assert(suffix->match("abc") && !suffix->prefix("abc!"));
+    auto window =
+        jit ? rexc::bytes::compile(".{0,3}(?<key>a|ab|abc)")
+            : rexc::bytes::compile(".{0,3}(?<key>a|ab|abc)", rexc::no_jit);
+    assert(window && window->match("xyabc")["key"] == "abc");
+    assert(window->prefix("xyabc")["key"] == "a");
+  }
+  auto literal = rexc::bytes::compile("sample");
+  assert(literal && literal->find_all("sample sample").count() == 2);
+  assert(rexc::diagnostics::code_size(*literal) == 0);
+  std::thread reader([copy = *literal] {
+    for (int i = 0; i < 100; ++i)
+      assert(copy.prefix("sample!") && copy.search("!sample", 1));
+  });
+  assert(literal->test("sample") && !literal->test("sample!"));
+  reader.join();
 }
 
 void bounds() {
@@ -70,6 +126,34 @@ void bounds() {
 
 void dynamic_paths() {
   using namespace rexc::detail;
+  // The full-test fallback follows capture saves as epsilon edges.
+  for (auto pat : {R"(\b(?:(?<x>\w{2})|(\w{3}))\b)", R"(^([ab]{3})\b)"}) {
+    auto portable = rexc::bytes::compile(pat, rexc::no_jit);
+    assert(portable);
+    for (auto text : {"", "aa", "abba", "aba", "aa ", "aba!"})
+      assert(portable->test(text) == bool(portable->match(text)));
+  }
+  for (auto pat :
+       {"", "^", "$", "^$", "(a{0})", "^()()$", "a*",
+        R"(\b(?:(?<x>\w{2})|(\w{3}))\b)", "^[ab]{5}(x)\\b", "[a-c][^a-x]{5}!",
+        "[A-Z].*123456789abcdef[a-z]+", ".123456789abcdef[a-z]+[A-Z]"}) {
+    for (auto text : {"", "a", "aaaa", "aaz", " aa zzz ", "bzzzzy!", "ababax!",
+                      "X123456789abcdefaZ", "X123456789abcdefa"})
+      compare(pat, text);
+  }
+  for (auto pat : {"", "()", "^", "$", "^$"}) {
+    auto re = rexc::bytes::compile(pat);
+    assert(re && re->test("") && !re->test("a"));
+    assert(rexc::diagnostics::code_size(*re) == 0);
+    auto text = "abc"sv;
+    auto count = pat == "^$"sv ? 0u : pat == "^"sv || pat == "$"sv ? 1u : 4u;
+    assert(re->find_all(text).count() == count);
+    (void)re->jit_status();
+    assert(re->find_all(text).count() == count);
+    auto hit = re->search(text, 1);
+    assert(bool(hit) == (pat[0] != '^'));
+    if (hit) assert(hit.view().data() == text.data() + (pat == "$"sv ? 3 : 1));
+  }
   auto pat = R"(([^ ]+) ([0-9]+):([abc]?)[!]{2})";
   auto re = rexc::bytes::compile(pat);
   if (std::getenv("REXC_REQUIRE_JIT")) {
@@ -87,6 +171,43 @@ void dynamic_paths() {
     compare(pat, input);
   compare("(a+)b", std::string(4096, 'a'));
   compare("(a+)b", std::string(4096, 'a') + "!aab");
+  // A prefix-filtered search and a full test materialize independent
+  // tables. The portable path must preserve the same branch priorities.
+  constexpr auto pair =
+      R"(abc(?:[ x]*.+[ x]*){0,6}xyz|xyz(?:[ x]*.+[ x]*){0,6}abc)";
+  for (bool jit : {false, true}) {
+    auto re = jit ? rexc::bytes::compile(pair)
+                  : rexc::bytes::compile(pair, rexc::no_jit);
+    assert(re && re->search("!abcxyz!").view() == "abcxyz");
+    assert(rexc::diagnostics::code_size(*re) == 0);
+    std::thread scan([r = *re] {
+      for (int i = 0; i < 64; ++i) {
+        auto s = "xyz123abc\nabc123xyz"sv;
+        assert(r.search(s).view() == "xyz123abc");
+        assert(r.search(s, 1).view() == "abc123xyz");
+        assert(r.find_all(s).count() == 2);
+      }
+    });
+    assert(re->test("abcxyz") && !re->test("!abcxyz"));
+    assert(re->match("xyz123abc") && !re->match("xyz123abc!"));
+    assert(re->prefix("abc123xyz!").view() == "abc123xyz");
+    scan.join();
+  }
+  // Capture searches can run independently of the Boolean verifier.
+  auto branch = rexc::bytes::compile(R"(^((aaa)|(aa))$)");
+  assert(branch && branch->search("aaa")[2] == "aaa");
+  assert(rexc::diagnostics::code_size(*branch) == 0);
+  std::thread reader([re = *branch] {
+    for (int i = 0; i < 64; ++i) {
+      auto hit = re.search("aa");
+      assert(hit[1] == "aa" && !hit[2] && hit[3] == "aa");
+    }
+  });
+  assert(branch->test("aaa") && !branch->test("aaaa"));
+  reader.join();
+  if (std::getenv("REXC_REQUIRE_JIT"))
+    assert(rexc::diagnostics::code_size(*branch) > 0);
+
   // The first full test may race a status query, a size sample and a
   // search on another copy. Searches alone need no full-match code.
   auto pending = rexc::bytes::compile(R"(["'][^"']{0,30}[?!.]["'])");
@@ -147,7 +268,79 @@ void dynamic_paths() {
 }  // namespace
 
 int main() {
+  predicate_images();
   dynamic_paths();
+  // One-byte unions, fixed boundary cuts, and complete delimited scans
+  // must agree with the unfused graph for every execution mode.
+  for (auto pattern : {R"(^ab(?<last>c|d|[ef]))",
+                       R"(^.b(c|d)*$)",
+                       R"(^(a|bc)(d|e))",
+                       R"(.{0,3}(?<key>a|ab|abc))",
+                       R"([ab]{1,2}(b|bc))",
+                       R"(^ab[bc]*$)",
+                       R"(^.b[ab]*$)",
+                       R"([ab]*bc$)",
+                       R"(abc[de]*$)",
+                       R"(\b\w+\s+abc\s+\w+\b)",
+                       R"(\b\w+bc\b)",
+                       R"(\b(ab|a)\b|\d+)",
+                       R"((?i:abc|bce)|ab[cd]+)",
+                       R"((?i:ab)c(?i:DE)?)",
+                       R"((?i:abcd){2}ef)",
+                       R"(^.[abc](?<last>c|d))",
+                       R"(^([a-z]{2})([0-9])\b)",
+                       R"([ab]*ab[abc]*)",
+                       R"(\b\w+\b)",
+                       R"([#][^#]{0,4}[!.][#])",
+                       R"(<[a-z]{0,4}xyz>)",
+                       R"((?:ab|cd|ef|gh|ij|kl|mn|op|qr)+(.*=.+))"}) {
+    for (auto s :
+         {"",           "a",        "abc",         "aabc",    "abcd",
+          "abf",        "abcccd",   "bce",         "az4",     "az4!",
+          "az4b",       "!abc",     " abc ",       "x abc y", "Abc",
+          "ABcDE",      "ABCDef",   "ABCDabcdef",  "#abc!#",  "#.!#",
+          "#abcd.#",    "#abcde!#", "#.#x",        "<xyz>",   "<abcdxyz>!",
+          "<abcdexyz>", "abcd=x",   "xxopab=value"})
+      compare(pattern, s);
+  }
+  for (auto pattern :
+       {R"(^(a?)(b+))", R"(^([a-z]+) ([0-9]+)$)", R"(^(a*?)(b+)$)",
+        R"(^(a+?)(b*))", R"(^(a?)(ab))", R"(^(a)(b)(c)(d)(e)(f)(g)(h+)$)"}) {
+    for (auto input : {"", "b", "ab", "abb!", "aaab", "word 42", "word 42!",
+                       "abcdefgh", "abcdefghhh", "abcdefghh!"})
+      compare(pattern, input);
+  }
+  // A successful anchored kernel needs no auxiliary DFA or field tables.
+  if (std::getenv("REXC_REQUIRE_JIT")) {
+    for (auto pattern : {R"(^(a?)(b+))", R"(^([a-z]+) ([0-9]+)$)"}) {
+      rexc::detail::Compiled plan(pattern, true);
+      assert(plan.chain && plan.chain->native && plan.chain->fields.empty());
+      assert(plan.program.rows.empty() && plan.program.edges.empty());
+      assert(!plan.one_pass && !plan.large);
+    }
+  }
+  for (auto pattern : {R"(^ *(\w+) +(\w+) +(\w+))", R"(^([a-z]+):([0-9]*))",
+                       R"(^((a*)b+)(c*))", R"(^([a-z]+?))", R"(^(a+)(ab))"}) {
+    for (auto subject : {"", "a", "aab", "aabbbccc!", "a:", "abc:123",
+                         "abc:123!", "  a b c", "a b c!"})
+      compare(pattern, subject);
+  }
+  for (bool jit : {false, true}) {
+    auto pattern = R"(^(?<key>[a-z]+):(?<value>[0-9]*))";
+    auto re = jit ? rexc::bytes::compile(pattern)
+                  : rexc::bytes::compile(pattern, rexc::no_jit);
+    assert(re && !re->test("abc:42!") && re->test("abc:42"));
+    assert(re->contains("abc:42!") && !re->search("abc:42!", 1));
+    assert(re->prefix("a:!")["value"] == "");
+    assert(!re->match("a:!") && re->match("a:")["key"] == "a");
+    auto hits = re->find_all("abc:42!def:7");
+    auto it = hits.begin();
+    auto copy = *it;
+    assert(++it == hits.end());
+    assert(copy["value"] == "42" && copy["key"] == "abc");
+    if (jit && std::getenv("REXC_REQUIRE_JIT"))
+      assert(re->jit_status() == rexc::JitStatus::ready);
+  }
   using rexc::JitStatus;
   assert(rexc::bytes::compile("abc", rexc::no_jit)->jit_status() ==
          JitStatus::disabled);

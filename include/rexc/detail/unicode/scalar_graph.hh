@@ -1,7 +1,7 @@
 #pragma once
-#include "../scan/keywords.hh"
 #include "../compiler/lower_static.hh"
 #include "../engine/threads.hh"
+#include "../scan/keywords.hh"
 #include "unicode_set.hh"
 
 namespace rexc::unicode::impl {
@@ -123,13 +123,7 @@ struct ScalarCursor {
   }
 
   constexpr bool boundary(View s, size_t pos) const {
-    int left = -1;
-    if (pos) {
-      size_t start = pos - 1;
-      while (start && pos - start < 4 && (s[start] & 192) == 128) --start;
-      left = utf8::impl::scalar(s.substr(0, pos), start);
-      if (start != pos) left = -1;
-    }
+    int left = utf8::impl::previous(s, pos).value;
     return contains(word_ranges, left) != contains(word_ranges, value);
   }
 };

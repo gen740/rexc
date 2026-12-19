@@ -15,19 +15,31 @@ struct Direct {
     }
   };
 
-  Range ranges[64]{};
+  static constexpr size_t capacity = 64;
+  Range ranges[capacity]{};
   size_t length = 0;
   bool begin = false, end = false, active = false, run = false;
 
   // A miss means "use the general compiler", including for syntax errors.
   // Limit the source length so even two syntax nodes per character fit
   // the same tree budget as the general compiler.
-  bool parse(Compiler& c, Filter& filter, std::array<size_t, 18>& offsets) {
+  bool parse(Compiler& c, Filter& filter,
+             std::array<size_t, inline_tags>& offsets) {
     if (c.pattern.size() > 120 || c.pattern.starts_with("(?i)")) return false;
     int stack[63];
     size_t depth = 0;
     begin = c.take('^');
     while (c.peek() != -1) {
+      auto ch = static_cast<unsigned char>(c.peek());
+      if (Compiler::ordinary[ch] &&
+          (c.pos + 1 == c.pattern.size() ||
+           View("*+?{").find(c.pattern[c.pos + 1]) == View::npos)) {
+        if (length == capacity) return false;
+        filter.add(ch, length);
+        ranges[length++] = {ch, ch};
+        ++c.pos;
+        continue;
+      }
       auto rest = c.pattern.substr(c.pos);
       if (rest.starts_with(R"(\b)") ||
           (rest.starts_with("(?") && !rest.starts_with("(?:") &&

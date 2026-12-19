@@ -5,14 +5,14 @@
 #include <utility>
 
 #include "../engine/chain.hh"
-#include "range.hh"
-#include "../scan/scan_alternatives.hh"
-#include "../scan/scan_cursor.hh"
 #include "../engine/span.hh"
-#include "static_match.hh"
 #include "../engine/static_paths.hh"
 #include "../engine/static_search.hh"
+#include "../scan/scan_alternatives.hh"
+#include "../scan/scan_cursor.hh"
 #include "../scan/window.hh"
+#include "range.hh"
+#include "static_match.hh"
 
 namespace rexc::bytes {
 
@@ -67,10 +67,7 @@ struct StaticRegex {
     while (program.code[pc].op == detail::Op::save && !(program.code[pc].a & 1))
       pc = program.code[pc].b;
     detail::BranchFilter plan{};
-    if (program.code[pc].op == detail::Op::alt && plan.collect(program, pc)) {
-      plan.prepare(program);
-      return std::optional{plan};
-    }
+    if (plan.build(program, pc)) return std::optional{plan};
     return std::optional<detail::BranchFilter>{};
   }();
   static constexpr auto universal = detail::SpanPlan::universal(program);
@@ -135,7 +132,8 @@ struct StaticRegex {
                                          detail::Capture* out) {
     if (start > s.size() || s.size() - start < program.min_bytes) return;
     constexpr auto count = program.code.size();
-    std::size_t scratch[4 * program.bank_size * program.names.size()];
+    std::size_t
+        scratch[detail::bank_words(program.bank_size, program.names.size())];
     detail::Runner<std::remove_cvref_t<decltype(program)>, count,
                    program.names.size(), program.bank_size>
         runner{program, s, mode, scratch, out, start};
@@ -405,7 +403,7 @@ constexpr StaticMatch<P> StaticRegex<P>::run(std::string_view s,
         return m;
       }
       if constexpr (program.code.size() > detail::limit ||
-                    program.names.size() > 9) {
+                    program.names.size() > detail::inline_slots) {
         if constexpr (runs.maximum) {
           runs.search(program, s, start, m.values.data());
           return m;
@@ -421,7 +419,7 @@ constexpr StaticMatch<P> StaticRegex<P>::run(std::string_view s,
           return m;
         }
       }
-      if constexpr (program.names.size() <= 9 &&
+      if constexpr (program.names.size() <= detail::inline_slots &&
                     program.code.size() <= detail::limit &&
                     (program.names.size() > 1 || threads)) {
         if constexpr ((threads || !window.length) && branches.has_value()) {
@@ -520,7 +518,8 @@ constexpr StaticMatch<P> StaticRegex<P>::run(std::string_view s,
       if (detail::reject_captures(program, s, sequence.required, verify))
         return m;
     }
-    detail::simulate<4 * program.code.size() * program.names.size()>(
+    detail::simulate<detail::bank_words(program.code.size(),
+                                        program.names.size())>(
         program, s, mode, start, m.values.data(), sequence.candidate);
   }
   return m;

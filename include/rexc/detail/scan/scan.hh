@@ -8,6 +8,106 @@
 
 namespace rexc::detail {
 
+// A capture-free byte plan has exactly one scan operation. A general
+// plan needs the regular verifier and may produce empty matches.
+enum class ScanKind : unsigned char {
+  general,
+  plain,
+  pair,
+  triple,
+  frequent_triple,
+  folded_triple,
+  byte_class,
+  counted,
+  run,
+  choices,
+  keyed,
+  ending,
+  context,
+  fixed_tail,
+  masked,
+  fields,
+  edge
+};
+
+// Return a necessary key only when all members agree after setting bit 5.
+// A verifier still checks the original predicate, including punctuation.
+constexpr int folded_key(const Bits& set) {
+  int value = -1;
+  for (int i = 0; i < 4; ++i)
+    for (auto w = set.words[i]; w; w &= w - 1) {
+      int c = (64 * i + std::countr_zero(w)) | 32;
+      if (value >= 0 && value != c) return -1;
+      value = c;
+    }
+  return value;
+}
+
+// Scan two ordered alternatives with a shared final byte displacement.
+// The first and last bytes are required, an optional middle byte makes
+// a triple. On a miss leave pos at the first unexamined scalar lane.
+template <size_t Gap, bool Triple, bool Fold>
+inline size_t scan_two_keys([[maybe_unused]] View s,
+                            [[maybe_unused]] size_t& pos,
+                            [[maybe_unused]] auto key) {
+  static_assert(!Triple || Gap == 2);
+#if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_AVX2)
+  constexpr unsigned char fold = Fold ? 32 : 0;
+  auto block = [&](const char* p) {
+#ifdef REXC_DETAIL_NEON
+    auto equal = [&](int arm, int column) {
+      auto v = vld1q_u8(reinterpret_cast<const std::uint8_t*>(p + column));
+      return vceqq_u8(vorrq_u8(v, vdupq_n_u8(fold)),
+                      vdupq_n_u8(key(arm, column)));
+    };
+#else
+    auto equal = [&](int arm, int column) {
+      auto v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p + column));
+      return _mm256_cmpeq_epi8(_mm256_or_si256(v, _mm256_set1_epi8(char(fold))),
+                               _mm256_set1_epi8(char(key(arm, column))));
+    };
+#endif
+    auto match = [&](int arm) {
+      auto bits = equal(arm, 0) & equal(arm, Gap);
+      if constexpr (Triple) bits &= equal(arm, 1);
+      return bits;
+    };
+    return match(0) | match(1);
+  };
+#ifdef REXC_DETAIL_NEON
+  for (; s.size() - pos >= 32 + Gap; pos += 32) {
+    auto p = s.data() + pos;
+    auto a = block(p), b = block(p + 16);
+    if (vmaxvq_u8(vorrq_u8(a, b))) {
+      auto bits = [](uint8x16_t v) {
+        return vget_lane_u64(
+            vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(v), 4)), 0);
+      };
+      auto lo = bits(a);
+      return pos + (lo ? std::countr_zero(lo) / 4
+                       : 16 + std::countr_zero(bits(b)) / 4);
+    }
+  }
+#else
+  for (; s.size() - pos >= 64 + Gap; pos += 64) {
+    auto p = s.data() + pos;
+    auto a = block(p), b = block(p + 32);
+    if (_mm256_movemask_epi8(_mm256_or_si256(a, b))) {
+      auto bits = unsigned(_mm256_movemask_epi8(a)) |
+                  (std::uint64_t(unsigned(_mm256_movemask_epi8(b))) << 32);
+      return pos + std::countr_zero(bits);
+    }
+  }
+  if (s.size() - pos >= 32 + Gap) {
+    auto bits = unsigned(_mm256_movemask_epi8(block(s.data() + pos)));
+    if (bits) return pos + std::countr_zero(bits);
+    pos += 32;
+  }
+#endif
+#endif
+  return View::npos;
+}
+
 // A contiguous class needs just one unsigned subtraction and comparison.
 struct Interval {
   int lo = 256, hi = -1;
@@ -107,12 +207,58 @@ constexpr size_t sparse_byte(View s, size_t i, char byte) {
 #ifdef REXC_DETAIL_NEON
   if (!std::is_constant_evaluated() && i < s.size()) {
     auto needle = vdupq_n_u8(byte);
+    // Overlap the first block to align the steady-state loads without
+    // reading before the caller's starting offset.
+    if (s.size() - i >= 4096) {
+      auto offset = reinterpret_cast<std::uintptr_t>(s.data() + i) & 63;
+      if (offset) {
+        if (skip_empty_blocks(s.substr(0, i + 128), i, needle) == i)
+          return s.find(byte, i);
+        i += 128 - offset;
+      }
+    }
     i = skip_empty_blocks(s, i, needle);
     if (s.size() - i == 1) return s[i] == byte ? i : View::npos;
   }
 #endif
   return s.find(byte, i);
 }
+
+// The caller supplies a complete block. Return the number of bytes that
+// can be skipped before any requested byte, from either end of the block.
+struct ByteBlock {
+#ifdef REXC_DETAIL_AVX2
+  static constexpr size_t width = 32;
+#elif defined(REXC_DETAIL_NEON)
+  static constexpr size_t width = 16;
+#else
+  static constexpr size_t width = 8;
+#endif
+
+  template <bool Back, class... Bytes>
+  static size_t skip(const char* p, Bytes... bytes) {
+#ifdef REXC_DETAIL_AVX2
+    auto v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p));
+    auto eq = [&](int b) {
+      return _mm256_cmpeq_epi8(v, _mm256_set1_epi8(char(b)));
+    };
+    auto mask = unsigned(_mm256_movemask_epi8((eq(bytes) | ...)));
+    return Back ? std::countl_zero(mask) : std::countr_zero(mask);
+#elif defined(REXC_DETAIL_NEON)
+    auto v = vld1q_u8(reinterpret_cast<const std::uint8_t*>(p));
+    auto eq = [&](int b) { return vceqq_u8(v, vdupq_n_u8(b)); };
+    auto pairs = vreinterpretq_u16_u8((eq(bytes) | ...));
+    auto mask = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(pairs, 4)), 0);
+    return (Back ? std::countl_zero(mask) : std::countr_zero(mask)) / 4;
+#else
+    for (size_t i = 0; i < width; ++i) {
+      auto c = static_cast<unsigned char>(p[Back ? width - 1 - i : i]);
+      if (((c == bytes) || ...)) return i;
+    }
+    return width;
+#endif
+  }
+};
 
 // With a gap, both bytes must match at their respective offsets. Without
 // a gap, either byte starts a candidate. The caller bounds both loads.
@@ -177,6 +323,25 @@ inline size_t scan_pair(View s, size_t i, size_t last, int a, int b,
       auto hi = _mm256_cmpeq_epi8(wide(ptr + gap), _mm256_set1_epi8(y));
       return Either ? _mm256_or_si256(lo, hi) : _mm256_and_si256(lo, hi);
     };
+    if constexpr (!Either) {
+      // A pair of streams shares cache lines. Prefetch once for the
+      // full group of four blocks, then reduce before extracting lanes.
+      for (; i <= last && last - i >= 127; i += 128) {
+        auto p = s.data() + i;
+        if (last - i >= 4096) _mm_prefetch(p + 4096, _MM_HINT_T0);
+        auto a0 = mask(p), a1 = mask(p + 32), a2 = mask(p + 64),
+             a3 = mask(p + 96);
+        auto lo = _mm256_or_si256(a0, a1), hi = _mm256_or_si256(a2, a3);
+        if (!_mm256_movemask_epi8(_mm256_or_si256(lo, hi))) continue;
+        if (auto bits = unsigned(_mm256_movemask_epi8(a0)))
+          return i + std::countr_zero(bits);
+        if (auto bits = unsigned(_mm256_movemask_epi8(a1)))
+          return i + 32 + std::countr_zero(bits);
+        if (auto bits = unsigned(_mm256_movemask_epi8(a2)))
+          return i + 64 + std::countr_zero(bits);
+        return i + 96 + std::countr_zero(unsigned(_mm256_movemask_epi8(a3)));
+      }
+    }
     for (; i <= last && last - i >= 63; i += 64) {
       auto lo = mask(s.data() + i), hi = mask(s.data() + i + 32);
       if (_mm256_movemask_epi8(_mm256_or_si256(lo, hi))) {
@@ -252,6 +417,36 @@ struct Starts {
     return b < 0 ? sparse_byte(s, i, char(a))
                  : scan_pair<true>(s, i, s.size() - 1, a, b);
   }
+
+#ifdef REXC_DETAIL_AVX2
+  // Resolve a two-byte set over 32..96 bytes. Overlap the last load so
+  // the end of a short input never requires a scalar loop. An empty
+  // optional means multiple positions and requires the regular iterator.
+  std::optional<size_t> singleton(View s) const {
+    auto mask = [&](size_t i) {
+      auto v =
+          _mm256_loadu_si256(reinterpret_cast<const __m256i*>(s.data() + i));
+      auto x = _mm256_cmpeq_epi8(v, _mm256_set1_epi8(char(a)));
+      auto y = _mm256_cmpeq_epi8(v, _mm256_set1_epi8(char(b)));
+      return unsigned(_mm256_movemask_epi8(_mm256_or_si256(x, y)));
+    };
+    const auto last = s.size() - 32;
+    std::uint64_t hits = mask(0);
+    if (last <= 32) {
+      hits |= std::uint64_t(mask(last)) << last;
+    } else {
+      hits |= std::uint64_t(mask(32)) << 32;
+      unsigned tail = mask(last) >> (64 - last);
+      if (tail) {
+        if (hits || (tail & (tail - 1))) return {};
+        return 64 + std::countr_zero(tail);
+      }
+    }
+    if (!hits) return View::npos;
+    if (hits & (hits - 1)) return {};
+    return std::countr_zero(hits);
+  }
+#endif
 };
 
 // Three contiguous constraints. The caller bounds the final load by

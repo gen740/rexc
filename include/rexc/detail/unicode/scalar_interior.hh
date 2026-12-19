@@ -22,9 +22,7 @@ struct Interior {
     auto same = [&](int a, int b) {
       auto& x = alphabet.sets[a].spans;
       auto& y = alphabet.sets[b].spans;
-      return std::equal(
-          x.begin(), x.end(), y.begin(), y.end(),
-          [](auto i, auto j) { return i.lo == j.lo && i.hi == j.hi; });
+      return same_ranges(x, y);
     };
     if (n.op != Op::byte || (body >= 0 && !same(n.a, body))) return false;
     body = n.a;
@@ -56,12 +54,6 @@ struct Interior {
   }
 
   detail::Capture search(const Set& set, View s, size_t start) const {
-    auto previous = [&](size_t end) {
-      auto i = end - 1;
-      while (i > start && end - i < 4 && (s[i] & 0xc0) == 0x80) --i;
-      auto k = i;
-      return set.has(utf8::impl::scalar(s, k)) && k == end ? i : end;
-    };
     for (size_t hit = start + 1; hit < s.size(); ++hit) {
       hit = keys.next(s, hit);
       if (hit == View::npos) break;
@@ -73,18 +65,9 @@ struct Interior {
           continue;
         auto end = pos + m.size();
         if (!set.has(utf8::impl::scalar(s, end))) continue;
-        size_t begin = previous(pos);
+        size_t begin = set.run_start(s, start, pos);
         if (begin == pos) continue;
-        while (begin > start) {
-          auto next = previous(begin);
-          if (next == begin) break;
-          begin = next;
-        }
-        while (end < s.size()) {
-          auto next = end;
-          if (!set.has(utf8::impl::scalar(s, next))) break;
-          end = next;
-        }
+        end = set.run_end(s, end);
         return s.substr(begin, end - begin);
       }
     }

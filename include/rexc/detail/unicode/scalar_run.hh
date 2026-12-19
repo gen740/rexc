@@ -1,4 +1,5 @@
 #pragma once
+#include <bit>
 #include <mutex>
 
 #include "unicode_set.hh"
@@ -20,9 +21,18 @@ struct ScalarRun {
   unsigned char last_second = 255;
 
   void prepare(const Set& s) {
-    for (int i = 0; i < 128; ++i) {
-      table[i] = s.ascii.has(i);
-      if (table[i] == (maximum != 1)) ascii.masks[i & 15] |= 1 << (i >> 4);
+    // Transpose eight rows of 16 characters into the nibble table.
+    // Single-character searches mark rejected lanes, runs mark members.
+    // A non-ASCII run already has the correct zero-initialized tables.
+    if (maximum == 1 || s.ascii.words[0] || s.ascii.words[1]) {
+      for (unsigned row = 0; row < 8; ++row) {
+        auto bits = unsigned(s.ascii.words[row / 4] >> (16 * (row % 4)));
+        for (unsigned col = 0; col < 16; ++col) {
+          auto member = (bits >> col) & 1;
+          table[16 * row + col] = member;
+          ascii.masks[col] |= (member ^ unsigned(maximum == 1)) << row;
+        }
+      }
     }
     unsigned max = s.spans.empty() ? 0 : s.spans.back().hi;
     if (max >= 65536) last_second = 128 + ((max >> 12) & 63);
@@ -35,6 +45,33 @@ struct ScalarRun {
   // Skip blocks containing only continuation bytes and leading bytes
   // above the largest possible member of this predicate.
   size_t skip_planes([[maybe_unused]] View s, size_t pos) const {
+#if defined(REXC_DETAIL_AVX2)
+    // The only bytes we can rule out are continuations and leads above
+    // the largest member. In particular, never skip ASCII after malformed input.
+    auto skip = [&](const char* p) {
+      auto x = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p));
+      auto continuation = _mm256_cmpgt_epi8(_mm256_set1_epi8(-64), x);
+      auto high = _mm256_cmpgt_epi8(x, _mm256_set1_epi8(char(last_lead)));
+      return _mm256_and_si256(x, _mm256_or_si256(continuation, high));
+    };
+    for (; s.size() - pos >= 64; pos += 64) {
+      auto p = s.data() + pos;
+      if (_mm256_movemask_epi8(_mm256_and_si256(skip(p), skip(p + 32))) != -1)
+        break;
+    }
+#elif defined(REXC_DETAIL_NEON)
+    auto skip = [&](const std::uint8_t* p) {
+      auto x = vld1q_u8(p);
+      auto cont = vceqq_u8(vandq_u8(x, vdupq_n_u8(192)), vdupq_n_u8(128));
+      return vorrq_u8(cont, vcgtq_u8(x, vdupq_n_u8(last_lead)));
+    };
+    for (; s.size() - pos >= 64; pos += 64) {
+      auto p = reinterpret_cast<const std::uint8_t*>(s.data() + pos);
+      auto lo = vandq_u8(skip(p), skip(p + 16));
+      auto hi = vandq_u8(skip(p + 32), skip(p + 48));
+      if (!vminvq_u8(vandq_u8(lo, hi))) break;
+    }
+#endif
 #if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_SSSE3)
     for (; s.size() - pos >= 16; pos += 16) {
 #ifdef REXC_DETAIL_NEON
@@ -60,7 +97,9 @@ struct ScalarRun {
   void index(const Set& s) const {
     if (s.spans.empty() || s.spans.back().hi < 128) return;
     pages.resize((s.spans.back().hi >> 8) + 1);
-    bits.resize(2);
+    // Reserve eight contiguous pages for direct two-byte lookups.
+    const bool bounded = minimum >= 8 && maximum != View::npos;
+    bits.resize(bounded ? 10 : 2);
     bits[1].invert();
     for (auto r : s.spans) {
       for (int i = r.lo >> 8; i <= r.hi >> 8; ++i) {
@@ -78,6 +117,9 @@ struct ScalarRun {
         }
       }
     }
+    if (bounded)
+      for (size_t i = 0; i < std::min<size_t>(8, pages.size()); ++i)
+        bits[2 + i] = bits[pages[i]];
   }
 
   // In an ordered list of whole-run captures the first branch fitting
@@ -111,12 +153,7 @@ struct ScalarRun {
         if (size_t(r.b) + ids.size() != width) return false;
         auto& x = a.sets[id].spans;
         auto& y = a.sets[index].spans;
-        if (x.size() != y.size() || !std::equal(x.begin(), x.end(), y.begin(),
-                                                [](Interval u, Interval v) {
-                                                  return u.lo == v.lo &&
-                                                         u.hi == v.hi;
-                                                }))
-          return false;
+        if (!same_ranges(x, y)) return false;
       }
       ids.push_back(n.b);
     }
@@ -139,8 +176,33 @@ struct ScalarRun {
   void scan_scalars(const Set& s, View text, size_t i, Visit visit) const {
     std::call_once(ready, [&] { index(s); });
     while (i < text.size()) {
-#if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_SSSE3) || \
-    defined(REXC_DETAIL_WASM)
+#if defined(REXC_DETAIL_AVX2)
+      // Keep the next load independent of the lane mask. Resolve the
+      // first possible match or non-ASCII byte only on positive blocks.
+      while (text.size() - i >= 64) {
+        auto lo = ascii.outside(text.data() + i);
+        auto hi = ascii.outside(text.data() + i + 32);
+        if (_mm256_movemask_epi8(_mm256_or_si256(lo, hi))) break;
+        i += 64;
+      }
+      if (i == text.size()) break;
+      if (text.size() - i >= 32) {
+        unsigned lanes = _mm256_movemask_epi8(ascii.outside(text.data() + i));
+        if (!lanes) {
+          i += 32;
+          continue;
+        }
+        i += std::countr_zero(lanes);
+      }
+#elif defined(REXC_DETAIL_NEON)
+      while (text.size() - i >= 32 && ascii.vector_test(text.substr(i, 32)))
+        i += 32;
+      if (i == text.size()) break;
+      if (text.size() - i >= 16 && ascii.vector_test(text.substr(i, 16))) {
+        i += 16;
+        continue;
+      }
+#elif defined(REXC_DETAIL_SSSE3) || defined(REXC_DETAIL_WASM)
       if (text.size() - i >= 16 && ascii.vector_test(text.substr(i, 16))) {
         i += 16;
         continue;
@@ -189,7 +251,7 @@ struct ScalarRun {
                          size_t& group) const {
     if (minimum == 1 && maximum == 1 && groups.empty())
       return scalar(s, text, pos);
-    if (minimum >= 16 && maximum != View::npos)
+    if (minimum >= 8 && maximum != View::npos)
       return scan<true>(s, text, pos, group);
     return scan<false>(s, text, pos, group);
   }
@@ -203,10 +265,13 @@ struct ScalarRun {
       if (!groups.empty()) group = groups[maximum - count];
       return text.substr(start, end - start);
     };
+    const bool supplementary = maximum == View::npos && !s.spans.empty() &&
+                               s.spans.back().lo <= 0x10000 &&
+                               s.spans.back().hi == 0x10ffff;
     while (pos < text.size()) {
 #if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_SSSE3) || \
     defined(REXC_DETAIL_WASM)
-      if (maximum == View::npos) {
+      if (maximum == View::npos && static_cast<unsigned char>(text[pos]) < 128) {
         while (text.size() - pos >= 32 &&
                ascii.vector_test(text.substr(pos, 32))) {
           pos += 32;
@@ -215,6 +280,27 @@ struct ScalarRun {
         if (pos == text.size()) break;
       }
 #endif
+      // If the entire supplementary range belongs to the class, only
+      // validate the encoding. F0 90 and F4 8F are the extreme legal
+      // prefixes. On a partial or invalid pair resume at its first byte.
+      if constexpr (std::endian::native == std::endian::little) {
+        if (supplementary && static_cast<unsigned char>(text[pos]) >= 0xf0) {
+          auto legal = [](std::uint32_t w) {
+            unsigned prefix = (w & 255) * 256 + ((w >> 8) & 255);
+            return prefix - 0xf090u < 0x400u;
+          };
+          while (text.size() - pos >= 8) {
+            std::uint64_t w;
+            std::memcpy(&w, text.data() + pos, sizeof w);
+            if ((w & 0xc0c0c000c0c0c000ULL) != 0x8080800080808000ULL ||
+                !legal(std::uint32_t(w)) || !legal(std::uint32_t(w >> 32)))
+              break;
+            pos += 8;
+            count += 2;
+          }
+          if (pos == text.size()) break;
+        }
+      }
       // A rejected ASCII byte within the minimum byte window rules out
       // every start up to and including it, even for variable-width input.
       if (LongBound && !count) {
@@ -282,11 +368,45 @@ struct ScalarRun {
               auto a = static_cast<unsigned char>(text[pos]);
               auto b = static_cast<unsigned char>(text[pos + 1]);
               if (a < 194 || a >= 224 || (b & 192) != 128 ||
-                  !has((a - 192) * 64 + (b & 63)))
+                  !(bits[2 + (a - 192) / 4].words[a & 3] &
+                    (std::uint64_t(1) << (b & 63))))
                 break;
               pos += 2;
               if (++count == maximum) return result(pos);
             }
+            continue;
+          }
+        }
+        if constexpr (!LongBound) {
+          // Ordered widths share a single predicate. A contiguous ASCII
+          // run can advance until the first nonmember or the longest width.
+          if (c < 128 && !groups.empty()) {
+            auto stop = pos + std::min(maximum - count, text.size() - pos);
+            auto first = pos;
+            while (pos < stop && static_cast<unsigned char>(text[pos]) < 128 &&
+                   table[static_cast<unsigned char>(text[pos])])
+              ++pos;
+            count += pos - first;
+            if (count == maximum) return result(pos);
+          }
+        }
+        if constexpr (LongBound && std::endian::native == std::endian::little) {
+          // The first three bytes of a valid four-byte scalar select a
+          // 64-bit membership word. If every bit is set, only the final
+          // continuation tag still needs checking for this prefix.
+          if (c >= 0x10000 &&
+              bits[pages[c >> 8]].words[(c >> 6) & 3] == ~std::uint64_t{}) {
+            std::uint32_t prefix;
+            std::memcpy(&prefix, text.data() + before, 4);
+            auto key = std::uint64_t(prefix) * 0x100000001ULL;
+            while (maximum - count >= 2 && text.size() - pos >= 8) {
+              std::uint64_t pair;
+              std::memcpy(&pair, text.data() + pos, 8);
+              if ((pair ^ key) & 0xc0ffffffc0ffffffULL) break;
+              pos += 8;
+              count += 2;
+            }
+            if (count == maximum) return result(pos);
             continue;
           }
         }

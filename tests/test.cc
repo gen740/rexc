@@ -156,7 +156,39 @@ void check_literals() {
   static_assert(rexc::bytes::regex<"(a*)*">.prefix("x")[1] == "");
 }
 
+void check_byte_ranges() {
+  using rexc::detail::Bits;
+  Bits seed;
+  seed.set(3);
+  seed.set(193);
+  for (int lo = 0; lo < 256; ++lo) {
+    auto expected = seed;
+    for (int hi = lo - 1; hi < 256; ++hi) {
+      auto got = seed;
+      got.range(lo, hi);
+      if (hi >= lo) expected.set(hi);
+      assert(got == expected);
+    }
+  }
+}
+
 int main() {
+  // Exercise nested concatenations, empty branches and capture priority
+  // with enough nodes to grow the shared parser stack several times.
+  {
+    std::string pattern, input;
+    for (int i = 0; i < 64; ++i) {
+      pattern += "(?:ab|c(?:d|)|)";
+      input += i % 2 ? "ab" : "c";
+    }
+    auto re = rexc::bytes::compile(pattern + "(xy|x)(y|)");
+    assert(re);
+    input += "xy";
+    auto found = re->match(input);
+    assert(found && found[1] == "xy" && found[2] == "");
+    assert(re->test("xy") && !re->test("zxy"));
+  }
+  check_byte_ranges();
   auto digits = rexc::bytes::compile(R"(\d+)", rexc::no_jit);
   assert(digits && !digits->test("abc123") && digits->contains("abc123"));
   assert(digits->test("123") && digits->contains("123"));
@@ -179,6 +211,21 @@ int main() {
       return native ? rexc::bytes::compile(pattern)
                     : rexc::bytes::compile(pattern, rexc::no_jit);
     };
+    auto chain = build(R"((?i)^([a-f]{2})(\w{30})$)");
+    std::string tail(30, '_');
+    auto subject = "fB" + tail;
+    assert(chain && chain->test(subject));
+    auto groups = chain->match(subject);
+    assert(groups[1] == "fB" && groups[2] == tail);
+    assert(!chain->test(subject + "x") && !chain->test(subject.substr(1)));
+    for (size_t i = 0; i < subject.size(); ++i) {
+      auto bad = subject;
+      bad[i] = '!';
+      assert(!chain->test(bad));
+    }
+    assert(!build(R"((?i)a^b)")->test("ab"));
+    assert(!build(R"((?i)a$b)")->test("ab"));
+    assert(build(R"((?i)^()$)")->test(""));
     auto lazy = build("(<.*?>)(.*?)$");
     assert(lazy && lazy->match("<a><b>")[1] == "<a>");
     assert(lazy->match("<a><b>")[2] == "<b>");

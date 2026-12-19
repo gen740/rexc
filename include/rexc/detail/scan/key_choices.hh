@@ -22,17 +22,6 @@ struct KeyChoices {
   size_t count = 0;
   TripleKeys triple;
 
-  static int masked(Bits set) {
-    int value = -1;
-    for (int i = 0; i < 4; ++i)
-      for (auto w = set.words[i]; w; w &= w - 1) {
-        int c = (64 * i + std::countr_zero(w)) | 32;
-        if (value >= 0 && value != c) return -1;
-        value = c;
-      }
-    return value;
-  }
-
   bool collect(const Program& p, int pc, size_t depth = 0) {
     if (depth == std::size(branches)) return false;
     if (count == std::size(branches)) return false;
@@ -47,7 +36,7 @@ struct KeyChoices {
       pc = p.code[pc].b;
     }
     if (branch.prefix < 2) return false;
-    int x = masked(p.sets[n.a]), y = masked(p.sets[p.code[n.b].a]);
+    int x = folded_key(p.sets[n.a]), y = folded_key(p.sets[p.code[n.b].a]);
     if (x < 0 || y < 0 || !keys.add(x, y)) return false;
     // Normalize chained optional splits and a run whose skips all
     // jump to one exit. A shared exit must be reached on every skip.
@@ -98,7 +87,7 @@ struct KeyChoices {
   }
 
   void refine(const Program& p) {
-    if (count >= 3) {
+    if (count >= 2) {
       for (size_t i = 0; i < count; ++i) {
         auto& b = branches[i];
         if (b.prefix < 4) continue;
@@ -106,7 +95,7 @@ struct KeyChoices {
         int pc = b.head;
         b.keyed = true;
         for (auto& byte : key) {
-          int x = masked(p.sets[p.code[pc].a]);
+          int x = folded_key(p.sets[p.code[pc].a]);
           if (x < 0) b.keyed = false;
           byte = static_cast<unsigned char>(x);
           pc = p.code[pc].b;
@@ -114,6 +103,23 @@ struct KeyChoices {
         std::memcpy(&b.key, key, 4);
       }
     }
+    refine_pairs(p);
+    if (count != 2) return;
+#ifdef REXC_DETAIL_AVX2
+    if (!keys.fold && branches[0].optional && branches[1].optional &&
+        branches[0].prefix >= 4 && branches[1].prefix >= 4) {
+      auto first = p.code[branches[0].head], second = p.code[branches[1].head];
+      if (Interval(p.sets[first.a]).lo <= 'Z' &&
+          Interval(p.sets[second.a]).lo <= 'Z')
+        return;
+    }
+#endif
+    triple.ready = triple.add(p, branches[0].head, 0, 0, keys.fold) &&
+                   triple.add(p, branches[1].head, 1, 0, keys.fold);
+  }
+
+  // Keep the folded filter unless every branch admits an exact pair.
+  void refine_pairs(const Program& p) {
     PairKeys exact;
     exact.fold = false;
     for (size_t i = 0; i < count; ++i) {
@@ -123,17 +129,6 @@ struct KeyChoices {
       if (!exact.add(a.lo, b.lo)) return;
     }
     keys = exact;
-#ifdef REXC_DETAIL_AVX2
-    if (count == 2 && branches[0].optional && branches[1].optional &&
-        branches[0].prefix >= 4 && branches[1].prefix >= 4) {
-      auto first = p.code[branches[0].head], second = p.code[branches[1].head];
-      if (Interval(p.sets[first.a]).lo <= 'Z' &&
-          Interval(p.sets[second.a]).lo <= 'Z')
-        return;
-    }
-#endif
-    triple.ready = count == 2 && triple.add(p, branches[0].head, 0) &&
-                   triple.add(p, branches[1].head, 1);
   }
 
   static bool check(const Program& p, View s, size_t at, int pc) {
@@ -146,8 +141,16 @@ struct KeyChoices {
   }
 
   static Capture verify(const Program& p, View s, size_t pos, const Branch& b) {
-    if (s.size() - pos < b.prefix + b.suffix || !check(p, s, pos, b.head))
-      return {};
+    if (s.size() - pos < b.prefix + b.suffix) return {};
+    // A bounded gap permits checking the entire possible tail window
+    // before walking either the head or the gap.
+    if (b.tail_byte >= 0) {
+      auto available = s.size() - pos - b.prefix - b.suffix;
+      if (!std::memchr(s.data() + pos + b.prefix, b.tail_byte,
+                       std::min(available, b.optional) + 1))
+        return {};
+    }
+    if (!check(p, s, pos, b.head)) return {};
     size_t first = pos + b.prefix, end = first;
     if (b.body >= 0) {
       auto& set = p.sets[b.body];
@@ -155,9 +158,6 @@ struct KeyChoices {
       if (b.optional) stop = first + std::min(stop - first, b.optional);
       while (end < stop && set.has((unsigned char)s[end])) ++end;
     }
-    if (b.tail_byte >= 0 &&
-        !std::memchr(s.data() + first, b.tail_byte, end - first + 1))
-      return {};
     for (;;) {
       if (!b.tail || check(p, s, end, b.tail))
         return s.substr(pos, end - pos + b.suffix);
@@ -179,9 +179,12 @@ struct KeyChoices {
 
   Capture search(const Program& p, View s, size_t pos) const {
     for (; pos < s.size(); ++pos) {
-      pos = triple.ready ? triple.next(s, pos) : keys.next(s, pos);
+      if (triple.ready)
+        pos = keys.fold ? triple.next<true>(s, pos) : triple.next(s, pos);
+      else
+        pos = keys.next(s, pos);
       if (pos == View::npos) break;
-      if (count >= 3 && s.size() - pos >= 4) {
+      if (count >= 2 && s.size() - pos >= 4) {
         uint32_t sample;
         std::memcpy(&sample, s.data() + pos, 4);
         sample |= 0x20202020u;

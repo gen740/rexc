@@ -2,6 +2,11 @@
 
 A lazy DFA computes transitions as the input visits them. The compact cache lives for one search. Larger plans can share transitions across searches.
 
+The compiler [splits the byte alphabet](../../include/rexc/detail/compiler/program.hh)
+where a predicate changes. Word boundaries add cuts between word and non-word
+bytes. Token and bidirectional DFAs can compare one byte per interval to merge
+equivalent columns. Small lazy tables can keep the intervals as they are.
+
 ## Compact cache
 
 - [Lazy DFA search](../../include/rexc/detail/engine/lazy.hh) builds transitions for
@@ -86,6 +91,16 @@ reader update the tables. Concurrent and reentrant readers can immediately
 use the ordinary matcher. A cache limit also returns control to that matcher
 at the current search offset.
 
+### Skipping runs in either direction
+
+With two fixed prefixes, AVX2 and NEON can also skip mixed input inside a
+loop. A byte that takes a nonaccepting state back to itself proves the same
+transition for every byte that agrees on all active predicates. The row
+combines up to two such sets. If at most three bytes remain outside them,
+the scanner jumps to the next possible exit and resumes the DFA there.
+The proof occupies one extra 32-bit slot per row, separate from the byte
+columns. Accepting states still record each possible endpoint.
+
 ## Required inner literals
 
 An [internal literal filter](../../include/rexc/detail/scan/inner_literal.hh) samples
@@ -107,9 +122,10 @@ whitespace. Position assertions disable this partition. If computing the
 bounds costs more than one input pass, the remaining suffix is searched
 as a single window.
 
-For medium-sized alternations with multiple compulsory pairs, a bounded
-sample estimates which pair occurs less often. Acyclic graphs bound the
+For alternations with two compulsory pairs, each iterator samples up to
+32 KiB once and keeps the rarer pair for later windows. Acyclic graphs bound the
 window by program size. For simple cycles a two-column recurrence bounds
-the number of line feeds followed by a non-whitespace byte. It tracks
-whether the previous byte was a line feed. A repeated class that can
-consume both halves disables this bound.
+the number of line feeds followed by a non-whitespace byte. SIMD finds
+line feeds in both directions, then the scanner checks each following
+byte. A pattern such as `\s*.+\s*` can still cross physical lines.
+A repeated class that can consume both halves disables this bound.

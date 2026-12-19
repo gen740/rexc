@@ -5,12 +5,15 @@ import posixpath
 import re
 import shutil
 import subprocess
+import sys
+import tempfile
 from html import escape
 from html.parser import HTMLParser
 from io import StringIO
 from pathlib import Path
 from urllib.parse import urldefrag
 from xml.etree import ElementTree as ET
+from zipfile import ZipFile
 
 import markdown
 from pygments.formatters import HtmlFormatter
@@ -111,6 +114,10 @@ METADATA = {
         "C++ regex benchmarks – rexc, CTRE, RE2, PCRE2-JIT and Rust regex",
         "Compare search and compile times on 310 Rebar workloads for ARM64 and x86-64. Inspect each pattern, validation result and timing sample.",
     ),
+    "benchmarks/rounds.html": (
+        "Rebar runtime results by round – rexc",
+        "Inspect all seven rounds, execution order and CPU conditions for 310 runtime search and compile benchmarks on ARM64 and x86-64.",
+    ),
 }
 
 
@@ -143,7 +150,7 @@ def metadata(dest):
 
 def write_sitemap():
     root = ET.Element("urlset", xmlns="http://www.sitemaps.org/schemas/sitemap/0.9")
-    for dest, _ in PAGES.values():
+    for dest in METADATA:
         entry = ET.SubElement(root, "url")
         ET.SubElement(entry, "loc").text = canonical_url(dest)
     ET.indent(root)
@@ -152,12 +159,14 @@ def write_sitemap():
 
 def url(source, dest, href):
     path, anchor = urldefrag(href)
+    if path == SITE + "benchmarks/rounds.html":
+        return posixpath.relpath("benchmarks/rounds.html", posixpath.dirname(dest) or ".")
     if path.startswith("https://") or not path:
         return href
     name = posixpath.normpath(posixpath.join(posixpath.dirname(source), path))
     if not Path(name).is_file():
         raise ValueError(f"{source} links to missing {name}")
-    if name in PAGES or name.endswith(".csv"):
+    if name in PAGES or name.endswith((".csv", ".zip")):
         target = PAGES[name][0] if name in PAGES else name.removeprefix("docs/")
         href = public_path(posixpath.relpath(target, posixpath.dirname(dest) or "."))
     else:
@@ -274,8 +283,37 @@ def guide(source, content):
     return html, outline(md.toc_tokens[0]["children"]) if source != "docs/overview.md" else ""
 
 
+def render_rounds():
+    """Replay the recorded turns and require agreement with the main tables."""
+    source = Path("docs/benchmarks")
+    dest = OUT / "benchmarks"
+    archive = source / "rounds.zip"
+    with tempfile.TemporaryDirectory() as temp, ZipFile(archive) as data:
+        root = Path(temp)
+        manifest = source / "full-cases.csv"
+        if data.read("cases.csv") != manifest.read_bytes():
+            raise ValueError("The archived Rebar manifest is out of date")
+        for cpu, prefix in (("arm", ""), ("intel", "x86-")):
+            (root / cpu).mkdir()
+            for name in ("latest.csv", "complement.csv", "plan.json", "run.json", "events.csv", "system.txt"):
+                raw = data.read(f"{cpu}/{name}")
+                if name in ("latest.csv", "complement.csv") and raw != (source / (prefix + name)).read_bytes():
+                    raise ValueError(f"The archived {cpu} {name} is out of date")
+                (root / cpu / name).write_bytes(raw)
+        subprocess.run([sys.executable, "-B", "bench/rebar/blocked_report.py",
+                        root / "arm", root / "intel", root / "report", "--manifest", manifest],
+                       check=True)
+        for cpu in ("arm", "intel"):
+            shutil.copy(root / "report" / f"{cpu}-summary.csv", dest)
+        html = (root / "report/results.html").read_text()
+        html = re.sub(r"<title>.*?</title>", lambda _: metadata("benchmarks/rounds.html"), html, count=1)
+        (dest / "rounds.html").write_text(html)
+    shutil.copy(archive, dest)
+
+
 def render():
     (OUT / "benchmarks").mkdir(parents=True, exist_ok=True)
+    render_rounds()
     for csv in Path("docs/benchmarks").glob("*.csv"):
         shutil.copyfile(csv, OUT / "benchmarks" / csv.name)
     for asset in ("layout.css", "theme.css", "site.css", "guides.js"):

@@ -48,8 +48,12 @@ static builds exhaust memory. Run the suites sequentially.
 | `bash bench/run.sh dynamic` | `latest.csv`, `complement.csv` | rexc, Rust regex, RE2, PCRE2-JIT |
 | `bash bench/run.sh static` | `static-time.csv` | rexc static, CTRE |
 
-The dynamic files contain the upstream operation and its complementary
-phase. The static file contains both compiler CPU time and search time.
+The dynamic run alternates four persistent workers for seven rounds per
+workload and operation. It saves the schedule, environment and execution
+log alongside the two CSV files. On Linux, `BENCH_CPU=2 bash bench/run.sh dynamic`
+pins the timed run to logical CPU 2. Choose an available CPU on your machine.
+See [runtime results](rebar/README.md#runtime-results) for the two-host report.
+The static file contains both compiler CPU time and search time.
 Check `status` and `detail` before comparing timings. A completed run can
 include rejections, mismatches and timeouts.
 

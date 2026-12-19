@@ -16,18 +16,18 @@ HERE = Path(__file__).parent
 SAMPLES = [f"ns{i + 1}" for i in range(ROUNDS)]
 
 
-def read(file):
-    with (OUT / file).open(newline="") as f:
+def read(file, directory=OUT):
+    with (directory / file).open(newline="") as f:
         return list(csv.DictReader(f))
 
 
-def measurements(prefix, cases):
+def measurements(prefix, cases, directory=OUT):
     # Validate each pass independently. The upstream redux total is retained
     # in the raw download but cannot stand in for either phase.
     results = {(name, phase): {} for name, c in cases.items()
                for phase in ("build", "search", native_metric(c))}
     for file, extra in [("latest.csv", False), ("complement.csv", True)]:
-        for row in read(prefix + file):
+        for row in read(prefix + file, directory):
             name = row["name"]
             native = native_metric(cases[name])
             phase = row["metric"] if extra else native

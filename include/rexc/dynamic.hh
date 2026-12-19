@@ -18,6 +18,7 @@ struct RangeCursor<unicode::Regex> {
   const unicode::impl::ScalarSingle* singles = nullptr;
   size_t ascii_remaining = 0;
   bool ascii_words = false, columns = false, excluded = false, tags = false;
+  bool anchored = false;
 
   bool drain(std::optional<unicode::Match>& current);
 };
@@ -32,18 +33,23 @@ class Match : private detail::CaptureSlots {
   std::shared_ptr<const impl::Plan> plan;
   detail::Capture resolve_slot(size_t i) const;
   std::string_view subject;
-  std::array<unsigned char, 32> offsets{};
+  detail::AsciiTags::Offsets offsets{};
 
  public:
   [[gnu::always_inline]] detail::Capture operator[](std::size_t i) const {
-    if (single) return i ? alternative(i) : small[0];
-    if (!plan || i >= plan->program.names.size()) return {};
-    if (i && deferred) return resolve_slot(i);
     if (i && !subject.empty()) {
+      if (i >= detail::AsciiTags::slots) return {};
       auto a = offsets[2 * i], b = offsets[2 * i + 1];
-      if (b == 255 || a > b) return {};
+      if (b == detail::AsciiTags::absent || a > b) return {};
       return std::string_view(subject.data() + a, b - a);
     }
+    if (single) return i ? alternative(i) : small[0];
+    // Anonymous anchored chains own all of their inline slots. A failed
+    // chain can have partial captures, but never a complete span.
+    if (!plan)
+      return small[0] && i < small.size() ? small[i] : detail::Capture{};
+    if (i >= plan->program.names.size()) return {};
+    if (i && deferred) return resolve_slot(i);
     return slot(i);
   }
 
@@ -80,6 +86,12 @@ class Regex {
     return run(s, Mode::search, plan->start_offset(s, pos), scratch);
   }
 
+  bool padded_search(View s, size_t pos, Match& m) const {
+    return plan->padded.search(
+        plan->alphabet, s, pos, m.small.data(),
+        [&](size_t i) { return plan->boundary_at(s, i); });
+  }
+
   Match run(View s, Mode mode, std::size_t pos, Scratch& scratch) const {
     Match m;
     if (pos > s.size() || s.size() > plan->max_width ||
@@ -99,9 +111,12 @@ class Regex {
     const auto& p = plan->program;
     if (mode == Mode::search && plan->lines.set >= 0) {
       m.plan = plan;
-      m.small[0] = plan->lines.search(
-          s, pos, [&](View line) { return plan->accepts_line(line); });
+      m.small[0] = plan->search_line(s, pos);
       return m;
+    }
+    if (plan->whole_run()) {
+      if (pos) return m;
+      mode = Mode::full;
     }
     if (p.code.size() == 1 && plan->run.set >= 0 && mode != Mode::search) {
       auto& r = plan->run;
@@ -126,13 +141,7 @@ class Regex {
       return m;
     }
     if (mode == Mode::search && plan->padded.words) {
-      if (plan->padded.search(plan->alphabet, s, pos, m.small.data(),
-                              [&](size_t i) {
-                                impl::Cursor cursor{plan->alphabet};
-                                cursor.read(s, i);
-                                return cursor.boundary(s, i);
-                              }))
-        m.plan = plan;
+      if (padded_search(s, pos, m)) m.plan = plan;
       return m;
     }
     if (mode == Mode::search && plan->prefix) {
@@ -165,10 +174,6 @@ class Regex {
       m.small[0] = plan->choices->search(p, plan->alphabet, s, pos);
       return m;
     }
-    if (mode == Mode::search && plan->mask) {
-      m.small[0] = plan->mask->search(plan->alphabet, s, pos);
-      return m;
-    }
     if (auto tokens = plan->engine.get<detail::TokenDfa>();
         mode == Mode::search && tokens) {
       if (tokens->search(p, s, pos, m.small[0], m.single)) return m;
@@ -181,22 +186,17 @@ class Regex {
     }
     if (auto keywords = plan->engine.get<detail::Keywords>();
         mode == Mode::search && keywords) {
-      m.small[0] = keywords->search(s, pos, m.single, [&](size_t i) {
-        impl::Cursor cursor{plan->alphabet};
-        cursor.read(s, i);
-        return cursor.boundary(s, i);
-      });
+      m.small[0] = keywords->search(
+          s, pos, m.single, [&](size_t i) { return plan->boundary_at(s, i); });
       return m;
     }
-    if (mode == Mode::search && plan->pair_width) {
-      m.small[0] = plan->fixed(s, pos);
+    if (mode == Mode::search && plan->fixed_width()) {
+      m.small[0] = plan->fixed_span(s, pos);
       return m;
     }
-    if (mode == Mode::search && (plan->run.set >= 0 || plan->last_ascii >= 0)) {
-      m.small[0] = plan->run.set >= 0
-                       ? plan->run.search(plan->alphabet.sets[plan->run.set], s,
-                                          pos, m.single)
-                       : plan->suffix(s, pos);
+    if (mode == Mode::search && plan->run.set >= 0) {
+      m.small[0] =
+          plan->run.search(plan->alphabet.sets[plan->run.set], s, pos, m.single);
       return m;
     }
     auto out = m.prepare(p.names.size());
@@ -260,19 +260,17 @@ class Regex {
   bool contains(View s) const {
     if (plan->byte_plan) return plan->byte_plan->contains(s);
     if (!plan->possible(s)) return false;
+    if (plan->whole_run()) return test(s);
     if (plan->words.minimum) {
+      if (!plan->words.possible_run(s)) return false;
       bool found = false;
       plan->words.each(s, 0, [&](size_t, size_t) { return found = true; });
       return found;
     }
     auto pos = plan->start_offset(s, 0);
     if (pos > s.size() || (plan->anchored && pos)) return false;
-    if (plan->lines.set >= 0)
-      return bool(plan->lines.search(
-          s, pos, [&](View line) { return plan->accepts_line(line); }));
-    if (plan->mask) return bool(plan->mask->search(plan->alphabet, s, pos));
-    if (plan->pair_width) return bool(plan->fixed(s, pos));
-    if (plan->last_ascii >= 0) return bool(plan->suffix(s, pos));
+    if (plan->lines.set >= 0) return bool(plan->search_line(s, pos));
+    if (plan->fixed_width()) return bool(plan->fixed_span(s, pos));
     if (plan->run.set >= 0 && !plan->anchored) {
       size_t group = 0;
       return bool(
@@ -307,6 +305,7 @@ class Regex {
   friend struct detail::Range<Regex>;
   using Cursor = detail::RangeCursor<Regex>;
   Match first(View s, Cursor& cursor) const;
+  Match first_general(View s, Cursor& cursor) const;
   void advance(View s, size_t pos, Match& current, Cursor& cursor) const;
   std::optional<size_t> bulk_count(View input) const;
 };
@@ -320,26 +319,33 @@ inline detail::Capture Match::resolve_slot(size_t i) const {
 
 [[gnu::always_inline]] inline Regex::Range Regex::find_all(View input) const {
   // A failed width check needs neither a shared plan nor an iterator.
-  if (!plan->fits(input.size())) return {};
+  if (!plan->possible(input) || !plan->prefilter.required.possible(input, 0) ||
+      (plan->chain && plan->chain->rejects_prefix(input)))
+    return {};
   return {*this, input};
 }
 
-inline Match Regex::first(View s, Cursor& cursor) const {
+[[gnu::always_inline]] inline Match Regex::first(View s, Cursor& cursor) const {
   const auto& p = *plan;
-  if (!p.possible(s) || (p.chain && p.chain->rejects_prefix(s)) ||
-      !p.prefilter.required.possible(s, 0))
-    return {};
+  cursor.anchored = p.anchored;
+  if (p.chain) {
+    Match current;
+    if (!p.start_offset(s, 0) &&
+        p.chain->match(p.alphabet, s, false, current.small.data())) {
+      if (p.chain->named) current.plan = plan;
+    }
+    return current;
+  }
+  return first_general(s, cursor);
+}
+
+inline Match Regex::first_general(View s, Cursor& cursor) const {
+  const auto& p = *plan;
+  if (p.whole_run()) return match(s);
   if (auto ordered = p.engine.get<detail::OrderedScan>();
       ordered && ordered->missing_continuation(s))
     return {};
-  // Anchored chains have only one candidate and no iterator-local state.
   Match current;
-  if (p.chain) {
-    if (!p.start_offset(s, 0) &&
-        p.chain->match(p.alphabet, s, false, current.small.data()))
-      current.plan = plan;
-    return current;
-  }
   current.plan = plan;
   cursor.singles = p.single_scanner(s);
   cursor.ascii_words = p.words.ascii_only(s);
@@ -358,11 +364,22 @@ inline void Regex::advance(View s, size_t pos, Match& current,
                            Cursor& cursor) const {
   const auto& p = *plan;
   if (pos && p.anchored) {
-    if (current.large.empty())
-      current.small[0].reset();
-    else
-      current.large[0].reset();
+    current.finish();
     return;
+  }
+  // Every dictionary hit writes the same three slots. Retain the plan
+  // (including capture names) across hits instead of rebuilding the match.
+  if (p.padded.words) {
+    pos = p.start_offset(s, pos);
+    if (pos > s.size() || s.size() - pos < p.program.min_bytes ||
+        !padded_search(s, pos, current))
+      current.finish();
+    return;
+  }
+  if (cursor.tags) {
+    if (p.tags->search(p.program, s, pos, current.small[0], current.offsets))
+      return;
+    cursor.tags = false;
   }
   if (auto ordered = p.engine.get<detail::OrderedScan>();
       ordered && ordered->skip_run &&
@@ -431,12 +448,6 @@ inline void Regex::advance(View s, size_t pos, Match& current,
     }
     cursor.columns = false;
   }
-  if (cursor.tags) {
-    if (p.tags->search(p.program, s, pos, current.small[0],
-                       current.offsets.data()))
-      return;
-    cursor.tags = false;
-  }
   if (p.word_alts) {
     current.small[0] = p.word_alts->next(p.alphabet, s, pos, current.single);
     return;
@@ -467,6 +478,7 @@ inline void Regex::advance(View s, size_t pos, Match& current,
 inline std::optional<size_t> Regex::bulk_count(View input) const {
   const auto& p = *plan;
   if (p.byte_plan) return p.byte_plan->find_all(input).count();
+  if (p.whole_run()) return test(input);
 
   if (input.size() <= 512 && p.columns) {
     return p.columns->count(input);
@@ -476,17 +488,12 @@ inline std::optional<size_t> Regex::bulk_count(View input) const {
   size_t total = 0;
   // These scanners consume a nonempty, fixed number of scalars.
   // Count directly from successive end positions without building Match.
-  if (p.mask || p.pair_width || p.last_ascii >= 0) {
-    size_t pos = 0;
-    while (pos < input.size() && input.size() - pos >= p.program.min_bytes) {
-      auto span = p.mask         ? p.mask->search(p.alphabet, input, pos)
-                  : p.pair_width ? p.fixed(input, pos)
-                                 : p.suffix(input, pos);
-      if (!span) break;
-      ++total;
-      pos = detail::match_end(input, *span);
-    }
-    return total;
+  if (p.fixed_width()) {
+    return detail::count_nonempty(input, p.program.min_bytes,
+                                  [&](size_t pos, detail::Capture& hit) {
+                                    hit = p.fixed_span(input, pos);
+                                    return true;
+                                  });
   }
   if (p.words.minimum) {
     p.words.each(input, 0, [&](size_t, size_t) {
@@ -564,6 +571,10 @@ namespace rexc {
 
 [[gnu::always_inline]] inline bool detail::RangeCursor<unicode::Regex>::drain(
     std::optional<unicode::Match>& current) {
+  if (anchored) {
+    current.reset();
+    return true;
+  }
   if (!ascii_remaining) return false;
   --ascii_remaining;
   *current->small[0] = View(current->small[0]->data() + 1, 1);

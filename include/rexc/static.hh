@@ -10,7 +10,7 @@ class StaticRegex {
   static constexpr auto& g = impl::graph<P>;
   static constexpr size_t stride = 2 * g.names.size();
   static constexpr size_t slots =
-      3 * g.code.size() + 2 * g.lanes * (stride + 1) + stride;
+      detail::ThreadMachine::storage_words(g.code.size(), g.lanes, stride);
   static_assert(slots <= 65536, "static Unicode scratch exceeds 65536 words");
 
  public:
