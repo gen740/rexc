@@ -250,6 +250,66 @@ inline auto Regex::dispatch(std::string_view text, std::size_t start,
     return {};
   if (data->scan != detail::ScanKind::general)
     return ResultFor<output>(data->scan_simple(text, start));
+  if (data->guard_heads && data->probe == detail::Compiled::Probe::ordered &&
+      data->program.code[data->program.entry].op == detail::Op::boundary) {
+    const auto& heads = data->witness_plan().heads;
+    const auto& p = data->program;
+    if (heads.pairs.gap && heads.leading < 0 &&
+        p.names.size() <= detail::inline_slots) {
+      auto ordered = data->engine.get<detail::OrderedScan>();
+      Match m;
+      if (ordered->search<false>(p, text, start, m.small.data(), [&](size_t i) {
+            return heads.next(p, text, i);
+          })) {
+        if constexpr (output == Output::span)
+          return m.whole();
+        else {
+          if (m.small[0] && !data->group_names.empty()) m.owner = data;
+          return m;
+        }
+      }
+    }
+  }
+  if (data->guard_heads && (start || text.size() < 256)) {
+    start = data->guard(text, start);
+    if (start == detail::View::npos) return {};
+  }
+  if (data->tagged && data->program.names.size() == 1 &&
+      data->sequence.candidate.byte >= 0) {
+    detail::Capture hit;
+    auto budget = text.size() - start;
+    if (data->tagged_match(text, detail::Mode::search, start, &hit, budget))
+      return ResultFor<output>(hit);
+  }
+  if (start == 0 && data->use_witness && text.size() >= 256) {
+    const auto& plan = data->witness_plan();
+    start = plan.candidate(data->program, text, false);
+    if (start == detail::View::npos) return {};
+    // The rewind can give the exact start of a bounded field. Try the
+    // existing deterministic prefix walker once before creating threads.
+    // A failed guess leaves every later start available to the matcher.
+    if (data->sequence.valid && data->sequence.grouped && !data->tagged &&
+        data->program.names.size() == 1) {
+      detail::Capture hit;
+      const auto& p = data->program;
+      if (data->sequence.match(p, text, false, false, start, &hit,
+                               [&](auto& c) { return c.interpret(p); }) &&
+          hit)
+        return ResultFor<output>(hit);
+    }
+    // An unbounded prefix can leave an arbitrarily long span even
+    // after a successful filter. Ordered rows skip runs and cycles
+    // without giving up the greedy or reluctant endpoint. A leading
+    // byte loop can use the row engine's reverse bound. Keep native
+    // cycle recognition for variable-width loops such as UTF-8.
+    if (text.size() - start >= 512 && data->program.names.size() == 1 &&
+        plan.unbounded && !plan.assertions && (!data->hot || plan.leading_run)) {
+      detail::Capture hit;
+      if (data->capture_rows.run(data->program, text, detail::Mode::search,
+                                 start, &hit))
+        return ResultFor<output>(hit);
+    }
+  }
   if (data->window.length) {
     if constexpr (output == Output::captures)
       return window_match(text, detail::Mode::search, start);
@@ -297,15 +357,91 @@ inline std::optional<std::size_t> Regex::bulk_count(
   if (data->scan == detail::ScanKind::byte_class)
     return detail::count_bytes(text, data->program.sets[data->run.tail]);
   const auto& direct = data->direct;
-  if (direct.active && direct.length == 1 && !direct.begin && !direct.end &&
-      !direct.run) {
+  if (direct.active && direct.length == 1 && !direct.begin && !direct.end) {
     detail::Bits set;
     set.range(direct.ranges[0].lo, direct.ranges[0].hi);
+    if (direct.run) return detail::count_runs(text, set, set);
     return detail::count_bytes(text, set);
   }
+  if (data->scan == detail::ScanKind::run && data->program.minimum <= 32) {
+    const auto& set = data->program.sets[data->program.run_set];
+    if (data->program.minimum > 1)
+      return detail::count_long_runs(text, set, data->program.minimum);
+    return detail::count_runs(text, set, set);
+  }
+  if (data->run.head >= 0 && !data->program.straight)
+    return detail::count_runs(text, data->program.sets[data->run.head],
+                              data->program.sets[data->run.tail]);
+  if (data->probe == detail::Compiled::Probe::direct && !direct.run &&
+      data->program.length)
+    return detail::count_nonempty(
+        text, data->program.length, [&](size_t pos, detail::Capture& hit) {
+          hit = fixed_search(text, detail::Mode::search, pos);
+          return true;
+        });
+  const auto& field = data->sequence.separated;
+  if (field.right)
+    return detail::count_nonempty(
+        text, data->program.min_bytes, [&](size_t pos, detail::Capture& hit) {
+          auto span = field.search(data->program, text, pos);
+          if (!span.empty()) hit = span;
+          return true;
+        });
+  if (data->separator.exact) {
+    size_t stop = 0;
+    return detail::count_nonempty(
+        text, data->program.min_bytes, [&](size_t pos, detail::Capture& hit) {
+          hit = data->separator.locate<true>(text, pos, stop);
+          return true;
+        });
+  }
+  // The substring verifier of a tagged plan can be fast yet inspect
+  // almost every byte as a candidate. Without a selective leading
+  // literal count on the untagged automaton instead. Compact searches
+  // that normally recover the span in reverse also need only endpoints.
+  if (text.size() > 256 && data->untagged_count()) {
+    const auto& plan = data->witness_plan();
+    auto start = plan.candidate(data->program, text, false);
+    if (start == detail::View::npos) return 0;
+    if (auto n = data->count_rows<detail::CountDfa::Query::count>(text, start))
+      return n;
+  }
+  if (data->tagged && data->program.min_bytes) {
+    // Charge failed lookahead against the whole batch. On exhaustion
+    // discard partial totals and use the regular iterator.
+    auto budget = text.size();
+    return detail::count_nonempty(
+        text, data->program.min_bytes, [&](size_t pos, detail::Capture& hit) {
+          return data->tagged_match<false>(text, detail::Mode::search, pos, &hit,
+                                           budget);
+        });
+  }
+  if (data->scan == detail::ScanKind::choices)
+    return detail::count_nonempty(
+        text, data->program.min_bytes, [&](size_t pos, detail::Capture& hit) {
+          auto span = data->alternatives().search(text, pos);
+          if (!span.empty()) hit = span;
+          return true;
+        });
+#if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_AVX2)
+  if (text.size() >= 256 &&
+      ((direct.active && data->scan != detail::ScanKind::general) ||
+       data->scan == detail::ScanKind::folded_triple)) {
+    auto folded = data->scan == detail::ScanKind::folded_triple;
+    return data->literal.dense_count(text, folded ? 3 : direct.length, folded);
+  }
+#endif
   if (data->edge.kind == detail::EdgeScan::word_run) {
     size_t n = 0;
     detail::WordRuns::each(text, data->edge.length, [&](size_t, size_t) {
+      ++n;
+      return false;
+    });
+    return n;
+  }
+  if (data->edge.kind == detail::EdgeScan::word_class) {
+    size_t n = 0;
+    data->edge.each_word(data->program, text, [&](size_t, size_t) {
       ++n;
       return false;
     });
@@ -323,6 +459,20 @@ inline std::optional<std::size_t> Regex::bulk_count(
   if (data->probe == detail::Compiled::Probe::one_pass ||
       data->probe == detail::Compiled::Probe::chain || data->universal)
     return contains(text);
+  if (text.size() > 256 && data->use_witness &&
+      (data->probe == detail::Compiled::Probe::general ||
+       data->probe == detail::Compiled::Probe::ordered) &&
+      !data->sequence.valid) {
+    auto start = data->candidate(text, false);
+    if (start == detail::View::npos) return 0;
+    // A long first gap favors the candidate scanner when the leading
+    // run can be recovered from a mandatory interior byte. A dense
+    // sequence of separators still benefits from shared count rows.
+    const auto& marker = data->sequence.candidate;
+    if (marker.first >= 0 && marker.byte >= 0 && start >= 512) return {};
+    if (auto n = data->count_rows<detail::CountDfa::Query::count>(text, start))
+      return n;
+  }
   if (text.size() <= 256 && data->scan == detail::ScanKind::general &&
       data->large && !data->large->dictionary && data->program.min_bytes &&
       !data->program.straight && !data->engine.get<detail::TokenDfa>() &&
@@ -596,6 +746,21 @@ inline void Regex::advance(std::string_view text, std::size_t start,
     case Start::short_class:
       if (text.size() <= 96) return short_range(text);
       break;
+    case Start::leading_run: {
+      // An absolute anchor and disjoint first two classes leave
+      // exactly one possible exit from the leading greedy loop.
+      auto& p = data->program;
+      auto split = p.code[p.code[p.entry].b];
+      auto& skip = p.sets[p.code[split.a].a];
+      size_t pos = 0;
+      while (pos < text.size() &&
+             skip.has(static_cast<unsigned char>(text[pos])))
+        ++pos;
+      if (pos == text.size() ||
+          !p.sets[p.code[split.b].a].has(static_cast<unsigned char>(text[pos])))
+        return {};
+      break;
+    }
     case Start::required:
       if (text.size() > data->program.min_bytes &&
           !data->prefilter.required.possible(text, 0))
@@ -709,11 +874,59 @@ inline detail::Capture Regex::fixed_search(detail::View s, detail::Mode mode,
 inline bool Regex::probe_general(detail::View text) const {
   const auto& p = data->program;
   if (data->universal || text.size() < data->empty_after) return true;
-  if (auto scanner = data->scanner())
+  // An early accepting DFA row can answer before entering the search
+  // machinery. For expressions with word assertions, the surrounding
+  // non-word bytes must agree with the DFA's start and EOF context.
+  if (data->early_prefix && text.size() >= 16) {
+    auto bytes = reinterpret_cast<const unsigned char*>(text.data());
+    size_t i = 0;
+    if (data->word_prefix)
+      while (i < 7 && !detail::word(bytes[i])) ++i;
+    size_t stop = i + 8;
+    unsigned state = 0;
+    do {
+      state = p.edges.data()[state * p.width + p.classes[bytes[i++]]];
+      if (p.rows.data()[state].accept &&
+          (!data->word_prefix || !detail::word(bytes[i])))
+        return true;
+    } while (i < stop);
+  }
+  if (auto scanner = data->scanner()) {
+    // A split after the required substring can still rule out every
+    // candidate, even when that substring is a common field separator.
+    if (text.size() >= 256 && p.code.size() <= detail::limit) {
+      const auto& plan = data->witness_plan();
+      if (plan.branch && plan.interior(p, text, true) == detail::View::npos)
+        return false;
+    }
     if (auto found = scanner->contains(p, text)) return *found;
+  }
+  auto start = data->candidate(text, true);
+  if (start == detail::View::npos) return false;
+  if (auto keywords = data->engine.get<detail::Keywords>()) {
+    size_t group;
+    return bool(
+        keywords->search(text, start, group, [](size_t) { return true; }));
+  }
+  // A surviving interior marker often gives the exact start. Try a
+  // bounded prefix on the existing DFA before allocating a frontier.
+  // Only assertion-free acceptance is independent of the surrounding
+  // bytes. A failed guess never advances the real search.
+  if (start && !p.rows.empty() && !data->witness_plan().assertions) {
+    int state = 0;
+    for (unsigned char c : text.substr(start, 64)) {
+      state = p.edges[state * p.width + p.classes[c]];
+      if (p.rows[state].accept) return true;
+    }
+  }
+  if (auto ok = data->row_probe(text, start)) return *ok;
+  if (data->use_witness)
+    if (auto ok =
+            data->count_rows<detail::CountDfa::Query::contains>(text, start))
+      return *ok != 0;
   detail::Capture hit;
   std::vector<size_t> scratch;
-  detail::LargePlan::threads<false>(p, text, detail::Mode::search, 0, &hit,
+  detail::LargePlan::threads<false>(p, text, detail::Mode::search, start, &hit,
                                     scratch, detail::LargePlan::Bytes{p});
   return bool(hit);
 }
@@ -748,6 +961,8 @@ inline bool Regex::contains(std::string_view text) const {
                          data->native.get());
       return bool(hit[0]);
     }
+    case Probe::sparse_column:
+      return bool(data->sparse.search(p, text));
     case Probe::direct: {
       if (data->direct.active && !data->direct.length && !data->direct.run)
         return !(data->direct.begin && data->direct.end) || text.empty();
@@ -775,8 +990,11 @@ inline bool Regex::contains(std::string_view text) const {
       return bool(hit);
     }
     case Probe::ordered: {
-      auto start = data->prefilter.next_candidate(text, 0);
+      auto start = data->candidate(text, true);
       if (start == detail::View::npos) return false;
+      start = data->prefilter.next_candidate(text, start);
+      if (start == detail::View::npos) return false;
+      if (auto ok = data->row_probe(text, start)) return *ok;
       detail::Capture hit;
       if (data->engine.get<detail::OrderedScan>()->search<false, false>(
               p, text, start, &hit))
@@ -832,8 +1050,9 @@ inline bool Regex::test(std::string_view s) const {
   if (detail::ClassRun::simd && data->run.head >= 0 && s.size() >= 9)
     return data->run.test(data->program, s);
   if (auto fn = data->verifier().get()) {
-    if (detail::repeated_prefix(data->program, s))
-      return data->program.rows[detail::run_state(data->program, s)].accept;
+    if (auto period = detail::repeated_period(data->program, s))
+      return data->program.rows[detail::run_state(data->program, s, period)]
+          .accept;
     return fn(s.data(), s.size());
   }
   if (data->window.length && data->program.straight)
@@ -868,8 +1087,8 @@ inline bool Regex::test(std::string_view s) const {
   if (auto keys = data->engine.get<detail::KeyChoices>();
       keys && data->program.rows.empty())
     return bool(keys->anchored(data->program, s, true));
-  if (data->alternatives.count)
-    return bool(data->alternatives.anchored(s, true));
+  if (data->scan == detail::ScanKind::choices)
+    return bool(data->alternatives().anchored(s, true));
   if (auto choice = data->engine.get<detail::ChoiceWindow>())
     return choice->anchored(s, true, nullptr);
   if (data->large) return bool(run(s, detail::Mode::full, 0));
@@ -920,6 +1139,14 @@ inline Match Regex::run(std::string_view s, detail::Mode mode, std::size_t start
     return window_match(s, mode, start);
   auto n = p.names.size();
   if (start > s.size() || s.size() - start < p.min_bytes) return m;
+  // The recipe proves the preferred path on a successful full match.
+  // A shorter run can still succeed through a different exit.
+  if (mode == detail::Mode::full && data->literal_cycle &&
+      data->literal_cycle->match(s)) {
+    data->literal_cycle->tags.apply(s, n, m.small.data());
+    if (!data->group_names.empty()) m.owner = data;
+    return m;
+  }
   if (mode != detail::Mode::search && data->chain &&
       data->range_start == detail::Compiled::RangeStart::fixed_boundary)
     return mode == detail::Mode::full && s.size() != p.min_bytes
@@ -945,6 +1172,10 @@ inline Match Regex::run(std::string_view s, detail::Mode mode, std::size_t start
       return Match(data->sparse.search(p, s.substr(start)));
     if (data->fixed_pair)
       return Match(data->fixed_pair->search(p, data->classes, s.substr(start)));
+  }
+  if (data->row_match(s, mode, start, m.small.data())) {
+    if (m.small[0] && !data->group_names.empty()) m.owner = data;
+    return m;
   }
   if (auto scanner = mode == detail::Mode::search ? data->scanner() : nullptr) {
     detail::Capture hit;
@@ -987,9 +1218,9 @@ inline Match Regex::run(std::string_view s, detail::Mode mode, std::size_t start
   if (auto fixed = data->engine.get<detail::FixedMask>();
       mode == detail::Mode::search && fixed)
     return Match(fixed->search(s, start));
-  if (data->alternatives.count) {
+  if (data->scan == detail::ScanKind::choices) {
     if (mode == detail::Mode::search) return Match(data->scan_simple(s, start));
-    return Match(data->alternatives.anchored(s, mode == detail::Mode::full));
+    return Match(data->alternatives().anchored(s, mode == detail::Mode::full));
   }
   if (auto keys = data->engine.get<detail::KeyChoices>()) {
     if (mode == detail::Mode::search) return Match(keys->search(p, s, start));
@@ -1051,9 +1282,10 @@ inline Match Regex::run(std::string_view s, detail::Mode mode, std::size_t start
     if (detail::reject_captures(p, s, data->sequence.required, verify)) return m;
   }
   if (n > 1) m.owner = data;
-  if (data->tagged && (n > 1 || mode != detail::Mode::full) &&
-      data->tagged_match(s, mode, start, m.small.data()))
-    return m;
+  if (data->tagged && (n > 1 || mode != detail::Mode::full)) {
+    auto budget = s.size() - start;
+    if (data->tagged_match(s, mode, start, m.small.data(), budget)) return m;
+  }
   if (data->large || n > m.small.size()) {
     std::vector<std::size_t> local;
     auto& scratch = caps ? caps->scratch : local;

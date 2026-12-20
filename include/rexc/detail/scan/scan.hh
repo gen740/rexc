@@ -49,7 +49,8 @@ constexpr int folded_key(const Bits& set) {
 template <size_t Gap, bool Triple, bool Fold>
 inline size_t scan_two_keys([[maybe_unused]] View s,
                             [[maybe_unused]] size_t& pos,
-                            [[maybe_unused]] auto key) {
+                            [[maybe_unused]] auto key,
+                            [[maybe_unused]] unsigned gap = Gap) {
   static_assert(!Triple || Gap == 2);
 #if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_AVX2)
   constexpr unsigned char fold = Fold ? 32 : 0;
@@ -68,14 +69,14 @@ inline size_t scan_two_keys([[maybe_unused]] View s,
     };
 #endif
     auto match = [&](int arm) {
-      auto bits = equal(arm, 0) & equal(arm, Gap);
+      auto bits = equal(arm, 0) & equal(arm, gap);
       if constexpr (Triple) bits &= equal(arm, 1);
       return bits;
     };
     return match(0) | match(1);
   };
 #ifdef REXC_DETAIL_NEON
-  for (; s.size() - pos >= 32 + Gap; pos += 32) {
+  for (; s.size() - pos >= 32 + gap; pos += 32) {
     auto p = s.data() + pos;
     auto a = block(p), b = block(p + 16);
     if (vmaxvq_u8(vorrq_u8(a, b))) {
@@ -89,7 +90,7 @@ inline size_t scan_two_keys([[maybe_unused]] View s,
     }
   }
 #else
-  for (; s.size() - pos >= 64 + Gap; pos += 64) {
+  for (; s.size() - pos >= 64 + gap; pos += 64) {
     auto p = s.data() + pos;
     auto a = block(p), b = block(p + 32);
     if (_mm256_movemask_epi8(_mm256_or_si256(a, b))) {
@@ -98,7 +99,7 @@ inline size_t scan_two_keys([[maybe_unused]] View s,
       return pos + std::countr_zero(bits);
     }
   }
-  if (s.size() - pos >= 32 + Gap) {
+  if (s.size() - pos >= 32 + gap) {
     auto bits = unsigned(_mm256_movemask_epi8(block(s.data() + pos)));
     if (bits) return pos + std::countr_zero(bits);
     pos += 32;
@@ -107,6 +108,37 @@ inline size_t scan_two_keys([[maybe_unused]] View s,
 #endif
   return View::npos;
 }
+
+// A common delimiter or a frequent three-byte prefix can make almost every
+// record a candidate. Couple each initial to a distant letter or digit from
+// the same branch. The verifier decides between branches in source order.
+struct DistantKeys {
+  unsigned char initial[2]{}, later[2]{}, gap = 0;
+
+  constexpr void observe(size_t i, unsigned char x, unsigned char y) {
+    if (!i) {
+      initial[0] = x;
+      initial[1] = y;
+    } else if (i >= 4 && i <= UINT8_MAX && word(x) && word(y)) {
+      later[0] = x;
+      later[1] = y;
+      gap = static_cast<unsigned char>(i);
+    }
+  }
+
+  size_t next(View s, size_t pos) const {
+    if (pos >= s.size()) return View::npos;
+    auto hit = scan_two_keys<0, false, false>(
+        s, pos, [&](int i, int j) { return j ? later[i] : initial[i]; }, gap);
+    if (hit != View::npos) return hit;
+    for (; s.size() - pos > gap; ++pos)
+      for (int i = 0; i < 2; ++i)
+        if (static_cast<unsigned char>(s[pos]) == initial[i] &&
+            static_cast<unsigned char>(s[pos + gap]) == later[i])
+          return pos;
+    return View::npos;
+  }
+};
 
 // A contiguous class needs just one unsigned subtraction and comparison.
 struct Interval {
@@ -125,61 +157,164 @@ struct Interval {
   }
 };
 
-// Each bit in a byte class determines one independent match. Lookup
-// the bitmap byte (c >> 3) and test its bit (c & 7) in each lane.
+// Collapse adjacent copies of a byte predicate and its optional tail.
+// A caller may consume the longest such run only after proving that
+// the following delimiter cannot be part of it.
+struct ClassRepeat {
+  int set = -1, next = 0;
+  size_t minimum = 0, maximum = 0;
+
+  constexpr ClassRepeat(const auto& p, int pc) {
+    if (p.code[pc].op != Op::byte) return;
+    set = p.code[pc].a;
+    while (p.code[pc].op == Op::byte && p.code[pc].a == set) {
+      ++minimum;
+      pc = p.code[pc].b;
+    }
+    maximum = minimum;
+    while (p.code[pc].op == Op::alt || p.code[pc].op == Op::lazy) {
+      auto n = p.code[pc], body = p.code[n.a];
+      if (body.op != Op::byte || body.a != set) break;
+      if (body.b == pc) {
+        maximum = View::npos;
+        pc = n.b;
+        break;
+      }
+      if (body.b != n.b) break;
+      ++maximum;
+      pc = n.b;
+    }
+    next = pc;
+  }
+};
+
+// The same bitmap lookup serves byte counts and run boundaries. Each
+// input byte selects a bitmap row (c >> 3) and a bit in that row.
+struct ByteMask {
+  const Bits& set;
+
+#if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_AVX2) || \
+    defined(REXC_DETAIL_WASM)
+  alignas(16) static constexpr unsigned char flags[16] = {
+      1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128};
+#endif
+
+#ifdef REXC_DETAIL_NEON
+  uint8x16_t lanes(const char* p) const {
+    auto table = reinterpret_cast<const unsigned char*>(set.words);
+    auto v = vld1q_u8(reinterpret_cast<const uint8_t*>(p));
+    auto row = vqtbl2q_u8(vld1q_u8_x2(table), vshrq_n_u8(v, 3));
+    auto bit = vqtbl1q_u8(vld1q_u8(flags), vandq_u8(v, vdupq_n_u8(7)));
+    return vtstq_u8(row, bit);
+  }
+
+  static unsigned pack(uint8x16_t first, uint8x16_t second) {
+    auto weights = vld1q_u8(flags);
+    auto x = vpaddq_u8(vandq_u8(first, weights), vandq_u8(second, weights));
+    x = vpaddq_u8(x, x);
+    return vgetq_lane_u32(vreinterpretq_u32_u8(vpaddq_u8(x, x)), 0);
+  }
+#elif defined(REXC_DETAIL_WASM)
+  unsigned lanes(const char* p) const {
+    auto table = reinterpret_cast<const unsigned char*>(set.words);
+    auto lo = wasm_v128_load(table), hi = wasm_v128_load(table + 16);
+    auto v = wasm_v128_load(p);
+    auto idx = wasm_u8x16_shr(v, 3);
+    auto row = wasm_v128_or(
+        wasm_i8x16_swizzle(lo, idx),
+        wasm_i8x16_swizzle(hi, wasm_i8x16_sub(idx, wasm_i8x16_splat(16))));
+    auto bit = wasm_i8x16_swizzle(wasm_v128_load(flags),
+                                  wasm_v128_and(v, wasm_i8x16_splat(7)));
+    auto hit = wasm_i8x16_ne(wasm_v128_and(row, bit), wasm_i8x16_splat(0));
+    return wasm_i8x16_bitmask(hit);
+  }
+#endif
+
+  static unsigned equal(const char* p, int key) {
+#ifdef REXC_DETAIL_NEON
+    auto cmp = [&](const char* q) {
+      return vceqq_u8(vld1q_u8(reinterpret_cast<const std::uint8_t*>(q)),
+                      vdupq_n_u8(key));
+    };
+    return pack(cmp(p), cmp(p + 16));
+#elif defined(REXC_DETAIL_AVX2)
+    auto v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p));
+    return unsigned(
+        _mm256_movemask_epi8(_mm256_cmpeq_epi8(v, _mm256_set1_epi8(char(key)))));
+#else
+    unsigned bits = 0;
+    for (int i = 0; i < 32; ++i) bits |= unsigned(p[i] == char(key)) << i;
+    return bits;
+#endif
+  }
+
+  unsigned mask(const char* p) const {
+#ifdef REXC_DETAIL_NEON
+    return pack(lanes(p), lanes(p + 16));
+#elif defined(REXC_DETAIL_AVX2)
+    auto load = [](const unsigned char* ptr) {
+      return _mm256_broadcastsi128_si256(
+          _mm_loadu_si128(reinterpret_cast<const __m128i*>(ptr)));
+    };
+    auto table = reinterpret_cast<const unsigned char*>(set.words);
+    auto lo = load(table), hi = load(table + 16), bits = load(flags);
+    auto v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p));
+    auto idx = _mm256_and_si256(_mm256_srli_epi16(v, 3), _mm256_set1_epi8(15));
+    auto row = _mm256_blendv_epi8(_mm256_shuffle_epi8(lo, idx),
+                                  _mm256_shuffle_epi8(hi, idx), v);
+    auto bit =
+        _mm256_shuffle_epi8(bits, _mm256_and_si256(v, _mm256_set1_epi8(7)));
+    auto miss =
+        _mm256_cmpeq_epi8(_mm256_and_si256(row, bit), _mm256_setzero_si256());
+    return ~unsigned(_mm256_movemask_epi8(miss));
+#elif defined(REXC_DETAIL_WASM)
+    return lanes(p) | (lanes(p + 16) << 16);
+#else
+    unsigned bits = 0;
+    for (int i = 0; i < 32; ++i)
+      bits |= unsigned(set.has(static_cast<unsigned char>(p[i]))) << i;
+    return bits;
+#endif
+  }
+};
+
+// Each bit in a byte class determines one independent match.
 constexpr size_t count_bytes(View text, const Bits& set) {
   size_t total = 0, i = 0;
   if (!std::is_constant_evaluated()) {
-#if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_AVX2) || \
-    defined(REXC_DETAIL_WASM)
-    alignas(16) constexpr unsigned char flags[16] = {
-        1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128};
-    auto table = reinterpret_cast<const unsigned char*>(set.words);
 #ifdef REXC_DETAIL_NEON
-    auto bitmap = vld1q_u8_x2(table);
-    auto bits = vld1q_u8(flags);
-    for (; text.size() - i >= 16; i += 16) {
-      auto v = vld1q_u8(reinterpret_cast<const uint8_t*>(text.data() + i));
-      auto row = vqtbl2q_u8(bitmap, vshrq_n_u8(v, 3));
-      auto bit = vqtbl1q_u8(bits, vandq_u8(v, vdupq_n_u8(7)));
-      total += vaddvq_u8(vshrq_n_u8(vtstq_u8(row, bit), 7));
-    }
-#elif defined(REXC_DETAIL_AVX2)
-    auto load = [](const unsigned char* p) {
-      return _mm256_broadcastsi128_si256(
-          _mm_loadu_si128(reinterpret_cast<const __m128i*>(p)));
-    };
-    auto lo = load(table), hi = load(table + 16), bits = load(flags);
-    for (; text.size() - i >= 32; i += 32) {
-      auto v =
-          _mm256_loadu_si256(reinterpret_cast<const __m256i*>(text.data() + i));
-      auto idx = _mm256_and_si256(_mm256_srli_epi16(v, 3), _mm256_set1_epi8(15));
-      auto row = _mm256_blendv_epi8(_mm256_shuffle_epi8(lo, idx),
-                                    _mm256_shuffle_epi8(hi, idx), v);
-      auto bit =
-          _mm256_shuffle_epi8(bits, _mm256_and_si256(v, _mm256_set1_epi8(7)));
-      auto miss =
-          _mm256_cmpeq_epi8(_mm256_and_si256(row, bit), _mm256_setzero_si256());
-      total += std::popcount(~unsigned(_mm256_movemask_epi8(miss)));
-    }
-#else
-    auto lo = wasm_v128_load(table), hi = wasm_v128_load(table + 16),
-         bits = wasm_v128_load(flags);
-    for (; text.size() - i >= 16; i += 16) {
-      auto v = wasm_v128_load(text.data() + i);
-      auto idx = wasm_u8x16_shr(v, 3);
-      auto row = wasm_v128_or(
-          wasm_i8x16_swizzle(lo, idx),
-          wasm_i8x16_swizzle(hi, wasm_i8x16_sub(idx, wasm_i8x16_splat(16))));
-      auto bit = wasm_i8x16_swizzle(bits, wasm_v128_and(v, wasm_i8x16_splat(7)));
-      auto hit = wasm_i8x16_ne(wasm_v128_and(row, bit), wasm_i8x16_splat(0));
-      total += std::popcount(unsigned(wasm_i8x16_bitmask(hit)));
-    }
-#endif
+    for (; text.size() - i >= 16; i += 16)
+      total += vaddvq_u8(vshrq_n_u8(ByteMask{set}.lanes(text.data() + i), 7));
+#elif defined(REXC_DETAIL_AVX2) || defined(REXC_DETAIL_WASM)
+    for (; text.size() - i >= 32; i += 32)
+      total += std::popcount(ByteMask{set}.mask(text.data() + i));
 #endif
   }
   for (; i < text.size(); ++i)
     total += set.has(static_cast<unsigned char>(text[i]));
+  return total;
+}
+
+// Count each maximal run at its first qualifying byte (2 <= n <= 32).
+// A 32-bit carry keeps the preceding n bytes across packet boundaries.
+inline size_t count_long_runs(View text, const Bits& set, unsigned n) {
+  size_t total = 0, i = 0;
+  unsigned carry = 0;
+  for (; text.size() - i >= 32; i += 32) {
+    auto mask = ByteMask{set}.mask(text.data() + i);
+    auto window = (std::uint64_t(mask) << 32) | carry;
+    auto ends = window;
+    // Split an n-byte window into overlapping halves until each bit
+    // represents the intersection of n consecutive byte predicates.
+    for (unsigned len = n; len > 1; len -= len / 2) ends &= ends << (len / 2);
+    total += std::popcount((ends & ~(window << n)) >> 32);
+    carry = mask;
+  }
+  size_t run = std::countl_one(carry);
+  for (; i < text.size(); ++i) {
+    run = set.has(static_cast<unsigned char>(text[i])) ? run + 1 : 0;
+    total += run == n;
+  }
   return total;
 }
 
@@ -416,6 +551,37 @@ struct Starts {
     if (i >= s.size()) return View::npos;
     return b < 0 ? sparse_byte(s, i, char(a))
                  : scan_pair<true>(s, i, s.size() - 1, a, b);
+  }
+
+  // Once the marker proves common, filter by a second predicate in
+  // parallel. The supplied interval fits both loads, including a
+  // possible negative displacement to the preceding byte.
+  size_t next_with(View s, size_t i, size_t end, const Bits& set,
+                   int displacement) const {
+    for (; end - i >= 32; i += 32) {
+      auto p = s.data() + i;
+#ifdef REXC_DETAIL_NEON
+      auto match = [&](const char* q) {
+        auto bytes = vld1q_u8(reinterpret_cast<const std::uint8_t*>(q));
+        auto valid = vceqq_u8(bytes, vdupq_n_u8(a));
+        if (b >= 0) valid |= vceqq_u8(bytes, vdupq_n_u8(b));
+        return valid & ByteMask{set}.lanes(q + displacement);
+      };
+      auto lo = match(p), hi = match(p + 16);
+      if (!vmaxvq_u8(lo | hi)) continue;
+      auto mask = ByteMask::pack(lo, hi);
+#else
+      auto mask = ByteMask::equal(p, a);
+      if (b >= 0) mask |= ByteMask::equal(p, b);
+      mask &= ByteMask{set}.mask(p + displacement);
+#endif
+      if (mask) return i + std::countr_zero(mask);
+    }
+    for (; i < end; ++i)
+      if ((s[i] == char(a) || (b >= 0 && s[i] == char(b))) &&
+          set.has(static_cast<unsigned char>(*(s.data() + i + displacement))))
+        return i;
+    return View::npos;
   }
 
 #ifdef REXC_DETAIL_AVX2

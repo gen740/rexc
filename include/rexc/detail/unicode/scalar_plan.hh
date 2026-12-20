@@ -4,10 +4,13 @@
 #include "scalar_chain.hh"
 #include "scalar_choices.hh"
 #include "scalar_columns.hh"
+#include "scalar_gap.hh"
 #include "scalar_interior.hh"
 #include "scalar_keywords.hh"
+#include "scalar_literal.hh"
 #include "scalar_mask.hh"
 #include "scalar_prefix.hh"
+#include "scalar_rows.hh"
 #include "scalar_run.hh"
 #include "scalar_single.hh"
 #include "scalar_words.hh"
@@ -172,6 +175,7 @@ struct Plan {
   bool allow_jit;
   std::optional<bytes::Regex> byte_plan;
   detail::SearchEngine engine;
+  detail::DeferredRows<ScalarRows> rows;
 
   bool whole_run() const {
     return anchored && run.set >= 0 && program.code.size() == 1;
@@ -188,10 +192,12 @@ struct Plan {
 
   std::unique_ptr<Interior> interior;
   std::unique_ptr<ScalarMask> mask;
+  std::unique_ptr<const ScalarLiteral> word_literal;
   std::unique_ptr<ScalarChoices> choices;
   std::unique_ptr<detail::AsciiTags> tags;
   bool anchored = false;
   std::unique_ptr<ScalarChain> chain;
+  std::unique_ptr<const ScalarGap> gap;
   int pairs = -1;
   detail::Prefilter prefilter;
   size_t max_width = View::npos;
@@ -207,6 +213,7 @@ struct Plan {
   int excluded = -1;
   bool non_ascii_tail = false;
   detail::Filter pair;
+  int pair_pc = 0;
   size_t pair_width = 0;
   detail::LineRun lines;
 
@@ -229,32 +236,60 @@ struct Plan {
     return count >= lines.minimum;
   }
 
-  // If every scalar at a position uses the same UTF-8 width, its last
-  // byte has a fixed offset. A bit shared by all simple case variants
-  // can be masked in both SIMD comparisons. Always verify the scalars.
+  // Consecutive scalars with a known encoded width have stable relative
+  // byte offsets. Extract two invariant bytes even when an earlier scalar
+  // has a variable width, or a Unicode fold has more than two variants.
   void select_pair() {
-    size_t offset = 0;
     detail::Filter f;
+    bool folded = false;
+    int region = program.entry;
+    size_t offset = 0;
     for (int pc = program.entry; pc; pc = program.code[pc].b) {
-      auto& values = alphabet.sets[program.code[pc].a].spans;
-      int n = 0, last = -1;
-      for (auto range : values) {
-        if (range.hi - range.lo > 2) return;
-        for (int c = range.lo; c <= range.hi; ++c) {
-          int width = utf8::impl::width(c);
-          if (n && width != n) return;
-          n = width;
-          int byte = (n == 1 ? c : 0x80 | (c & 63)) | 32;
-          if (last != -1 && byte != last) return;
-          last = byte;
+      const auto& spans = alphabet.sets[program.code[pc].a].spans;
+      if (spans.empty()) return;
+      auto n = utf8::impl::width(spans.front().lo);
+      if (n != utf8::impl::width(spans.back().hi)) {
+        f = {};
+        folded = false;
+        region = program.code[pc].b;
+        offset = 0;
+        continue;
+      }
+      if (spans.size() <= 4) {
+        auto encode = [&](unsigned c) {
+          return n == 1 ? c : ScalarBlock::encode(c, n);
+        };
+        auto value = encode(spans.front().lo);
+        unsigned diff = 0;
+        for (auto range : spans) {
+          if (range.hi - range.lo > 3) {
+            diff = ~0u;
+            break;
+          }
+          for (int c = range.lo; c <= range.hi; ++c) diff |= value ^ encode(c);
+        }
+        // A lead byte usually identifies an entire script. Prefer the
+        // final byte, except for a lone embedded multibyte literal.
+        if (!(diff & 0xdf)) {
+          f.add(value & 255, offset + n - 1);
+          folded |= (diff & 32) != 0;
+        }
+        if (!diff && n > 1 && !pair_width) {
+          pair = {int(value >> (8 * (n - 1))), 0, int(value & 255),
+                  size_t(n - 1)};
+          pair_pc = pc;
+          pair_width = n;
         }
       }
-      if (!n) return;
       offset += n;
-      f.add(last, offset - 1);
-      if (f.gap) {
-        f.fold = true;
+      if (f.gap && f.gap >= pair.gap) {
         pair = f;
+        if (folded) {
+          pair.fold = true;
+          pair.byte |= 32;
+          pair.second |= 32;
+        }
+        pair_pc = region;
         pair_width = offset;
       }
     }
@@ -263,16 +298,24 @@ struct Plan {
   detail::Capture fixed(View s, size_t pos) const {
     if (s.size() - pos < pair_width) return {};
     auto last = s.size() - pair_width;
-    while (pos <= last) {
-      pos = pair.next(s, pos, last);
-      if (pos == View::npos) break;
-      auto next = pos;
-      int pc = program.entry;
+    for (size_t i = pos; i <= last; ++i) {
+      i = pair.next(s, i, last);
+      if (i == View::npos) break;
+      auto next = i;
+      int pc = pair_pc;
       while (pc && next < s.size() &&
              alphabet.sets[program.code[pc].a].has(utf8::impl::scalar(s, next)))
         pc = program.code[pc].b;
-      if (!pc) return s.substr(pos, next - pos);
-      ++pos;
+      if (pc) continue;
+      // This kernel is built only for a straight sequence emitted in
+      // reverse order. The verified suffix has a unique predecessor.
+      size_t start = i;
+      for (pc = pair_pc + 1; pc <= program.entry; ++pc) {
+        auto prev = utf8::impl::previous(s, start, pos);
+        if (!alphabet.sets[program.code[pc].a].has(prev.value)) break;
+        start = prev.start;
+      }
+      if (pc > program.entry) return s.substr(start, next - start);
     }
     return {};
   }
@@ -349,9 +392,12 @@ struct Plan {
   }
 
   // All three kernels consume a nonzero, fixed number of scalars.
-  bool fixed_width() const { return mask || pair_width || last_ascii >= 0; }
+  bool fixed_width() const {
+    return mask || word_literal || pair_width || last_ascii >= 0;
+  }
 
   detail::Capture fixed_span(View text, size_t pos) const {
+    if (word_literal) return word_literal->search(text, pos, word);
     if (mask) return mask->search(alphabet, text, pos);
     if (pair_width) return fixed(text, pos);
     return suffix(text, pos);
@@ -440,9 +486,27 @@ struct Plan {
       chain = std::make_unique<ScalarChain>(program, alphabet);
       return;
     }
+    if (facts.captured && facts.anchored && !program.straight) {
+      auto path = ScalarGap::inspect(program, alphabet.mixed, [&](int id) {
+        return Spans(alphabet.sets[id].spans);
+      });
+      if (path.groups) {
+        anchored = true;
+        gap = std::make_unique<ScalarGap>(path);
+        return;
+      }
+    }
     if (ScalarSingle::supports(program, alphabet))
       singles = std::make_unique<ScalarSingle>();
     if (c.has_boundary && padded.build(program, alphabet)) return;
+    if (c.has_boundary && !alphabet.mixed && !facts.captured) {
+      auto literal = ScalarLiteral::build(
+          program, [&](int id) { return Spans(alphabet.sets[id].spans); }, word);
+      if (literal.width) {
+        word_literal = std::make_unique<ScalarLiteral>(literal);
+        return;
+      }
+    }
     if (c.has_boundary) words.build(program, alphabet);
     if (words.minimum) return;
     if (c.has_boundary && program.names.size() > 1) {
@@ -456,13 +520,20 @@ struct Plan {
         if (candidates.collect(program, alphabet, program.entry))
           choices = std::make_unique<ScalarChoices>(std::move(candidates));
       }
-      ScalarPrefix candidate;
-      if (candidate.build(program, alphabet))
-        prefix = std::make_unique<ScalarPrefix>(std::move(candidate));
       Interior scan;
       if (scan.collect(program, alphabet, program.entry))
         interior = std::make_unique<Interior>(std::move(scan));
     }
+    if (!alphabet.mixed && !program.straight && facts.compact &&
+        !facts.anchored && !interior && !choices) {
+      ScalarPrefix candidate;
+      if (candidate.build(c, alphabet))
+        prefix = std::make_unique<ScalarPrefix>(std::move(candidate));
+    }
+    if (prefix && c.line_anchors && !facts.captured &&
+        program.code[program.entry].op == detail::Op::begin &&
+        program.code[program.entry].a && !prefix->batch)
+      prefix->batch = std::make_unique<ScalarBatch>();
     analyze(c);
     if (run.set >= 0) {
       auto& set = alphabet.sets[run.set];

@@ -41,6 +41,15 @@ struct ScalarGraph {
   size_t minimum;
   size_t lanes = 1;
 
+  constexpr Spans intervals(int id) const {
+    return Spans(ranges).subspan(offsets[id], offsets[id + 1] - offsets[id]);
+  }
+
+  constexpr bool accepts(int set, int cp) const {
+    return cp >= 0 &&
+           (cp < 128 ? ascii[set].has(cp) : contains(intervals(set), cp));
+  }
+
   constexpr ScalarGraph(const detail::Program& p, const Alphabet& a)
       : mixed(a.mixed), entry(p.entry), minimum(p.min_bytes) {
     // At one scalar position every consuming instruction can enqueue
@@ -116,10 +125,7 @@ struct ScalarCursor {
     auto& g = graph<P>;
     if constexpr (g.mixed)
       if (g.raw[id]) return g.ascii[id].has(byte);
-    if (value >= 0 && value < 128) return g.ascii[id].has(value);
-    auto lo = g.offsets[id];
-    return value >= 0 &&
-           contains(Spans(g.ranges).subspan(lo, g.offsets[id + 1] - lo), value);
+    return g.accepts(id, value);
   }
 
   constexpr bool boundary(View s, size_t pos) const {

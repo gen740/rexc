@@ -1,5 +1,24 @@
 # Dictionaries and alternatives
 
+## All matching pattern IDs
+
+`rexc::experimental::RegexSet` in `<rexc/experimental/engines.hh>` takes
+a span of byte patterns. Its `matches(text)` returns each matching index
+once in ascending order. For `aba`, the patterns `ab`, `ba`, `ab` return
+`{0, 1, 2}`. Use one instance per worker.
+
+The [set matcher](../../include/rexc/detail/experimental/regex_set.hh)
+combines up to 65,535 instructions. Each accepting instruction identifies
+one pattern. When the lazy cache fills, the current instructions continue
+in a Thompson simulation without a second scan. This experimental API
+reports IDs only.
+
+If every pattern supplies a mandatory prefix, a
+[prefix filter](../../include/rexc/detail/experimental/set_prefix.hh)
+can skip blocks that contain no valid starts. A shared prefix can
+lead to several IDs. The verifier retains every matching ID, including
+duplicates and overlapping matches.
+
 ## Literal dictionaries
 
 Large literal dictionaries use an [ordered trie](../../include/rexc/detail/scan/dictionary.hh).

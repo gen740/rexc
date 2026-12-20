@@ -8,6 +8,8 @@ Usage: bash bench/run.sh COMMAND
 
   quick     Measure date matching, year extraction and compile costs (rexc only)
   planner   Sweep nearby patterns and input sizes (CMake, C++20)
+  edges     Compare Unicode, captures, byte searches and overlapping sets
+  source    Search headers and programs from a pinned Git revision
   check     Prepare Rebar inputs and validate the dynamic adapters
   dynamic   Measure runtime compilation and search on all 310 workloads
   static    Measure C++ compilation and search with rexc and CTRE
@@ -35,13 +37,15 @@ case "$mode" in
       echo "Wrote $out/planner.csv"
     fi
     exit ;;
-  check|dynamic|static|rebar) ;;
+  source|edges|check|dynamic|static|rebar) ;;
   *) usage >&2; exit 2 ;;
 esac
 
 export CXX=${CXX:-clang++}
-python3 -B bench/rebar/suite.py
-python3 -B bench/rebar/full.py prepare
+if [[ $mode != edges && $mode != source ]]; then
+  python3 -B bench/rebar/suite.py
+  python3 -B bench/rebar/full.py prepare
+fi
 mkdir -p build/comparison
 out=build/full/results
 mkdir -p "$out"
@@ -50,6 +54,41 @@ tmp=$(mktemp -d build/bench-run.XXXXXX)
 trap 'rm -rf "$tmp"' EXIT
 nix build --impure --no-link --print-out-paths -f bench/comparison/deps.nix > "$tmp/paths"
 mv "$tmp/paths" build/comparison/paths
+
+if [[ $mode == edges || $mode == source ]]; then
+  out=build/edges
+  pin=(env)
+  if [[ -n ${BENCH_CPU:-} ]]; then pin=(taskset -c "$BENCH_CPU"); fi
+  if [[ $mode == source ]]; then
+    bash bench/rebar/build.sh full
+    mkdir -p "$out"
+    for input in source programs; do
+      "${pin[@]}" python3 -B bench/edges/source.py build/full/compare "$tmp/$input" "$input"
+      mv "$tmp/$input/results.csv" "$out/$input.csv"
+      mv "$tmp/$input/events.csv" "$out/$input-events.csv"
+      echo "Wrote $out/$input.csv and $out/$input-events.csv"
+    done
+    exit
+  fi
+  edge_csv() {
+    local file=$1
+    shift
+    "${pin[@]}" "$@" > "$tmp/$file.csv"
+    mv "$tmp/$file.csv" "$out/$file.csv"
+    echo "Wrote $out/$file.csv"
+  }
+  for suite in edges static bytes sets; do
+    edge_csv "$suite" bash bench/edges/run.sh "$suite"
+    if [[ $suite == edges || $suite == static ]]; then
+      for corpus in text prose records mixed; do
+        edge_csv "$suite-$corpus" "$out/$suite" "$corpus"
+      done
+    elif [[ $suite == bytes ]]; then
+      edge_csv bytes-alternate "$out/bytes" alternate
+    fi
+  done
+  exit
+fi
 
 measure() {
   local file=$1

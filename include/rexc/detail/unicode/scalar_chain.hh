@@ -4,19 +4,6 @@
 
 namespace rexc::unicode::impl {
 
-// Sorted Unicode intervals allow the same disjoint-exit proof as for bytes.
-inline bool disjoint(Spans a, Spans b) {
-  while (!a.empty() && !b.empty()) {
-    if (a.front().hi < b.front().lo)
-      a = a.subspan(1);
-    else if (b.front().hi < a.front().lo)
-      b = b.subspan(1);
-    else
-      return false;
-  }
-  return true;
-}
-
 // A start-anchored chain has no competing starts. Each greedy loop must
 // either end the chain or have a mandatory, disjoint successor. Assertions
 // after a loop could require giving a character back, so reject them.
@@ -28,14 +15,24 @@ struct ScalarChain {
         head.a || p.names.size() < 2 || p.names.size() > detail::inline_slots ||
         p.code.size() > detail::limit)
       return false;
-    for (int pc = head.b; pc; pc = p.code[pc].b) {
+    return deterministic(p, a, head.b);
+  }
+
+  // With a mandatory literal prefix, no unbounded run may cross
+  // another possible start. This bounds the work between candidates.
+  static bool deterministic(const detail::Program& p, const Alphabet& a,
+                            int entry, int marker = -1) {
+    using detail::Op;
+    for (int pc = entry; pc; pc = p.code[pc].b) {
       auto n = p.code[pc];
+      if (marker >= 0 && n.op == Op::boundary) return false;
       if (n.op == Op::byte || n.op == Op::save || n.op == Op::boundary ||
           n.op == Op::end)
         continue;
       if (n.op != Op::alt) return false;
       auto body = p.code[n.a];
       if (body.op != Op::byte || body.b != pc) return false;
+      if (marker >= 0 && a.sets[body.a].has(marker)) return false;
       int next = n.b;
       while (p.code[next].op == Op::save) next = p.code[next].b;
       if (!next) continue;
@@ -86,11 +83,11 @@ struct ScalarChain {
     return (v - 0x0101010101010101ULL) & ~v & 0x8080808080808080ULL;
   }
 
-  ScalarChain(const detail::Program& p, const Alphabet& a)
+  ScalarChain(const detail::Program& p, const Alphabet& a, int entry = -1)
       : pages(a.sets.size()) {
     using detail::Op;
     for (size_t i = 1; i < p.names.size(); ++i) named |= p.names[i].length != 0;
-    for (int pc = p.code[p.entry].b; pc;) {
+    for (int pc = entry < 0 ? p.code[p.entry].b : entry; pc;) {
       auto n = p.code[pc];
       if (n.op != Op::byte && n.op != Op::alt) {
         actions.push_back({n.op, n.a});
@@ -190,12 +187,21 @@ struct ScalarChain {
     return utf8::impl::scalar(s, pos);
   }
 
-  bool match(const Alphabet& a, View s, bool full, detail::Capture* out) const {
+  template <bool Indexed = false>
+  bool match(const Alphabet& a, View s, bool full, detail::Capture* out,
+             const ScalarIndex* indexes = nullptr) const {
+    size_t pos = 0;
+    return consume<Indexed>(a, s, pos, full, out, indexes);
+  }
+
+  template <bool Indexed>
+  bool consume(const Alphabet& a, View s, size_t& pos, bool full,
+               detail::Capture* out, const ScalarIndex* indexes) const {
     using detail::Op;
-    size_t pos = 0, begin[detail::inline_slots]{};
+    size_t begin[detail::inline_slots]{};
 
     for (auto& action : actions) {
-      if (action.op == Op::save) {
+      if (!Indexed && action.op == Op::save) {
         if (!out) continue;
         auto i = action.id / 2;
         if (action.id & 1)
@@ -204,7 +210,7 @@ struct ScalarChain {
           begin[i] = pos;
       } else if (action.op == Op::end) {
         if (pos != s.size() && (!action.id || s[pos] != '\n')) return false;
-      } else if (action.op == Op::boundary) {
+      } else if (!Indexed && action.op == Op::boundary) {
         int left = pos ? utf8::impl::previous(s, pos).value : -1;
         auto next = pos;
         int right = pos < s.size() ? read(s, next) : -1;
@@ -221,7 +227,7 @@ struct ScalarChain {
             ++pos;
           if (pos - first < required) return false;
 
-          if (out && action.capture)
+          if (!Indexed && out && action.capture)
             out[action.capture] = s.substr(first, pos - first);
           continue;
         }
@@ -235,7 +241,7 @@ struct ScalarChain {
             required -= 8;
           }
           if (!required) {
-            if (out && action.capture)
+            if (!Indexed && out && action.capture)
               out[action.capture] = s.substr(first, pos - first);
             continue;
           }
@@ -283,8 +289,9 @@ struct ScalarChain {
           }
           size_t next = pos;
           int c = read(s, next);
-          bool accepts = c >= 0 && (c < 2048 ? (page[c / 64] >> (c % 64)) & 1
-                                             : a.sets[id].has(c));
+          bool accepts = c >= 0 && (c < 2048  ? (page[c / 64] >> (c % 64)) & 1
+                                    : Indexed ? indexes[id].has(c)
+                                              : a.sets[id].has(c));
           if (!accepts) {
             if (required) return false;
             break;
@@ -293,7 +300,7 @@ struct ScalarChain {
 
           if (required) --required;
         } while (loop || required);
-        if (out && action.capture)
+        if (!Indexed && out && action.capture)
           out[action.capture] = s.substr(first, pos - first);
       }
     }

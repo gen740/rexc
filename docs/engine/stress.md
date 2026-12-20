@@ -28,13 +28,10 @@ to find that boundary. A class missing one byte uses a byte search.
 ## Boolean verification
 
 For a Boolean full match, the [DFA runner](../../include/rexc/detail/engine/run.hh)
-can skip repeated bytes as soon as it verifies a uniform 16-byte prefix.
-It still follows each transition until a byte returns the DFA to the
-same state. If that happens inside the prefix, all remaining bytes in
-the prefix leave the state unchanged. The runner uses byte 15 as the
-reference for byte 16 (zero-based), compares subsequent bytes in 32-byte
-blocks and checks the tail one byte at a time. Normal transitions resume
-at the first difference. Later runs need their own verification.
+samples the prefix and middle for a possible period of one to 16 bytes.
+It can skip copies only after one complete period returns to the same
+state. Each skipped byte is verified. NEON and AVX2 compare 128 bytes
+at a time on uniform runs. Normal transitions handle any partial tail.
 
 For example, the `split_tags` workload
 at *n* = 64 contains 65 copies of `a` and a final `b`. The old 96-byte
@@ -58,14 +55,14 @@ subjects cannot wrap a narrow counter.
 ## Repeated input
 
 For full matches with captures and at least eight bytes, the ordered runner
-can advance across identical bytes or a two-byte cycle. The pending instructions
+can advance across identical bytes or cycles up to 16 bytes. The pending instructions
 must repeat in exactly the same order. Each new offset is either copied
 from a fixed earlier slot or set to the current input position. If two
 successive cycles increment exactly the same slots by the period and leave
 all others unchanged, repeating the cycle preserves those increments.
-For alternating input a snapshot keeps the previous pair's ordered threads
+For periodic input a snapshot keeps the previous cycle's ordered threads
 and offsets. Comparing overlapping 32-byte windows verifies the actual
-input. A partial final pair goes through normal transitions.
+input. A partial final cycle goes through normal transitions.
 The runner updates up to 64 live slots once for the rest of the run.
 It still visits the boundary normally. Inputs without this regularity
 keep per-byte execution. See the [stress protocol](../../bench/pressure/README.md).

@@ -2,6 +2,7 @@
 #include "../compiler/compiler.hh"
 #include "../engine/run.hh"
 #include "delimited.hh"
+#include "word_runs.hh"
 
 namespace rexc::detail {
 
@@ -17,9 +18,13 @@ struct EdgeScan {
     word_suffix,
     between_words,
     word_run,
+    word_class,
     enclosed,
     separated,
     records,
+    field_chain,
+    final_run,
+    escaped,
     fallback_run
   };
 
@@ -105,6 +110,130 @@ struct EdgeScan {
     return {};
   }
 
+  // Both boundaries force the entire ASCII word to match. Any
+  // nonempty interval of repetitions of a word subset can therefore
+  // use the same word iterator, independent of greedy/lazy ordering.
+  constexpr bool word_bounds(const auto& p, int pc) {
+    ClassRepeat run(p, pc);
+    if (run.set < 0) return false;
+    auto end = p.code[run.next];
+    if (end.op != Op::boundary || end.b) return false;
+    const auto& set = p.sets[run.set];
+    for (int i = 0; i < 4; ++i)
+      if (set.words[i] & ~word_bytes.words[i]) return false;
+    kind =
+        run.maximum == View::npos && set == word_bytes ? word_run : word_class;
+    length = run.minimum;
+    upper = run.maximum;
+    head = run.set;
+    return true;
+  }
+
+  bool each_word(const auto& p, View s, auto emit) const {
+    const auto& set = p.sets[head];
+    return WordRuns::each(s, length, [&](size_t begin, size_t len) {
+      if (len > upper) return false;
+      for (size_t i = begin; i < begin + len; ++i)
+        if (!set.has(static_cast<unsigned char>(s[i]))) return false;
+      return emit(begin, len);
+    });
+  }
+
+  // H T* (literal F+)+. A disjoint separator fixes both cuts.
+  // Prove the mandatory and repeated copies have the same predicates.
+  constexpr bool chain(const auto& p, int pc) {
+    auto first = p.code[pc];
+    int rest = Delimited::star(p, first.b);
+    if (rest < 0) return false;
+    for (int k = 0; k < 4; ++k)
+      if (p.sets[first.a].words[k] & ~p.sets[rest].words[k]) return false;
+    pc = p.code[first.b].b;
+    int start = pc;
+    unsigned width = 0;
+    while (p.code[pc].op == Op::byte && Candidate::plus(p, pc) < 0) {
+      Interval r(p.sets[p.code[pc].a]);
+      if (r.lo != r.hi || width == sizeof(marker)) return false;
+      marker[width++] = char(r.lo);
+      pc = p.code[pc].b;
+    }
+    auto split = Candidate::plus(p, pc);
+    if (!width || split <= 0) return false;
+    auto loop = p.code[split];
+    if (loop.op != Op::alt || loop.b || loop.a <= split) return false;
+    int repeat = loop.a;
+    while (start != pc) {
+      auto n = p.code[repeat];
+      if (n.op != Op::byte || n.a != p.code[start].a) return false;
+      start = p.code[start].b;
+      repeat = n.b;
+    }
+    int field = p.code[pc].a;
+    auto key = static_cast<unsigned char>(marker[0]);
+    if (p.code[repeat].a != field || Candidate::plus(p, repeat) != split ||
+        p.sets[rest].has(key) || p.sets[field].has(key))
+      return false;
+    head = first.a;
+    tail = rest;
+    fallback = field;
+    length = width;
+    kind = field_chain;
+    return true;
+  }
+
+  Capture chain_search(const auto& p, View s, size_t start) const {
+    View separator(marker, length);
+    auto in = [&](int set, size_t i) {
+      return p.sets[set].has(static_cast<unsigned char>(s[i]));
+    };
+    if (s.size() - start < length + 2) return {};
+    for (size_t i = start + 1; i < s.size(); ++i) {
+      i = s.find(marker[0], i);
+      if (i == View::npos || s.size() - i <= length) break;
+      if (!s.substr(i).starts_with(separator) || !in(fallback, i + length))
+        continue;
+      // No two separators can rewind through the same run.
+      auto begin = i;
+      while (begin > start && in(tail, begin - 1)) --begin;
+      while (begin < i && !in(head, begin)) ++begin;
+      if (begin == i) continue;
+      auto end = i;
+      do {
+        end += length + 1;
+        while (end < s.size() && in(fallback, end)) ++end;
+      } while (s.size() - end > length && s.substr(end).starts_with(separator) &&
+               in(fallback, end + length));
+      return s.substr(begin, end - begin);
+    }
+    return {};
+  }
+
+  // A repeated pair of disjoint one- and two-byte alternatives. Both
+  // delimiters must be the same byte and cannot start either body arm.
+  constexpr bool escape_loop(const auto& p, int pc) {
+    auto first = p.code[pc], loop = p.code[first.b];
+    if (loop.op != Op::alt) return false;
+    auto arms = p.code[loop.a], last = p.code[loop.b];
+    if (arms.op != Op::alt || last.op != Op::byte || last.b || first.a != last.a)
+      return false;
+    Interval quote(p.sets[first.a]);
+    if (quote.lo < 0 || quote.lo != quote.hi) return false;
+    auto plain = p.code[arms.a], escape = p.code[arms.b];
+    if (plain.b != first.b) std::swap(plain, escape);
+    if (plain.op != Op::byte || plain.b != first.b || escape.op != Op::byte)
+      return false;
+    auto next = p.code[escape.b];
+    if (next.op != Op::byte || next.b != first.b ||
+        p.sets[plain.a].has(quote.lo) || p.sets[escape.a].has(quote.lo) ||
+        !Candidate::disjoint(p.sets[plain.a], p.sets[escape.a]))
+      return false;
+    head = quote.lo;
+    tail = plain.a;
+    fallback = escape.a;
+    lower = next.a;
+    kind = escaped;
+    return true;
+  }
+
   constexpr void build(const auto& p) {
     if (p.names.size() != 1) return;
     int pc = p.entry;
@@ -120,6 +249,16 @@ struct EdgeScan {
     // later start as well.
     auto open = p.code[pc];
     if (open.op == Op::byte) {
+      if (chain(p, pc) || escape_loop(p, pc)) return;
+      auto finish = Candidate::plus(p, pc);
+      if (finish > 0) {
+        auto end = p.code[finish];
+        if (end.op == Op::end && !end.a && !end.b) {
+          head = open.a;
+          kind = final_run;
+          return;
+        }
+      }
       auto loop = open.b;
       if (p.code[loop].op == Op::byte) {
         auto first = p.code[loop];
@@ -179,29 +318,25 @@ struct EdgeScan {
     bool boundary = p.code[pc].op == Op::boundary;
     if (boundary) {
       pc = p.code[pc].b;
-      auto first = pc;
-      size_t minimum = 0;
-      while (p.code[first].op == Op::byte &&
-             p.sets[p.code[first].a] == word_bytes) {
-        ++minimum;
-        first = p.code[first].b;
-      }
-      int body = Delimited::star(p, first);
-      if (body >= 0 && p.sets[body] == word_bytes) {
-        auto end = p.code[p.code[first].b];
-        if (minimum && end.op == Op::boundary && !end.b) {
-          kind = word_run;
-          length = minimum;
-          head = body;
-          return;
-        }
-      }
+      if (word_bounds(p, pc)) return;
       int next = Candidate::plus(p, pc);
-      if (next < 0 || p.sets[p.code[pc].a] != word_bytes) return;
-      head = p.code[pc].a;
+      if (next < 0) {
+        auto first = p.code[pc];
+        if (first.op != Op::byte) return;
+        head = Delimited::star(p, first.b);
+        if (head < 0 || p.sets[head] != word_bytes) return;
+        for (int k = 0; k < 4; ++k)
+          if (p.sets[first.a].words[k] & ~word_bytes.words[k]) return;
+        fallback = first.a;
+        next = p.code[first.b].b;
+      } else {
+        if (p.sets[p.code[pc].a] != word_bytes) return;
+        head = p.code[pc].a;
+      }
       pc = next;
       next = Candidate::plus(p, pc);
       if (next >= 0) {
+        if (fallback >= 0) return;
         tail = p.code[pc].a;
         if (!Candidate::disjoint(p.sets[head], p.sets[tail])) return;
         pc = next;
@@ -266,7 +401,9 @@ struct EdgeScan {
   // sufficient for a full match or a prefix match as well.
   bool complete() const {
     return kind == fixed || kind == inner || kind == word_run ||
-           kind == anchored || kind == word_suffix || kind == between_words;
+           kind == word_class || kind == anchored || kind == word_suffix ||
+           kind == between_words || kind == field_chain || kind == final_run ||
+           kind == escaped;
   }
 
   Capture greedy(const auto& p, View s, size_t start, size_t& resume) const {
@@ -292,6 +429,35 @@ struct EdgeScan {
   }
 
   Capture search(const auto& p, View s, size_t start) const {
+    if (kind == field_chain) return chain_search(p, s, start);
+    if (kind == escaped) {
+      while ((start = s.find(char(head), start)) != View::npos) {
+        auto i = start + 1;
+        while (i < s.size()) {
+          auto c = static_cast<unsigned char>(s[i]);
+          if (c == head) return s.substr(start, i + 1 - start);
+          if (p.sets[tail].has(c))
+            ++i;
+          else if (p.sets[fallback].has(c) && i + 1 < s.size() &&
+                   p.sets[lower].has(static_cast<unsigned char>(s[i + 1])))
+            i += 2;
+          else
+            break;
+        }
+        // Opening at any escaped delimiter would resume in the very
+        // same state after it, so that attempt would also fail here.
+        if (i == s.size()) break;
+        start = i + 1;
+      }
+      return {};
+    }
+    if (kind == final_run) {
+      auto pos = s.size();
+      while (pos > start &&
+             p.sets[head].has(static_cast<unsigned char>(s[pos - 1])))
+        --pos;
+      return pos < s.size() ? Capture(s.substr(pos)) : Capture{};
+    }
     if (kind == enclosed) {
       while ((start = s.find(char(head), start)) != View::npos) {
         auto end = s.find(char(tail), start + 1);
@@ -310,6 +476,17 @@ struct EdgeScan {
     if (kind == fallback_run) {
       size_t resume = start;
       return greedy(p, s, start, resume);
+    }
+    if (kind == word_class) {
+      if (start && word(static_cast<unsigned char>(s[start - 1])))
+        while (start < s.size() && word(static_cast<unsigned char>(s[start])))
+          ++start;
+      Capture result;
+      each_word(p, s.substr(start), [&](size_t i, size_t n) {
+        result = s.substr(start + i, n);
+        return true;
+      });
+      return result;
     }
     if (kind == word_run) {
       auto member = [&](size_t i) {
@@ -363,6 +540,7 @@ struct EdgeScan {
       while (a > start && in(head, a - 1)) --a;
       if ((kind == word_suffix || kind == between_words) && a && in(head, a - 1))
         continue;
+      if (kind == word_suffix && fallback >= 0 && !in(fallback, a)) continue;
       if (kind == inner)
         while (b < s.size() && in(tail, b)) ++b;
       return s.substr(a, b - a);

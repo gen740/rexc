@@ -11,7 +11,7 @@ namespace rexc::detail {
 // triple scanners. Only a plain, unanchored literal needs the full search.
 struct DirectLiteral {
   char bytes[Direct::capacity]{};
-  bool periodic = false;
+  bool periodic = false, rare = false;
 #ifdef REXC_DETAIL_AVX2
   int prefix_band = -1;
 
@@ -36,6 +36,118 @@ struct DirectLiteral {
 #endif
 
 #if defined(REXC_DETAIL_AVX2) || defined(REXC_DETAIL_NEON)
+  // Test 32 possible starts. The caller leaves n-1 bytes of lookahead.
+  // These masks are exact for short literals and serve as an interior
+  // fingerprint for longer ones when a pair has too many false hits.
+  static unsigned candidates(const char* text, const char* needle, size_t n,
+                             unsigned char fold = 0) {
+#ifdef REXC_DETAIL_NEON
+    auto half = [&](const char* base) {
+      auto eq = [&](size_t j) {
+        auto v = vld1q_u8(reinterpret_cast<const std::uint8_t*>(base + j));
+        return vceqq_u8(vorrq_u8(v, vdupq_n_u8(fold)), vdupq_n_u8(needle[j]));
+      };
+      auto bits = vandq_u8(eq(0), eq(1));
+      for (size_t i = 2; i < n; ++i) bits = vandq_u8(bits, eq(i));
+      return bits;
+    };
+    return ByteMask::pack(half(text), half(text + 16));
+#else
+    auto eq = [&](size_t j) {
+      auto v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(text + j));
+      return _mm256_cmpeq_epi8(_mm256_or_si256(v, _mm256_set1_epi8(fold)),
+                               _mm256_set1_epi8(needle[j]));
+    };
+    auto bits = _mm256_and_si256(eq(0), eq(1));
+    for (size_t i = 2; i < n; ++i) bits = _mm256_and_si256(bits, eq(i));
+    return unsigned(_mm256_movemask_epi8(bits));
+#endif
+  }
+
+  // Once false hits cluster, move the fingerprint over the first
+  // mismatching byte. A block can contain several overlapping matches.
+  [[gnu::noinline]] static Capture refine(View s, size_t rejected, View word) {
+    auto actual = s.substr(rejected, word.size());
+    auto j =
+        size_t(std::mismatch(word.begin(), word.end(), actual.begin()).first -
+               word.begin());
+    if (j == word.size()) return actual;
+    const auto pivot = std::min(j ? j - 1 : 0, word.size() - 4);
+    auto end = s.size() - word.size() + 1;
+    auto pos = sparse_byte(s.substr(j, end), rejected + 1, word[j]);
+    if (pos == View::npos) return {};
+    for (; end - pos >= 32; pos += 32) {
+      auto bits = candidates(s.data() + pos + pivot, word.data() + pivot, 4);
+      for (; bits; bits &= bits - 1) {
+        auto i = pos + std::countr_zero(bits);
+        if (s.substr(i, word.size()) == word) return s.substr(i, word.size());
+      }
+    }
+    for (; pos < end; ++pos)
+      if (s.substr(pos, word.size()) == word) return s.substr(pos, word.size());
+    return {};
+  }
+
+  // A short sample avoids replacing the sparse pair scanner on long
+  // inputs with few hits. Count lanes directly unless the word can
+  // overlap itself. Then consume matching lanes in left-to-right order.
+  std::optional<size_t> dense_count(View s, size_t n, bool folded) const {
+    if (n < 2 || n > 8 || s.size() < 256) return {};
+    const auto fold = folded ? 32 : 0;
+    auto block = [&](size_t i) {
+      return candidates(s.data() + i, bytes, n, fold);
+    };
+    auto samples = std::popcount(block(0)) + std::popcount(block(32)) +
+                   std::popcount(block(64)) + std::popcount(block(96));
+    if (!samples ||
+        (samples == 1 && !(block(128) | block(160) | block(192) | block(216))))
+      return {};
+    // A repeated title or header says little about density in the
+    // rest of a large input. Probe disjoint interior windows before
+    // paying for an exact comparison at every possible start.
+    if (s.size() >= 4096) {
+      auto step = s.size() / 4;
+      auto populated = [&](size_t i) {
+        return block(i) | block(i + 32) | block(i + 64) | block(i + 96);
+      };
+      if (!populated(step) && !populated(2 * step) && !populated(3 * step))
+        return {};
+    }
+    View word(bytes, n);
+    bool overlap = false;
+    for (size_t i = 1; i < n; ++i)
+      overlap |= word.substr(i) == word.substr(0, n - i);
+    size_t total = 0, pos = 0, skip = 0;
+    auto end = s.size() - n + 1;
+    for (; end - pos >= 32; pos += 32) {
+      auto bits = block(pos);
+      if (!overlap) {
+        total += std::popcount(bits);
+      } else if (~bits == 0u) {
+        auto hits = (32 - skip + n - 1) / n;
+        total += hits;
+        skip += hits * n;
+        skip -= 32;
+      } else {
+        bits &= ~0u << skip;
+        size_t next = 0;
+        while (bits) {
+          ++total;
+          next = std::countr_zero(bits) + n;
+          bits &= std::uint32_t(~std::uint64_t{0} << next);
+        }
+        skip = next > 32 ? next - 32 : 0;
+      }
+    }
+    for (pos += skip; pos < end;) {
+      size_t j = 0;
+      while (j < n && (s[pos + j] | fold) == word[j]) ++j;
+      total += j == n;
+      pos += j == n ? n : 1;
+    }
+    return total;
+  }
+
   // X+ Y+ literal optionally followed by Y+ X+. Each boundary is
   // determined by disjoint classes. A rejected suffix cannot hide a
   // later match, so resume at the next literal, including overlaps.
@@ -45,8 +157,8 @@ struct DirectLiteral {
   bool build_context(const Program& program, const Sequence& sequence,
                      unsigned char* classes) {
     auto c = sequence.candidate;
-    if (!sequence.valid || program.names.size() != 1 || c.second < 0 ||
-        c.byte < 0)
+    if (!sequence.valid || sequence.boundary || program.names.size() != 1 ||
+        c.second < 0 || c.byte < 0)
       return false;
     int second = Candidate::plus(program, program.entry);
     int pc = Candidate::plus(program, second);
@@ -132,6 +244,25 @@ struct DirectLiteral {
   ScanKind prepare(const Direct& direct, Filter& filter, size_t slots) {
     if (!direct.length || direct.begin || direct.end || direct.run || slots != 1)
       return ScanKind::general;
+    // Repeated delimiters are poor keys in paths and structured text.
+    // Take the outer pair of the final delimited word instead.
+    if (filter.gap >= 4 && word(filter.byte) && !word(filter.second)) {
+      const auto end = filter.offset + filter.gap;
+      size_t at = end;
+      while (at > filter.offset + 1) {
+        auto r = direct.ranges[--at];
+        if (r.lo != r.hi || !word(r.lo)) break;
+      }
+      auto left = direct.ranges[at];
+      if (end - at >= 3 && left.lo == left.hi && left.lo == filter.second) {
+        filter = {direct.ranges[at + 1].lo,
+                  at + 1,
+                  direct.ranges[end - 1].lo,
+                  end - at - 2,
+                  false,
+                  direct.ranges[at + 2].lo};
+      }
+    }
     for (size_t i = 0; i < direct.length; ++i) {
       auto r = direct.ranges[i];
       if (r.lo != r.hi) return ScanKind::general;
@@ -139,6 +270,7 @@ struct DirectLiteral {
     }
     auto kind = ScanKind::plain;
     filter.prefer_rare(View(bytes, direct.length));
+    rare = direct.length >= 4 && unsigned(letter_rank(bytes[0])) < 4;
     periodic = direct.length >= 7 && bytes[0] != bytes[1] &&
                std::equal(bytes, bytes + 5, bytes + 2);
 #if defined(REXC_DETAIL_AVX2)
@@ -202,6 +334,12 @@ struct DirectLiteral {
     }
     auto last = s.size() - n;
     View needle(literal, n);
+#ifdef REXC_DETAIL_NEON
+    if (rare && last - start >= 512) {
+      start = sparse_byte(s.substr(0, last + 1), start, literal[0]);
+      if (start == View::npos) return {};
+    }
+#endif
     if (periodic && last - start >= 63 && literal[0] >= 'A' &&
         literal[0] <= 'Z') {
       // Continue with a single byte while probes are sparse. Dense
@@ -287,6 +425,7 @@ struct DirectLiteral {
       }
     }
 #endif
+    [[maybe_unused]] size_t previous = View::npos;
     for (; start <= last; ++start) {
       start = filter.next(s, start, last);
       if (start == View::npos) break;
@@ -297,6 +436,12 @@ struct DirectLiteral {
           return candidate;
       } else if (candidate == needle)
         return candidate;
+#if defined(REXC_DETAIL_AVX2) || defined(REXC_DETAIL_NEON)
+      if (n >= 4 && previous != View::npos && start - previous < 64 &&
+          last - start >= 64)
+        return refine(s, start, needle);
+      previous = start;
+#endif
     }
     return {};
   }

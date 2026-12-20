@@ -4,15 +4,18 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <variant>
 
 #include "../engine/capture_chain.hh"
 #include "../engine/large.hh"
 #include "../engine/one_pass.hh"
 #include "../engine/run.hh"
 #include "../engine/span.hh"
+#include "../engine/tagged_rows.hh"
 #include "../jit/hot.hh"
 #include "../jit/jit.hh"
 #include "../jit/tagged.hh"
+#include "../scan/byte_witness.hh"
 #include "../scan/direct_literal.hh"
 #include "../scan/edge_scan.hh"
 #include "../scan/fixed_pair.hh"
@@ -30,6 +33,7 @@ struct Compiled : Bounds {
   enum class Probe : unsigned char {
     simple,
     direct,
+    sparse_column,
     separator,
     branch,
     ordered,
@@ -53,6 +57,7 @@ struct Compiled : Bounds {
     dictionary,
     short_literal,
     short_class,
+    leading_run,
     required,
     branch,
     fixed,
@@ -130,6 +135,76 @@ struct Compiled : Bounds {
   int initial = -1;
   SearchEngine engine;
   Prefilter prefilter;
+  // Full matches and simple scans do not need the interior guard.
+  // Publish it once on the first general search across regex copies.
+  mutable std::once_flag witness_ready;
+  // Literal alternatives own the scan outright. Their search never
+  // needs the general witness, so reuse the same inline storage.
+  mutable std::variant<std::monostate, Alternatives, ByteWitness> filter_plan;
+  bool use_witness = false;
+  bool early_prefix = false, word_prefix = false;
+  bool guard_heads = false;
+  int short_guard = -1;
+
+  const Alternatives& alternatives() const {
+    assert(scan == ScanKind::choices);
+    return std::get<Alternatives>(filter_plan);
+  }
+
+  const ByteWitness& witness_plan() const {
+    assert(scan != ScanKind::choices);
+    std::call_once(witness_ready,
+                   [&] { filter_plan.emplace<ByteWitness>().build(program); });
+    return std::get<ByteWitness>(filter_plan);
+  }
+
+  size_t candidate(View text, bool existence) const {
+    if (!use_witness) return 0;
+    if (text.size() < 256) {
+      if (!guard_heads) return 0;
+      if (short_guard >= 0 && text.find(char(short_guard)) == View::npos)
+        return View::npos;
+      auto start = guard(text, 0);
+      if (!existence || start == View::npos) return start;
+      const auto& plan = std::get<ByteWitness>(filter_plan);
+      if (plan.continuation.overlaps && plan.continuation.count &&
+          !plan.continuation.has_exit(text, start))
+        return View::npos;
+      if (plan.heads.pairs.gap && plan.byte >= 0 &&
+          text.find(char(plan.byte), start) == View::npos)
+        return View::npos;
+      return start;
+    }
+    return witness_plan().candidate(program, text, existence);
+  }
+
+  size_t guard(View text, size_t pos) const {
+    const auto& plan = witness_plan();
+    if (plan.skip) return plan.restart(program, text, pos);
+    if (plan.heads.pairs.gap) return plan.heads.next(program, text, pos);
+    return pos;
+  }
+
+  // Compact programs can still require a priority-aware search even
+  // when no captures will be read. Share its rows across long queries.
+  mutable std::once_flag counter_ready;
+  mutable std::unique_ptr<CountDfa> counter;
+
+  template <CountDfa::Query query>
+  std::optional<size_t> count_rows(View text, size_t pos) const {
+    if (program.code.empty() || pos > text.size() || text.size() - pos < 256)
+      return {};
+    const auto& plan = witness_plan();
+    if (!large)
+      std::call_once(counter_ready,
+                     [&] { counter = std::make_unique<CountDfa>(); });
+    auto& rows = large ? large->counter : *counter;
+    return rows.count<query>(
+        program, text, [&](int id, int c) { return program.sets[id].has(c); },
+        pos, [&](size_t start) { return plan.restart(program, text, start); },
+        plan.sparse(program));
+  }
+
   std::unique_ptr<OnePass> one_pass;
   std::unique_ptr<FixedPair> fixed_pair;
 
@@ -288,7 +363,7 @@ struct Compiled : Bounds {
           return fixed_pair->search(program, classes, s.substr(start));
         return engine.get<KeyChoices>()->search(program, s, start);
       case ScanKind::choices: {
-        auto hit = alternatives.search(s, start);
+        auto hit = alternatives().search(s, start);
         if (hit.empty()) return {};
         return hit;
       }
@@ -347,7 +422,6 @@ struct Compiled : Bounds {
                           scan == ScanKind::frequent_triple);
   }
 
-  Alternatives alternatives;
   ClassRun run;
   Window window;
   Delimited delimited;
@@ -362,6 +436,48 @@ struct Compiled : Bounds {
   std::unique_ptr<HotLoops> hot;
   bool verify_fixed = false;
   std::unique_ptr<const SpanPlan> spans;
+  std::unique_ptr<const SpanPlan::Cycle> literal_cycle;
+  DeferredRows<ByteRows> capture_rows;
+
+  bool untagged_count() const {
+    if (probe != Probe::general || !program.min_bytes || program.straight ||
+        program.code.empty() || program.code.size() > limit)
+      return false;
+    if (!engine.needs_entry()) return !engine.get<TokenDfa>();
+    if ((!tagged && !(sequence.valid && sequence.grouped)) ||
+        sequence.candidate.byte >= 0)
+      return false;
+    auto first = program.code[program.entry];
+    if (first.op != Op::byte) return false;
+    auto second = program.code[first.b];
+    return second.op == Op::alt || second.op == Op::lazy;
+  }
+
+  // The ordered rows may also settle a Boolean search. Keep the same
+  // eligibility checks for both callers. DeferredRows validates program
+  // size, nullable exits and the number of live capture registers.
+  bool row_match(View s, Mode mode, size_t start, Capture* out) const {
+    // A branch filter or a shared prefix can skip directly to each
+    // candidate. Running tagged rows first would walk all intervening
+    // bytes again on every range increment.
+    if (mode == Mode::search && (probe == Probe::branch ||
+                                 probe == Probe::choice || prefilter.prefix))
+      return false;
+    // A recipe for a complete span cannot settle an unanchored
+    // candidate. Keep the ordered capture path available in that mode.
+    bool whole = mode == Mode::full;
+    return program.names.size() > 1 && s.size() - start >= 512 &&
+           (!one_pass || one_pass->speculative ||
+            (!whole && !one_pass->anchored)) &&
+           (!whole || !spans) && !sequence.valid && !tagged &&
+           capture_rows.run(program, s, mode, start, out);
+  }
+
+  std::optional<bool> row_probe(View s, size_t start) const {
+    Capture out[inline_slots];
+    if (row_match(s, Mode::search, start, out)) return bool(out[0]);
+    return {};
+  }
 
   [[gnu::noinline]] void simulate(View s, Mode mode, size_t start, Capture* out,
                                   std::vector<size_t>* reuse) const {
@@ -396,10 +512,11 @@ struct Compiled : Bounds {
 
   // Generated code and lookup tables are immutable. Only the caller owns
   // capture offsets. On budget exhaustion resume at the next untried start.
-  bool tagged_match(View s, Mode mode, size_t& start, Capture* out) const {
+  template <bool Groups = true>
+  bool tagged_match(View s, Mode mode, size_t& start, Capture* out,
+                    size_t& budget) const {
     if (start > s.size()) return true;
     size_t tags[inline_tags];
-    size_t budget = s.size() - start;
     while (start <= s.size()) {
       if (mode == Mode::search) {
         start = sequence.locate(program, s, start);
@@ -407,7 +524,7 @@ struct Compiled : Bounds {
       }
       if (tagged->k(s.substr(start), tagged->tables, tags)) {
         if (mode == Mode::full && tags[1] != s.size()) return true;
-        for (size_t i = 0; i < program.names.size(); ++i)
+        for (size_t i = 0; i < (Groups ? program.names.size() : 1); ++i)
           out[i] = s.substr(start + tags[2 * i], tags[2 * i + 1] - tags[2 * i]);
         return true;
       }
@@ -442,10 +559,9 @@ struct Compiled : Bounds {
     if (s.size() < 5 || s.size() > limit || s.find('|') == View::npos)
       return false;
     auto separators = std::count(s.begin(), s.end(), '|');
-    if (separators < 2 ||
-        size_t(separators) >= std::size(alternatives.filter.offsets))
+    if (separators < 2 || size_t(separators) >= Alternatives::buckets)
       return false;
-    Alternatives plan;
+    auto& plan = filter_plan.emplace<Alternatives>();
     size_t minimum = View::npos;
     if (!Dictionary::literals(s, [&](View part) {
           size_t first = plan.used;
@@ -456,7 +572,6 @@ struct Compiled : Bounds {
         }))
       return false;
     plan.prepare();
-    alternatives = plan;
     scan = ScanKind::choices;
     program.min_bytes = minimum;
     return true;
@@ -467,6 +582,42 @@ struct Compiled : Bounds {
     if (edge.kind == EdgeScan::records && scan == ScanKind::edge)
       edge.classify(program, classes);
     probe = select_probe();
+    // Ordered capture searches already seek the common literal before
+    // verifying a candidate. A second, weaker byte filter can scan the
+    // entire gap to the first match before the prefix scan even starts.
+    const bool seeks_prefix = prefilter.prefix && program.names.size() > 1;
+    use_witness = ((probe == Probe::general &&
+                    (engine.empty() || engine.get<Keywords>())) ||
+                   (probe == Probe::ordered && !seeks_prefix)) &&
+                  !program.straight && program.min_bytes &&
+                  !program.code.empty() && program.code.size() <= limit;
+    if (use_witness) {
+      auto head = program.code[program.entry];
+      if (head.op == Op::begin && !head.a) {
+        auto n = program.code[head.b];
+        if (n.op == Op::byte) {
+          Interval r(program.sets[n.a]);
+          if (r.lo == r.hi) {
+            anchored_width = program.min_bytes;
+            initial = r.lo;
+          }
+        }
+      }
+      // An initial literal shared across both arms lets short misses
+      // avoid constructing or consulting the general witness.
+      auto first = head.op == Op::boundary ? program.code[head.b] : head;
+      if (first.op == Op::alt) {
+        auto a = program.code[first.a], b = program.code[first.b];
+        if (a.op == Op::byte && b.op == Op::byte && a.a == b.a) first = a;
+      }
+      if (first.op == Op::byte) {
+        Interval r(program.sets[first.a]);
+        if (r.lo == r.hi) short_guard = r.lo;
+      }
+      guard_heads = head.op == Op::boundary || head.op == Op::save ||
+                    head.op == Op::alt ||
+                    (head.op == Op::byte && program.code[head.b].op == Op::byte);
+    }
     range_start = select_range_start();
   }
 
@@ -495,6 +646,20 @@ struct Compiled : Bounds {
     if (fixed_pair && fixed_pair->length == 1 && scan == ScanKind::general)
       return RangeStart::short_pair;
     if (probe == Probe::branch) return RangeStart::branch;
+    if (use_witness) {
+      auto head = program.code[program.entry];
+      if (head.op == Op::begin && !head.a) {
+        auto split = program.code[head.b];
+        if (split.op == Op::alt) {
+          auto body = program.code[split.a], next = program.code[split.b];
+          if (body.op == Op::byte && body.b == head.b && next.op == Op::byte) {
+            auto& skip = program.sets[body.a];
+            auto& need = program.sets[next.a];
+            if (Candidate::disjoint(skip, need)) return RangeStart::leading_run;
+          }
+        }
+      }
+    }
     if (probe == Probe::ordered && prefilter.required.byte >= 0)
       return RangeStart::required;
     return RangeStart::normal;
@@ -503,6 +668,9 @@ struct Compiled : Bounds {
   Probe select_probe() const {
     if (separator.byte >= 0) return Probe::separator;
     if (scan != ScanKind::general) return Probe::simple;
+    // A native verifier checks a single window. Prefer the selective
+    // column for contains() and keep count() on the same sparse iterator.
+    if (sparse.ascii >= 0) return Probe::sparse_column;
     if (direct.active || verify_fixed) return Probe::direct;
     if (large && large->dictionary) return Probe::dictionary;
     if (large && !large->failure.empty()) return Probe::literal;
@@ -744,8 +912,8 @@ struct Compiled : Bounds {
     // its own bounded search, prefix and capture paths. Only test() may
     // need a separate Boolean table.
     if (!chunks && facts.compact && facts.cyclic && !parser.has_anchor &&
-        !parser.has_boundary && graph.names.size() <= inline_slots &&
-        !facts.lazy && engine.empty()) {
+        (!parser.has_boundary || facts.head.op == Op::boundary) &&
+        graph.names.size() <= inline_slots && !facts.lazy && engine.empty()) {
       Sequence plan(graph);
       if (plan.valid && (plan.separated.right || (plan.candidate.first >= 0 &&
                                                   plan.candidate.byte >= 0))) {
@@ -766,6 +934,13 @@ struct Compiled : Bounds {
       return;
     }
     if (engine.empty() && planner.prefer_ordered(parser.has_boundary))
+      planner.ordered(engine, graph, [&](int id) { return graph.sets[id]; });
+    // A captured run before a word assertion may be empty. Once the
+    // mandatory word has been found, keep the registers of the ordered
+    // walker instead of materializing the full Thompson frontier.
+    if (engine.empty() && facts.compact && facts.captured &&
+        parser.has_boundary && graph.min_bytes &&
+        Delimited::star(graph, facts.entry) >= 0)
       planner.ordered(engine, graph, [&](int id) { return graph.sets[id]; });
 #ifdef REXC_DETAIL_NATIVE
     // A bounded whole match can reject impossible widths immediately.
@@ -836,8 +1011,7 @@ struct Compiled : Bounds {
       if (p.code.size() > limit) return false;
       FixedPair pair;
       if (pair.build(p, classes)) fixed_pair = std::make_unique<FixedPair>(pair);
-      alternatives = Alternatives(p);
-      if (alternatives.count) {
+      if (filter_plan.emplace<Alternatives>(p).count) {
         scan = ScanKind::choices;
         return true;
       }
@@ -852,6 +1026,16 @@ struct Compiled : Bounds {
   void plan_search(const Planner& planner, bool boundary, bool anchor,
                    bool chunks, bool native_enabled) {
     const auto& facts = planner.facts;
+    early_prefix = !anchor && !program.rows.empty() && !program.straight &&
+                   program.min_bytes && program.min_bytes <= 8;
+    word_prefix = boundary;
+    if (facts.captured && facts.cyclic && program.code.size() <= 64) {
+      auto cycle = SpanPlan::cycle(program, [&](int set) {
+        Interval r(program.sets[set]);
+        return r.lo == r.hi ? unsigned(r.lo) : ~0u;
+      });
+      if (cycle) literal_cycle = std::make_unique<SpanPlan::Cycle>(*cycle);
+    }
     if (!program.straight && program.names.size() > 1 &&
         program.code[program.entry].op == Op::begin) {
       OnePass plan;
@@ -871,7 +1055,7 @@ struct Compiled : Bounds {
         engine, program, boundary, [&](int id) { return program.sets[id]; },
         [&]() -> const auto& { return program.sets; }, false);
     universal = SpanPlan::universal(program);
-    if (engine.empty() && (facts.captured || !alternatives.count)) {
+    if (engine.empty() && (facts.captured || scan != ScanKind::choices)) {
       BranchFilter plan;
       if (plan.build(program, facts.entry)) {
         if (program.min_bytes > 16) plan.prepare_run(program);
@@ -1106,7 +1290,12 @@ struct Compiled : Bounds {
           break;
         }
       }
-    if (sequence.valid && !sequence.end_run.length &&
+    // A bounded class run can have many optional exits and no literal
+    // to start a tagged search. Without captures the compact sequence
+    // and ordered count rows already handle these cases.
+    if (sequence.valid && !sequence.boundary && !sequence.end_run.length &&
+        !(sequence.grouped && sequence.candidate.byte < 0 &&
+          program.names.size() == 1) &&
         !sequence.separated.right && scan == ScanKind::general) {
       auto t = std::make_unique<Tagged>();
       if (t->build(program, true)) tagged = std::move(t);

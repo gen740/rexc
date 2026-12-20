@@ -1,0 +1,466 @@
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
+#include <cassert>
+#include <cstdlib>
+#include <iostream>
+#include <random>
+#include <rexc/bytes.hh>
+
+#include "../bench/edges/byte_cases.hh"
+
+namespace {
+
+using namespace rexc::detail;
+
+static_assert(rexc::bytes::regex<R"(X[a-z]{2,6}?!)">.test("Xabcdef!"));
+static_assert(!rexc::bytes::regex<R"(X[a-z]{2,6}?!)">.test("Xa!"));
+static_assert(
+    rexc::bytes::regex<R"(X[a-z]{2,6}?!)">.search("!Xabcdefgh! Xab!").view() ==
+    "Xab!");
+static_assert(
+    rexc::bytes::regex<R"(\b\d{2,4}\b)">.find_all("1 a12 34 567 89001").count() ==
+    2);
+
+template <rexc::Literal P>
+void static_agrees(const auto& inputs) {
+  constexpr auto fixed = rexc::bytes::regex<P>;
+  auto dynamic = rexc::bytes::compile(P.view(), rexc::no_jit);
+  assert(dynamic);
+  for (View s : inputs) {
+    auto same = [&](const auto& a, const auto& b) {
+      for (size_t i = 0; i <= fixed.capture_count(); ++i) {
+        assert(a[i] == b[i]);
+        assert(!a[i] || a[i]->data() == b[i]->data());
+      }
+    };
+    assert(fixed.test(s) == dynamic->test(s));
+    same(fixed.match(s), dynamic->match(s));
+    same(fixed.prefix(s), dynamic->prefix(s));
+    for (size_t pos :
+         {size_t{0}, size_t{1}, s.size() / 2, s.size(), s.size() + 1})
+      same(fixed.search(s, pos), dynamic->search(s, pos));
+    assert(fixed.find_all(s).count() == dynamic->find_all(s).count());
+  }
+}
+
+// Use the ordered Thompson threads without scan plans as an independent
+// oracle. Check the actual capture addresses, including repeated subviews.
+size_t comparisons = 0;
+
+void check(View pattern, const auto& inputs) {
+  Compiler compiler{pattern, true};
+  compiler.parse();
+  const auto& p = compiler.p;
+  assert(p.names.size() <= Names::compact);
+  auto jit = rexc::bytes::compile(pattern);
+  auto portable = rexc::bytes::compile(pattern, rexc::no_jit);
+  assert(jit && portable);
+  std::vector<size_t> scratch;
+  ByteWitness filter;
+  filter.build(p);
+  CountDfa rows;
+  for (View s : inputs) {
+    auto fail = [&](View op, size_t pos) {
+      std::cerr << op << " mismatch on " << pattern << " at " << pos << " in "
+                << s.size() << " bytes\n";
+      std::abort();
+    };
+    size_t count = 0;
+    auto x = jit->find_all(s);
+    auto y = portable->find_all(s);
+    auto j = x.begin(), k = y.begin();
+    size_t pos = 0;
+    for (;;) {
+      Capture want[Names::compact]{};
+      LargePlan::threads(p, s, Mode::search, pos, want, scratch,
+                         LargePlan::Bytes{p});
+      auto compare = [&](const auto& hit) {
+        for (size_t i = 0; i < p.names.size(); ++i)
+          if (hit[i] != want[i] ||
+              (want[i] && hit[i]->data() != want[i]->data()))
+            fail("capture", pos);
+      };
+      if (!pos) {
+        if (want[0] && (filter.candidate(p, s, false) >
+                            size_t(want[0]->data() - s.data()) ||
+                        filter.candidate(p, s, true) == View::npos))
+          fail("witness", pos);
+        if (jit->contains(s) != bool(want[0]) ||
+            portable->contains(s) != bool(want[0]))
+          fail("contains", pos);
+      }
+      compare(jit->search(s, pos));
+      compare(portable->search(s, pos));
+      ++comparisons;
+      if (!want[0]) break;
+      if (j == x.end() || k == y.end()) fail("iterator stopped early", pos);
+      compare(*j);
+      compare(*k);
+      ++j;
+      ++k;
+      ++count;
+      pos = next_offset(s, *want[0]);
+      if (pos == View::npos) break;
+    }
+    if (j != x.end() || k != y.end() || x.count() != count || y.count() != count)
+      fail("range", pos);
+    // The second traversal can use composed transitions on long inputs.
+    if (s.size() >= 1024 && (x.count() != count || y.count() != count))
+      fail("warm range", pos);
+    if (s.size() >= 1024 && p.min_bytes && p.code.size() <= limit) {
+      auto accepts = [&](int id, int c) { return p.sets[id].has(c); };
+      auto restart = [&](size_t at) { return filter.restart(p, s, at); };
+      // The ordered and fused count caches can be reused after a
+      // Boolean query, including when the latter stopped partway
+      // through a packed block. Both may decline a saturated cache.
+      for (bool sparse : {false, true}) {
+        if (sparse && !filter.sparse(p)) continue;
+        auto any = rows.count<CountDfa::Query::contains>(p, s, accepts, 0,
+                                                         restart, sparse);
+        if (any && *any != bool(count)) fail("packed Boolean", pos);
+        auto n = rows.count<CountDfa::Query::count>(p, s, accepts, 0, restart,
+                                                    sparse);
+        if (n && *n != count) fail("packed count", pos);
+      }
+    }
+    for (auto mode : {Mode::prefix, Mode::full}) {
+      Capture want[Names::compact]{};
+      LargePlan::threads(p, s, mode, 0, want, scratch, LargePlan::Bytes{p});
+      for (auto* re : {&*jit, &*portable}) {
+        auto actual = mode == Mode::full ? re->match(s) : re->prefix(s);
+        if (mode == Mode::full && re->test(s) != bool(want[0])) fail("test", 0);
+        for (size_t i = 0; i < p.names.size(); ++i)
+          if (actual[i] != want[i] ||
+              (want[i] && actual[i]->data() != want[i]->data()))
+            fail("anchor", 0);
+      }
+      ++comparisons;
+    }
+  }
+}
+
+}  // namespace
+
+int main() {
+  using namespace std::literals;
+  for (const auto& c : edges::byte_cases(12))
+    check(c.pattern, std::array<View, 1>{c.text});
+
+  for (const auto& c : edges::alternate_byte_cases(32))
+    check(c.pattern, std::array<View, 1>{c.text});
+
+  // A common literal should be the only start filter for ordered captures.
+  // Check both a class after the prefix and alternatives with distinct tags.
+  constexpr View paths[] = {
+      R"(cache[/:]store[/:]src[/:][^/:]+[/:]([a-z0-9_-]+)-([0-9]+\.[0-9]+)[/:])",
+      R"(cache/store/src/[^/]+/([a-z0-9_-]+)-([0-9]+\.[0-9]+)/)"
+      R"(|cache:store:src:[^:]+:([a-z0-9_-]+)-([0-9]+\.[0-9]+):)"};
+  for (View pattern : paths) {
+    Compiled plan(pattern, false);
+    assert(plan.probe == Compiled::Probe::ordered && plan.prefilter.prefix);
+    assert(!plan.use_witness);
+    auto miss = "cache/store/src/a/lib-x/ "s + std::string(4096, 'c');
+    auto hit = "cache/store/src/a/lib-1.2/"s;
+    check(pattern,
+          std::array{miss, miss + hit, hit + miss + "cache:store:src:b:mod-2.0:",
+                     "cache/store:src/a/lib-1.2/" + miss});
+  }
+
+  // A wide predicate with one possible ASCII byte in a column should
+  // keep that filter even when a native full-match verifier is available.
+  for (size_t n : {63, 80, 125, 126}) {
+    auto pattern = "[A-Z][^!]{" + std::to_string(n) + R"(}[!\xC0-\xEF])";
+    Compiled plan(pattern, true);
+    assert(plan.probe == Compiled::Probe::sparse_column);
+    auto field = "X"s + std::string(n, 'a');
+    auto gap = std::string(4097, 'x');
+    check(pattern,
+          std::array{field, field + "!", gap + field + "\xc1",
+                     gap + field + "\xff", field + "!" + gap + field + "!"});
+  }
+
+  // A dense header can precede pages of sparse text. Search and
+  // iteration must still agree on the second and subsequent matches.
+  for (size_t size : {4095, 4096, 4097, 8192}) {
+    auto header = "entry entry entry "s + std::string(size - 24, 'x');
+    check("entry", std::array{header + " entry", header + " other"});
+    auto line = "lib/alpha/box-17/ get_key "s + header;
+    auto text = std::array{line + " lib/beta/out-19/ set_key",
+                           line + " lib/beta/out-x/ set_"};
+    check(R"(lib/[^/]+/([a-z]+)-(\d+)/)", text);
+    check(R"(get_(\w+)|set_(\w+))", text);
+    check(R"(([a-z]et|[a-z]ntry)[_ ])", text);
+  }
+
+  // Rewind only over the prefix before the separator. When searching
+  // from a nonzero offset the original left context still matters.
+  std::vector<std::string> source{
+      "",
+      "x",
+      "ab::",
+      "1foo::bar::baz",
+      "::1abc::0::",
+      "123::a::b",
+      "cab/ABC/DE",
+      "ab/A/b{/HI",
+      "x[1] y[2] z[]",
+      "_a[ \n]abc[][]",
+      "aa[1234567890123456789012345]bb[x]",
+      "x[1]y[2] z[3]a[]",
+      "aa END!  bb END",
+      "a_t A_t foo_t 123a_t [a_t]",
+      "\n\t \t",
+      "x \t\n",
+      "if(foo) xif for\t return\t",
+      "class A {}; struct if{}; using x = Foo;",
+      "xint64_t,uint8_t uint32_tx size_t; std::size_t",
+      " \"\\\"\" \n \"",
+      "\"a\\\"b\\\"c\"d",
+      "\"\\\n\"ok\"",
+      "E#EaE#EBE",
+      "E#xEfooE",
+      "// none // TODO",
+      "// //\n// XXX",
+      "// T\n//FIXME",
+      "constexpr f()",
+      "  if(foo) return x;",
+      "\t if (x)  return 0; // end",
+      " \n if() return z;",
+      "x\n if() return early;",
+      "aaaabb",
+      "aaa",
+      "aabB"};
+  check(R"(^\s*if\s*\((.*)\)\s+return\s+([^;]+);)", source);
+  check(R"((?m)^\s*if\s*\((.*)\)\s+return\s+([^;]+);)", source);
+  check(R"(^a*(a+)(b*))", source);
+  check(R"(^a*b(.*))", source);
+  for (auto n : {16, 31, 32, 33, 64, 255, 256, 257, 512}) {
+    source.push_back(std::string(n, ' ') + "if   while\tstruct Foo Foo::A::B");
+    source.push_back(std::string(n, 'a') + "uint8_t x[7] sizeof(size_t)");
+  }
+  for (View pattern :
+       {R"([A-Za-z_]\w*(?:::\w+)+)", R"([abc][a-d]*(?:/[A-Z]+)+)",
+        R"(\b(\w+)\[([^\]\n]{1,24})\])", R"(\b\w+\s+END)", R"(\b[A-Z]\w*_t\b)",
+        R"([ \t]+$)", R"( {4,})", R"(//.*(?:TODO|FIXME|XXX|HACK))",
+        R"(\b(?:consteval|constexpr)\b.*\()",
+        R"(\b(?:u?int(?:8|16|32|64)_t|size_t)\b)",
+        R"(([ \t]*)\b(?:if|for|while|switch|return)\b([ \t]*))",
+        R"(\b(class|struct|enum|using)\s+([a-zA-Z_]\w*))",
+        R"("(?:[^"\\\n]|\\.)*")", R"(E(?:#[AE]|[^E#])*E)"})
+    check(pattern, source);
+  static_agrees<R"(\b(\w+)\[([^\]\n]{1,24})\])">(source);
+  for (int n = 2; n <= 33; ++n)
+    check("[a ]{" + std::to_string(n) + ",}", source);
+
+  std::mt19937 random(5807);
+  std::vector<std::string> inputs{"", "A", "X", "X1", "x\nX2", "\0\0X\xff"s};
+  for (size_t n : {7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65, 128, 255, 256, 257,
+                   511, 512, 1025}) {
+    std::string text(n, '#');
+    for (auto& c : text) c = "abc#X012!_\n\xff\0"[random() % 13];
+    inputs.push_back(text);
+    for (auto sample : {"X", "aX123", "bcX!", "abcXfoo", "Xb", "aXb", "XXb",
+                        "aabXb", "a#abcd", "a123X1234567"})
+      inputs.push_back(std::string(n, ' ') + sample);
+  }
+  // Epsilon paths, joins, nullable loops and optional suffixes exercise
+  // both sides of the mandatory byte. A zero-length exit can never imply
+  // an adjacent predicate.
+  for (View pattern : {R"((a?)*X(?:1|2))",
+                       R"((?:ab|)X(?:a|bc|))",
+                       R"((?:a+?|bb)*?X(?:b*)*)",
+                       R"((a|ab|bc)+X(b|!))",
+                       R"((?:a{1,4}|bb?)X!?)",
+                       R"((?:a|b)X(?:a||b))",
+                       R"((?:abc|X)+X(?:foo|bar|baz))",
+                       R"((?:a|bX)X(?:X|b))",
+                       R"((?:aX|bX|cX)\d{0,4})",
+                       R"(\b[a-z0-9]{1,8}X\d{4,8}\b)",
+                       R"((?m)^\w*X.*$)",
+                       R"([\x00\xff]*X(?:\xff|\x00))",
+                       R"((a|(?:b?)*?)X(?:y|z)?)",
+                       R"((?:X|abc){1,4}X(?:|b))",
+                       R"((?:a*)?X(?:(?:[abc]*?)*)b)",
+                       R"(a#[a-z]{3,5})",
+                       R"(\b\d{2,4}\b)",
+                       R"([abc][a-z0-9_]*)",
+                       R"(\d+)",
+                       R"([abc]+)",
+                       R"([^\n]+)",
+                       R"(\w+(?:Xb|bc|ab)\b)"})
+    check(pattern, inputs);
+
+  // A carry from the last lane of a block may extend the previous
+  // match, start a fresh one, or expire on a delimiter.
+  for (View pattern :
+       {R"([ab][bc]*)", R"([ab][abc]*)", R"([ab][ac]*)", R"(a[bc]*)",
+        R"([a-c]a*)", R"(a*)", R"([a-c]+)", R"([\x00\xff]+)", R"(\w+)",
+        R"(\w{2,})", R"(\b\w{3,5}\b)", R"(\b\d+\b)", R"(\b[ac]{1,4}?\b)",
+        R"(\b[A-Z0-9]{2}\b)", R"(\b[0-9_]{2,}\b)", R"(\b[^a]{2,8}\b)",
+        R"(\b[0-9]{0,6}\b)"})
+    check(pattern, inputs);
+
+  // Distinct initial and interior keys must be paired by branch. Keep
+  // shorter matches, overlapping starts, and embedded NULs in the corpus.
+  std::vector<std::string> choices;
+  for (unsigned i = 0; i < 66; ++i)
+    for (const auto& token :
+         {"alpha/x/"s, "alpha/x/long/"s, "alpha/"s, "bravo/y/"s, "bravo/y/42"s,
+          "alpha/x/a"s, "alpha/\0x/"s, "charlie/"s, "aaaaaab/"s}) {
+      choices.push_back(std::string(i, 'a') + token);
+      choices.push_back(std::string(255 + i, '/') + token + "bravo/y/42");
+    }
+  for (View pattern : {R"(alpha/x/|bravo/y/)", R"(alpha/x/long/|alpha/)",
+                       R"(alpha/x/\w+|bravo/y/\d+)", R"(alpha/|alpha/x/long/)",
+                       R"(alpha/[ab]/|bravo/\d+/)", R"(alpha|\d+)",
+                       R"(aaaaab/|aaaaaab/)", R"(alpha/\x00x/|charlie/)"})
+    check(pattern, choices);
+
+  std::vector<std::string> overlap;
+  for (char c : {'a', 'x', 'u', 'z'}) {
+    auto miss = "foobar" + std::string(4096, c);
+    overlap.push_back(miss);
+    overlap.push_back(miss + "qux");
+    overlap.push_back(miss + "bazxxxqux");
+    overlap.push_back(miss + "\nfoobaz");
+  }
+  check(R"((foo|foobar)(.*)(baz|qux))", overlap);
+
+  // A prefix that would accept at EOF can be a false positive before
+  // another word byte. Early acceptance must preserve that right context.
+  std::vector<std::string> beginnings;
+  for (size_t i = 0; i <= 9; ++i)
+    for (auto sample : {"int", "int8", "char", "charcoal", "CLASS", "CLASSic"})
+      beginnings.push_back(std::string(i, ' ') + sample + " ..longer suffix");
+  for (View pattern :
+       {R"(\b(?:int|char|class)\b)", R"((?i)\b(?:int|char|class)\b)",
+        R"(\b(?:int|char|class)\b!)", R"((?:int|char|class)$)"})
+    check(pattern, beginnings);
+
+  // Reject cross-branch pairs and partial literals conservatively.
+  // Zero trips, exits *inside* a run, and the distinction between a
+  // newline and absolute EOF can each change a surviving candidate.
+  std::vector<std::string> continuations;
+  for (size_t i : {0, 1, 7, 31, 32, 128, 256, 1025}) {
+    auto prefix = "#az #acQ #a# #" + std::string(i, ' ');
+    for (auto end : {"ab", "abcd", "cd\n", "acx", "abc ", "cf!", "abX"})
+      continuations.push_back(prefix + end);
+    continuations.push_back("#" + std::string(i, 'a') + "abb");
+  }
+  for (View pattern :
+       {R"(#(?:ab|cd|ef)(?:\s|$))", R"((?m)#(?:ab|cd|ef)(?:\s|$))",
+        R"(#\s*?(?:abc|cd|ef))", R"(#[a-d]*?(?:ab|cb)\w)",
+        R"(#[a-d]*ab[b-d]{1,4})", R"(#[a-d#]*ab[b-d]{1,4})",
+        R"(#(?:ab|cd|ef|gh|ij|kl|mn|op|qr))"})
+    check(pattern, continuations);
+
+  // A match can end at either byte of a composed transition. Exercise
+  // both alignments, end-of-input, restarting at a word or line boundary,
+  // and alternatives whose earlier path reads past the accepted suffix.
+  std::vector<std::string> records;
+  for (unsigned i = 0; i < 5; ++i) {
+    std::string s(i, '#');
+    while (s.size() < 2200) {
+      s += "  int sample = 1; class short id word\n"
+           "float parameter2 = 1234; abc aab\n"
+           "192.0.2.1 203.0.113.125 1.2222.3.4 0.0.0.0\n"
+           "foofoobar foo#abcfoo!  abcde AGENT worker ";
+      s += "\"app\": \"ok\", \"alias\":false, \"k\":\"error\"\n";
+      s += i & 1 ? "\x00\x80\xff"s : "\n";
+    }
+    records.push_back(s + "foo");
+    records.push_back(s + "a\nabc");
+    records.push_back(s + "a#za");
+  }
+  for (View pattern :
+       {R"((?m)^\s*(?:int|float)\s+(\w+))", R"(\b(?:class|short|id)\b)",
+        R"((?i)agent|app|alias|id|if|int|float|continue|short|class)",
+        R"((?:\d{1,3}\.){3}\d{1,3})", R"((?:foo|foobar)(?:abc)?(!|#))",
+        R"((?m)^(?:\w+|#*)\s+\w+$)", R"(\b(?:a|abc|abcde)\b)",
+        R"json("([a-z_]+)":\s*(?:false|null|"(?:error|fail)"))json",
+        R"((foo.*?z|foo))", R"((a.*z|a))", R"(a.*?z|a)", R"((?m)^(?:a|abc)$)",
+        R"(ab(?:abab)*a?)", R"(\x00(?:\xff|\x80)+|\x80\w)",
+        R"(\b([a-z]{1,5})(?:b|c)?\b)"})
+    check(pattern, records);
+
+  // The first byte of an optional field can start another match
+  // when the field fails. Cover every alignment of the failed edge,
+  // an unfinished field at EOF, and non-equivalent predecessor bytes.
+  std::vector<std::string> retry;
+  for (size_t i = 0; i < 8; ++i) {
+    std::string text(i, ' ');
+    while (text.size() < 1100)
+      text += "/a/b /a/? /a//b /a:a /a/c /a/a /a:d /a/b/ab ";
+    retry.push_back(text + "/a/");
+    retry.push_back(text + "/a/a");
+  }
+  for (View pattern :
+       {R"(/([a-z]+)(?:/([a-z]+))?)", R"(/a(?:/b)?)", R"(/a(?:[/:]b)?)",
+        R"(/a(?:(?:/|:)b)?)", R"(/a(?:/b)?\b)", R"(/a(?:/bb)?)"})
+    check(pattern, retry);
+
+  // A pair of scalar-ending keys may look seven bytes beyond the
+  // first lane. Exercise the exact SIMD seam with truncated input.
+  std::vector<std::string> multilingual;
+  for (unsigned i = 0; i < 72; ++i) {
+    auto prefix = std::string(i, char(0x97));
+    for (auto word :
+         {"🇦🇺", "🇫🇷", "🇬🇷", "日時", "受信", "送信", "ου", "по", "éc"})
+      multilingual.push_back(prefix + word);
+    multilingual.push_back(prefix + "\xf0\x9f\x87\xa6\xf0\x9f\x87");
+    multilingual.push_back(prefix + "🇯🇵🇬🇷🇦🇺");
+  }
+  for (View pattern :
+       {"🇦🇺|🇫🇷|🇬🇷", "日時|受信|送信", "ου|по|éc", "🧶test|🚗testa|👋hello"})
+    check(pattern, multilingual);
+  static_agrees<"🇦🇺|🇫🇷|🇬🇷">(multilingual);
+  static_agrees<R"(alpha/x/|bravo/y/)">(choices);
+  static_agrees<R"(\b\d{2,4}\b)">(inputs);
+
+  // Repetition limits can split into several optional exits. A class
+  // overlapping its delimiter must keep the fallback verifier.
+  std::vector<std::string> fields;
+  for (unsigned i = 0; i <= 36; ++i) {
+    auto token = "X" + std::string(i, 'a') + "!";
+    fields.push_back(token);
+    fields.push_back(".." + token + "Xb!" + token);
+    fields.push_back(std::string(257, 'X') + token + "!");
+  }
+  for (View pattern :
+       {R"(X[a-z]+!)", R"(X[a-z]+?!)", R"(X[a-z]{1,4}!)", R"(X[a-z]{2,6}?!)",
+        R"(X[a-z]{3,}!)", R"(X[a-z]{1,32}!)", R"(X[a-z]{2}!)", R"(X[a-z]{0,4}!)",
+        R"(X[a-zX]{1,5}!)", R"(X[a-z!]{1,5}!)", R"(^X[a-z]{2,6}!$)",
+        R"((X[a-z]{1,6}?!))"})
+    check(pattern, fields);
+  static_agrees<R"(X[a-z]{2,6}?!)">(fields);
+  static_agrees<R"((X[a-z]{1,6}?!))">(fields);
+
+  // Repeated signatures include borders that cross the SIMD load seam.
+  // Vary alignment, the exact tail length and the last byte of a match.
+  for (std::string word : {"aa", "aaa", "abab", "ababa", "abcabc", "baaa",
+                           "token", "abbaabba", "abcdeABCDEF", "abcdefXhijkl",
+                           "Ae", "END", "aXa", "AA", "a1a", "1234567"}) {
+    std::vector<std::string> subjects;
+    for (unsigned t = 0; t < 32; ++t) {
+      std::string s(t, '!');
+      while (s.size() < 256 + t) s += word;
+      s += word.substr(0, t % word.size());
+      subjects.push_back(s);
+      for (size_t i = 0; i < s.size(); ++i)
+        if (random() % 8 == 0) s[i] = char(random());
+      subjects.push_back(s);
+      auto near = word;
+      near[t % word.size()] = '?';
+      std::string misses;
+      while (misses.size() < 260 + t) misses += near;
+      subjects.push_back(misses);
+      subjects.push_back(misses + word);
+    }
+    check(word, subjects);
+    if (word.size() == 3) check("(?i)" + word, subjects);
+  }
+  check(R"(\xff\x00\xff)", std::array<std::string, 2>{std::string(513, '\xff'),
+                                                      std::string(513, '\0')});
+  std::cout << comparisons << " byte search and range checks\n";
+}

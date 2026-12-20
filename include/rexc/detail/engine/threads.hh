@@ -69,6 +69,18 @@ struct ThreadMachine {
           if (pos == View::npos) return;
         }
       }
+      if constexpr (requires { cursor.jump(text, pos, *current); }) {
+        if (active) {
+          auto to = cursor.jump(text, pos, *current);
+          if (to != pos) {
+            pos = to;
+            active = 1;
+            found = false;
+            out[0].reset();
+            if (mode == Mode::search) mode = Mode::prefix;
+          }
+        }
+      }
       cursor.read(text, pos);
       size_t count = 0;
       bool seed = !found && (mode == Mode::search || !pos);

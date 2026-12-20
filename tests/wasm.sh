@@ -5,7 +5,7 @@ mkdir -p build/wasm
 for target in scalar simd; do
   flags=(-std=c++20 -O2 -Iinclude -fexceptions -sSTACK_SIZE=2097152 -sENVIRONMENT=node)
   if [[ $target == simd ]]; then flags+=(-msimd128); fi
-  for suite in test static search utf8 unicode fowler; do
+  for suite in test static search utf8 unicode fowler edges static_edges byte_edges; do
     dest="build/wasm/$suite-$target.js"
     em++ "${flags[@]}" -iquote build/fixtures "tests/$suite.cc" -o "$dest"
     node "$dest"

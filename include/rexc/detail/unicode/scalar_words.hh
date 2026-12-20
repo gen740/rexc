@@ -8,10 +8,27 @@
 
 namespace rexc::unicode::impl {
 
+inline bool word_subset(Spans ranges) {
+  auto words = property("word", 0);
+  auto it = words.begin();
+  for (auto r : ranges) {
+    while (it != words.end() && it->hi < r.lo) ++it;
+    if (it == words.end() || it->lo > r.lo || it->hi < r.hi) return false;
+  }
+  return true;
+}
+
 // Two positive word boundaries enclosing a greedy, unbounded run
 // select whole words. Count scalars, but report original byte offsets.
 struct ScalarWords {
   size_t minimum = 0;
+
+  struct Subset {
+    detail::Bits ascii;
+    ScalarIndex index;
+  };
+
+  std::unique_ptr<Subset> subset;
 #if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_SSE2)
   std::uint32_t complete = 0;
 #endif
@@ -34,7 +51,14 @@ struct ScalarWords {
     if (tail.op != Op::boundary || tail.a || tail.b) return;
     const auto& ranges = alphabet.sets[id].spans;
     const auto& ref = property("word", 0);
-    if (!same_ranges(ranges, ref)) return;
+    if (!same_ranges(ranges, ref)) {
+      if (!word_subset(ranges)) return;
+      subset = std::make_unique<Subset>();
+      subset->ascii = alphabet.sets[id].ascii;
+      subset->index.build(ranges);
+      minimum = n;
+      return;
+    }
     minimum = n;
 #if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_SSE2)
     if (minimum < 8) {
@@ -107,7 +131,7 @@ struct ScalarWords {
   }
 
   bool ascii_only(View s) const {
-    if (minimum < 8 || s.size() < 32) return false;
+    if (subset || minimum < 8 || s.size() < 32) return false;
     size_t i = 0;
     while (s.size() - i >= 32 && detail::FixedMask::ascii_block(s.data() + i))
       i += 32;
@@ -117,13 +141,33 @@ struct ScalarWords {
 
   template <class F>
   void each(View s, size_t pos, F emit, bool at_boundary = false) const {
-    if (!pos && ascii_only(s)) {
+    if (!subset && !pos && ascii_only(s)) {
       detail::WordRuns::each(s, minimum, emit);
       return;
     }
     bool skip = false;
     if (pos && !at_boundary) skip = member(utf8::impl::previous(s, pos).value);
     size_t start = pos, count = 0;
+    if (subset) {
+      // Any other word character, including a digit or a combining
+      // mark, invalidates the whole word. It cannot start a new one.
+      while (pos < s.size()) {
+        auto at = pos;
+        int c = utf8::impl::read(s, pos);
+        if (unsigned(c) < 128 ? subset->ascii.has(c) : subset->index.has(c))
+          ++count;
+        else if (member(c))
+          skip = true;
+        else {
+          if (!skip && count >= minimum && emit(start, at - start)) return;
+          skip = false;
+          start = pos;
+          count = 0;
+        }
+      }
+      if (!skip && count >= minimum) emit(start, pos - start);
+      return;
+    }
     while (pos < s.size()) {
       // In an ASCII block shorter than the minimum, only the two
       // boundary runs can contribute. Carry the trailing count forward.
@@ -228,11 +272,8 @@ struct WordAlternatives {
       if (!group[width]) group[width] = open.a / 2;
     }
     if (id < 0) return false;
-    auto words = property("word", 0);
-    auto it = words.begin();
+    if (!word_subset(a.sets[id].spans)) return false;
     for (auto r : a.sets[id].spans) {
-      while (it != words.end() && it->hi < r.lo) ++it;
-      if (it == words.end() || it->lo > r.lo || it->hi < r.hi) return false;
       if (r.lo < 2048)
         std::fill(accepts.begin() + r.lo,
                   accepts.begin() + std::min(2048, r.hi + 1), true);

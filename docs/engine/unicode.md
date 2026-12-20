@@ -14,8 +14,50 @@ scalar-aware handling. Explicit `rexc::bytes` calls skip Unicode dispatch.
 [UTF-8 compilation](../../include/rexc/detail/unicode/utf8_lower.hh) splits scalar ranges
 at length changes and base-64 carries, producing byte alternatives that cannot begin on continuation
 bytes. Validation excludes overlong encodings, surrogate values and
-out-of-range scalars. This avoids a Unicode database. Scalar dot iteration
-still costs 5.82 / 8.71 ms for 65,536 matches including validation.
+out-of-range scalars. A literal range needs no Unicode property lookup.
+
+## Dynamic scalar matching
+
+For small branching patterns, [scalar columns](../../include/rexc/detail/unicode/scalar_rows.hh)
+group code points that satisfy the same predicates. Uniform pages of 256
+code points store one column ID. Other pages store an ID per code point.
+The [tagged DFA](dfa.md#captures-in-dynamic-expressions) consumes those IDs
+and keeps byte offsets for the original UTF-8 input. This works for full,
+prefix and partial matches. Mixed byte and scalar expressions keep the
+ordered matcher.
+
+For `\pL\pM*` the number of matches equals the number of letters.
+The trailing marks are optional and cannot consume another letter.
+Only `count()` uses this shortcut. Range iteration returns each complete
+span, including the marks.
+
+For example, the classes in `\p{Han}+\p{Hiragana}{2,}` have disjoint
+members. A [UTF-8 filter](../../include/rexc/detail/unicode/scalar_window.hh)
+can look for two possible hiragana starts, then check the preceding
+Han run. The matcher verifies the actual scalars before returning a span.
+
+A [line counter](../../include/rexc/detail/unicode/scalar_prefix.hh) can
+fuse the end of a greedy run with the next mandatory class when the two
+classes are disjoint. Whitespace may include a newline. If failed starts
+together inspect more than the input length, the general search takes over.
+
+A [keyword table](../../include/rexc/detail/unicode/scalar_keywords.hh)
+can also handle captured runs around a word, such as
+`(\s*)\b(?:if|else|return)\b(\s*)`. Both runs must exclude every Unicode
+word character. The compiler checks that all alternatives reach the same
+exit. The matcher extends the first token in both directions, stopping at
+the requested search offset on the left.
+
+## Anchored captures
+
+For `^(\S+)\s+(?:.*\s)?(\d+)\s+(\w+)$`, the last two fields can be
+read backwards. Neither field can absorb its separator. The
+[field matcher](../../include/rexc/detail/unicode/scalar_gap.hh) verifies
+that property for each variable-width field, including the path where
+the optional group is absent. It reads the head forwards and validates
+the intervening UTF-8 in blocks. The proof requires both absolute anchors.
+When adjacent runs could split at several positions, the ordered matcher
+keeps their priority.
 
 ## Static patterns
 
@@ -29,6 +71,16 @@ The bank capacity therefore includes the largest multiplicity of one
 ASCII literal plus every other consuming instruction. Mixed byte and
 scalar expressions keep a full bank because suspended threads can
 originate at different byte offsets.
+
+For a small capture-free full match, the compiler can build a
+[fixed DFA](../../include/rexc/detail/unicode/static_dfa.hh) with at most
+48 rows and five scalar predicates. Disjoint predicates rule out impossible
+columns. The table uses a pair of ASCII classes when adjacent ASCII
+bytes are common. A sparse sample selects the same transitions one scalar
+at a time. Larger patterns keep the ordered graph. For a
+[sequence of runs](../../include/rexc/detail/unicode/static_sequence.hh),
+a fixed-width left operand can establish a capture boundary even if the
+following loop accepts the same characters.
 
 Static Unicode searches can use a compile-time keyword table for literal
 alternatives and a Shift-And mask for fixed sequences of up to 128 scalar

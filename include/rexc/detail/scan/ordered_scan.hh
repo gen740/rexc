@@ -130,8 +130,9 @@ struct OrderedScan {
     return starts[c] & 64;
   }
 
-  template <bool Ascii, bool Tagged = true>
-  bool search(const Program& p, View s, size_t start, Capture* out) const {
+  template <bool Ascii, bool Tagged = true, class Seek = std::nullptr_t>
+  bool search(const Program& p, View s, size_t start, Capture* out,
+              Seek seek = nullptr) const {
     if (start > s.size() || s.size() - start < p.min_bytes ||
         (anchored && start))
       return true;
@@ -148,6 +149,10 @@ struct OrderedScan {
         128 + std::min((View::npos - 128) / 32, s.size() - start) * 32;
     auto get = [&](size_t i) { return static_cast<unsigned char>(s[i]); };
     for (; start <= last; ++start) {
+      if constexpr (!std::is_same_v<Seek, std::nullptr_t>) {
+        start = seek(start);
+        if (start > last) return true;
+      }
       if constexpr (Ascii) {
         if (p.min_bytes > 1) {
           // Skip ASCII start pairs with no possible two-byte continuation.

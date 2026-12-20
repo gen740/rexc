@@ -10,40 +10,68 @@ namespace rexc::detail {
 enum class Mode { full, prefix, search };
 using Capture = std::optional<View>;
 
-// A Boolean DFA has no offsets to maintain. Once a transition returns to
-// its source, all following copies of that byte leave the state unchanged.
-// Verify the whole prefix before letting the runner reuse it.
-inline constexpr size_t run_prefix_size = 16;
-
-inline bool repeated_prefix(const auto& p, View s) {
-  return s.size() >= run_prefix_size && s[0] == s[1] &&
-         s[0] == s[run_prefix_size - 1] && !p.straight && !p.rows.empty() &&
-         !std::memcmp(s.data(), s.data() + 1, run_prefix_size - 1);
+// A sample is only a hint. Every jump below checks the actual input and
+// the machine state at both ends of a complete period.
+inline size_t sample_period(View s) {
+  if (s.size() < 16) return 0;
+  if (s[0] == s[1] && s[0] == s[15] && !std::memcmp(s.data(), s.data() + 1, 15))
+    return 1;
+  if (s.size() < 64) return 0;
+  auto ptr = s.data() + s.size() / 2;
+  for (size_t i = 1; i <= 16; ++i)
+    if (*ptr == ptr[i] && !std::memcmp(ptr, ptr + i, 16)) return i;
+  return 0;
 }
 
-// Requires repeated_prefix(p, text). On a self-loop inside the verified
-// prefix, use its last byte as the reference for the first unchecked byte.
-inline int run_state(const auto& p, View text) {
+// A short, repeating prefix favors the state-cycle path. Callers still
+// verify every repeated block and its transitions before skipping it.
+inline size_t prefix_period(View s, size_t probe = 16) {
+  if (s.size() < 64 || s.size() - 64 < probe) return 0;
+  auto ptr = s.data();
+  size_t period = 1;
+  while (period <= 64) {
+    auto found =
+        static_cast<const char*>(std::memchr(ptr + period, *ptr, 65 - period));
+    if (!found) return 0;
+    period = size_t(found - ptr);
+    if (!std::memcmp(ptr, found, probe)) break;
+    ++period;
+  }
+  if (period > 64) return 0;
+  return period;
+}
+
+inline size_t repeated_period(const auto& p, View s) {
+  return s.size() >= 16 && !p.straight && !p.rows.empty() ? sample_period(s) : 0;
+}
+
+// A Boolean DFA has no offsets to maintain. Replaying identical bytes
+// that return to the same state cannot change the result.
+inline int run_state(const auto& p, View text, size_t period) {
   int state = 0;
-  for (size_t i = 0; i < text.size();) {
-    auto c = static_cast<unsigned char>(text[i]);
-    auto next = p.edges[state * p.width + p.classes[c]];
-    if (state == next && (i < run_prefix_size ||
-                          (text.size() - i >= 16 && text[i] == text[i + 1] &&
-                           text[i] == text[i + 15]))) {
-      i = std::max(i, run_prefix_size - 1);
-      i += repeated_bytes(text.substr(i), 1);
-    } else {
-      ++i;
-    }
-    state = next;
+  size_t i = 0;
+  while (text.size() - i >= period) {
+    int previous = state;
+    size_t begin = i;
+    do {
+      auto c = static_cast<unsigned char>(text[i++]);
+      state = p.edges[state * p.width + p.classes[c]];
+    } while (i - begin < period);
+    if (state == previous && text.size() - i >= 16 && text[i] == text[begin] &&
+        text[i + 15] == text[begin + 15])
+      i = begin + repeated_bytes(text.substr(begin), period);
+  }
+  while (i < text.size()) {
+    auto c = static_cast<unsigned char>(text[i++]);
+    state = p.edges[state * p.width + p.classes[c]];
   }
   return state;
 }
 
 constexpr int test_state(const auto& p, View text) {
-  if (!std::is_constant_evaluated() && repeated_prefix(p, text))
-    return run_state(p, text);
+  if (!std::is_constant_evaluated())
+    if (auto period = repeated_period(p, text))
+      return run_state(p, text, period);
   int state = 0;
   for (unsigned char c : text) state = p.edges[state * p.width + p.classes[c]];
   return state;
@@ -251,19 +279,18 @@ struct Runner {
     std::uint64_t moving = 0;
   };
 
-  // One extra phase for alternating runs. At least four slots per
+  // One extra phase for periodic runs. At least four slots per
   // thread are required in a captured match, so at most 16 threads fit.
   struct Phase {
-    size_t pos = View::npos;
+    size_t pos = View::npos, period = 2;
     int count;
     int pc[16];
     size_t tags[64];
     Drift drift;
   };
 
-  template <size_t Period>
   void advance_cycle(const int* pcs, const size_t* src, size_t* dst,
-                     Drift& previous) {
+                     Drift& previous, size_t period) {
     auto last = previous;
     previous.known = false;
     for (int i = 0; i < count; ++i)
@@ -271,12 +298,12 @@ struct Runner {
     std::uint64_t moving = 0;
     for (size_t i = 0; i < count * stride; ++i) {
       if (src[i] == dst[i]) continue;
-      if (src[i] == View::npos || dst[i] != src[i] + Period) return;
+      if (src[i] == View::npos || dst[i] != src[i] + period) return;
       moving |= std::uint64_t{1} << i;
     }
     previous = {true, moving};
     if (!last.known || last.moving != moving) return;
-    auto skip = repeated_bytes(text.substr(pos + 1 - Period), Period) - Period;
+    auto skip = repeated_bytes(text.substr(pos + 1 - period), period) - period;
     for (; moving; moving &= moving - 1) dst[std::countr_zero(moving)] += skip;
     pos += skip;
     previous.known = false;
@@ -288,19 +315,23 @@ struct Runner {
         text[pos] == text[pos + 1]) {
       auto src = banks + bank * bank_size() * stride;
       auto dst = banks + (1 - bank) * bank_size() * stride;
-      advance_cycle<1>(pending[bank], src, dst, previous);
+      advance_cycle(pending[bank], src, dst, previous, 1);
       return;
     }
     previous.known = false;
-    // Compare the same phase of successive pairs. Require the next pair
-    // to match too, so word boundaries see the same previous byte.
-    if (!(pos & 1) || text.size() - pos < 3 || count > 16 ||
-        count * stride > 64 || text[pos] == text[pos - 1] ||
-        text[pos + 1] != text[pos - 1] || text[pos + 2] != text[pos])
+    // Compare successive copies at one phase. The lookahead guarantees
+    // identical context for assertions, even beside a non-periodic tail.
+    size_t period = phase.period;
+    if (text.size() - pos <= period || count > 16 || count * stride > 64 ||
+        (phase.pos != View::npos && pos - phase.pos < period) ||
+        pos + 1 < period || text[pos] != text[pos + period] ||
+        std::memcmp(text.data() + pos + 1 - period, text.data() + pos + 1,
+                    period))
       return;
     auto dst = banks + (1 - bank) * bank_size() * stride;
-    if (pos > 1 && phase.pos == pos - 2 && phase.count == count)
-      advance_cycle<2>(phase.pc, phase.tags, dst, phase.drift);
+    if (phase.pos != View::npos && phase.pos == pos - period &&
+        phase.count == count)
+      advance_cycle(phase.pc, phase.tags, dst, phase.drift, period);
     else
       phase.drift.known = false;
     phase.pos = pos;
@@ -316,6 +347,7 @@ struct Runner {
     size_t next_start = pos;
     [[maybe_unused]] Drift drift;
     [[maybe_unused]] Phase phase;
+    if constexpr (Jump) phase.period = std::max<size_t>(2, sample_period(text));
     size_t initial[2 * Groups];
     std::fill_n(initial, stride, View::npos);
     for (;; ++pos) {

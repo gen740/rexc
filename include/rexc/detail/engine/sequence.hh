@@ -44,6 +44,14 @@ struct Candidate {
       while (p.code[at].op == Op::save) at = p.code[at].b;
       return at;
     };
+    if (head.op == Op::boundary) {
+      // Only the first byte of a word run can pass this boundary.
+      // The verifier checks the byte preceding the requested offset.
+      auto after = after_tags(head.b);
+      auto next = p.code[after];
+      if (next.op != Op::byte || p.sets[next.a] != word_bytes) return;
+      pc = after;
+    }
     pc = after_tags(pc);
     head = p.code[pc];
     if (head.op != Op::byte) return;
@@ -72,7 +80,10 @@ struct Candidate {
                                                size_t start) const {
     if (anchored) return start == 0 ? 0 : View::npos;
     if (byte < 0) return start;
-    if (first < 0) return s.find(char(byte), start);
+    if (first < 0) {
+      if (start < s.size() && s[start] == char(byte)) return start;
+      return s.find(char(byte), start);
+    }
     for (size_t i = start; i < s.size();) {
       auto hit = s.find(char(byte), i);
       if (hit == View::npos) break;
@@ -361,6 +372,7 @@ struct Sequence {
     Filter filter;
     char bytes[48]{};
     unsigned left = 0, right = 0;
+    size_t minimum = 0, maximum = 0;
     int body = -1;
 
     constexpr void build(const auto& p) {
@@ -369,14 +381,16 @@ struct Sequence {
       while (pc) {
         auto n = p.code[pc];
         if (n.op != Op::byte) return;
-        int next = Candidate::plus(p, pc);
-        if (next >= 0) {
+        ClassRepeat run(p, pc);
+        if (run.maximum > run.minimum) {
           if (!used || body >= 0 ||
               p.sets[n.a].has((unsigned char)bytes[used - 1]))
             return;
           body = n.a;
           left = used;
-          pc = next;
+          minimum = run.minimum;
+          maximum = run.maximum;
+          pc = run.next;
           continue;
         }
         Interval r(p.sets[n.a]);
@@ -388,13 +402,13 @@ struct Sequence {
         bytes[used++] = char(r.lo);
         pc = n.b;
       }
-      if (left >= 2) right = used - left;
+      if (left) right = used - left;
     }
 
     constexpr View search(const auto& p, View s, size_t start) const {
-      auto minimum = left + 1 + right;
-      if (s.size() < minimum) return {};
-      auto last = s.size() - minimum;
+      auto width = left + minimum + right;
+      if (s.size() < width) return {};
+      auto last = s.size() - width;
       for (; start <= last; ++start) {
         start = filter.next(s, start, last);
         if (start == View::npos) break;
@@ -402,12 +416,16 @@ struct Sequence {
         auto in = [&](size_t i) {
           return p.sets[body].has((unsigned char)s[i]);
         };
-        if (!in(pos) || !s.substr(start).starts_with(View(bytes, left)))
+        if (!in(pos) ||
+            (left > 1 && !s.substr(start).starts_with(View(bytes, left))))
           continue;
+        auto limit = pos + std::min(maximum, s.size() - pos - right);
         do {
           ++pos;
-        } while (pos < s.size() && in(pos));
-        if (s.substr(pos).starts_with(View(bytes + left, right)))
+        } while (pos < limit && in(pos));
+        if (pos < start + left + minimum) continue;
+        if (right == 1 ? s[pos] == bytes[left]
+                       : s.substr(pos).starts_with(View(bytes + left, right)))
           return s.substr(start, pos + right - start);
       }
       return {};
@@ -417,6 +435,8 @@ struct Sequence {
   Candidate candidate;
   EndRun end_run;
   bool valid = false;
+  bool grouped = false;
+  bool boundary = false;
   // A capture-only prefilter. This byte need not be the start of the match.
   int required = -1;
   // A literal following one optional byte has only two possible offsets.
@@ -453,9 +473,21 @@ struct Sequence {
       valid = true;
       return;
     }
+    if (p.names.size() == 1 && candidate.first < 0 && candidate.byte >= 0) {
+      separated.build(p);
+      if (separated.right) {
+        valid = true;
+        return;
+      }
+    }
     unsigned saved = 0;
     for (int pc = p.entry; pc; pc = p.code[pc].b) {
       auto n = p.code[pc];
+      if (pc == p.entry && n.op == Op::boundary && candidate.first >= 0 &&
+          candidate.byte >= 0) {
+        boundary = true;
+        continue;
+      }
       if (n.op == Op::save) {
         if (!valid_tag(n.a, p.names.size()) || size_t(n.a) >= inline_tags)
           return;
@@ -465,6 +497,17 @@ struct Sequence {
       if (n.op != Op::alt && n.op != Op::lazy) return;
       auto child = p.code[n.a];
       if (child.op != Op::byte || (child.b != pc && child.b != n.b)) return;
+      // Consecutive optional copies of the same byte predicate are a
+      // single bounded run. No capture lies between them. The final
+      // split below still has to prove its disjoint exit.
+      auto tail = p.code[n.b];
+      if (child.b == n.b && tail.op == n.op) {
+        auto copy = p.code[tail.a];
+        if (copy.op == Op::byte && copy.a == child.a && copy.b == tail.b) {
+          grouped = true;
+          continue;
+        }
+      }
       int after = n.b;
       while (p.code[after].op == Op::save) after = p.code[after].b;
       // A lazy exit can be consumed eagerly only when the next required
@@ -482,7 +525,6 @@ struct Sequence {
     if (saved + 4 != (1u << (2 * p.names.size()))) return;
     valid = true;
     if (candidate.first >= 0 || candidate.byte < 0) return;
-    if (p.names.size() == 1) separated.build(p);
     unsigned offset = 0;
     int pc = p.entry;
     while (p.code[pc].op == Op::byte) {
@@ -527,8 +569,14 @@ struct Sequence {
     size_t pos;
     size_t tags[inline_tags];
 
+    constexpr bool at_boundary() const {
+      return (pos && word(static_cast<unsigned char>(text[pos - 1]))) !=
+             (pos < text.size() && word(static_cast<unsigned char>(text[pos])));
+    }
+
     [[gnu::always_inline]] constexpr bool step(const auto& p, int pc) {
       auto n = p.code[pc];
+      if (n.op == Op::boundary) return at_boundary();
       if (n.op == Op::save) {
         tags[n.a] = pos;
         return true;
@@ -575,7 +623,9 @@ struct Sequence {
         return true;
       else {
         constexpr auto n = P.code[PC];
-        if constexpr (n.op == Op::save)
+        if constexpr (n.op == Op::boundary) {
+          if (!at_boundary()) return false;
+        } else if constexpr (n.op == Op::save)
           tags[n.a] = pos;
         else if constexpr (n.op == Op::byte) {
           if (pos == text.size() || !accepts<P, n.a>(text[pos])) return false;

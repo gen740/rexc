@@ -3,6 +3,7 @@
 #include <string>
 
 #include "../engine/run.hh"
+#include "scan.hh"
 
 namespace rexc::detail {
 
@@ -19,6 +20,7 @@ class Keywords {
 
   int buckets[512]{};
   std::vector<Item> items;
+  char suffix[2]{};
   static constexpr auto table = [] {
     std::array<bool, 256> t{};
     for (int i = 0; i < 128; ++i) t[i] = word(i);
@@ -36,15 +38,18 @@ class Keywords {
   };
 
   static constexpr bool collect(auto& plan, const auto& p, int pc, Path path,
-                                auto byte, unsigned& budget, int depth) {
+                                auto byte, unsigned& budget, int depth,
+                                int stop) {
     if (depth >= 64) return false;
-    for (; pc; pc = p.code[pc].b) {
-      if (!budget--) return false;
+    // Every path must reach the same exit. Encountering the program
+    // accept before a requested subgraph exit invalidates the plan.
+    for (; pc != stop; pc = p.code[pc].b) {
+      if (!pc || !budget--) return false;
       auto n = p.code[pc];
       if (n.op == Op::alt)
         return n.a < pc && n.b < pc &&
-               collect(plan, p, n.a, path, byte, budget, depth + 1) &&
-               collect(plan, p, n.b, path, byte, budget, depth + 1);
+               collect(plan, p, n.a, path, byte, budget, depth + 1, stop) &&
+               collect(plan, p, n.b, path, byte, budget, depth + 1, stop);
       if (n.op == Op::boundary) {
         if (!path.length)
           path.left = true;
@@ -71,7 +76,7 @@ class Keywords {
             if (count > 1) {
               auto child = path;
               ++child.length;
-              if (!collect(plan, p, n.b, child, byte, budget, depth + 1))
+              if (!collect(plan, p, n.b, child, byte, budget, depth + 1, stop))
                 return false;
             }
           }
@@ -98,15 +103,24 @@ class Keywords {
   }
 
  public:
-  static std::unique_ptr<Keywords> build(const Program& p, auto byte) {
+  static std::unique_ptr<Keywords> build(const Program& p, auto byte,
+                                         int entry = -1, int stop = 0) {
+    if (entry < 0) entry = p.entry;
     if (p.straight || p.code.size() < 16 ||
-        (p.code[p.entry].op != Op::boundary && p.code[p.entry].op != Op::alt))
+        (p.code[entry].op != Op::boundary && p.code[entry].op != Op::alt))
       return {};
     auto plan = std::make_unique<Keywords>();
     unsigned budget = 8192;
-    if (!collect(*plan, p, p.entry, {}, byte, budget, 0) ||
+    if (!collect(*plan, p, entry, {}, byte, budget, 0, stop) ||
         plan->items.size() < 2)
       return {};
+    auto word = plan->items.front().view();
+    if (word.size() >= 2) {
+      auto end = word.substr(word.size() - 2);
+      if (std::all_of(plan->items.begin(), plan->items.end(),
+                      [&](const auto& i) { return i.view().ends_with(end); }))
+        std::copy_n(end.data(), 2, plan->suffix);
+    }
     return plan;
   }
 
@@ -143,12 +157,12 @@ class Keywords {
       return true;
     }
 
-    constexpr Frozen(const auto& p, auto byte) {
+    constexpr Frozen(const auto& p, auto byte, int entry = -1, int stop = 0) {
+      if (entry < 0) entry = p.entry;
       unsigned budget = 8192;
       if (p.code.size() < 16 ||
-          (p.code[p.entry].op != Op::boundary &&
-           p.code[p.entry].op != Op::alt) ||
-          !collect(*this, p, p.entry, {}, byte, budget, 0))
+          (p.code[entry].op != Op::boundary && p.code[entry].op != Op::alt) ||
+          !collect(*this, p, entry, {}, byte, budget, 0, stop))
         count = 0;
     }
 
@@ -168,6 +182,19 @@ class Keywords {
     if (pos && pos < s.size() && ascii(pos - 1))
       while (pos < s.size() && ascii(pos)) ++pos;
     while (pos < s.size()) {
+      if constexpr (requires { plan.suffix; }) {
+        // A complete keyword must finish at a word boundary. Rewind at
+        // most once per token, then reuse the ordinary hash and boundary
+        // checks for the complete token, including non-ASCII neighbours.
+        if (plan.suffix[0]) {
+          if (s.size() - pos < 2) break;
+          auto hit = scan_pair<false>(s, pos, s.size() - 2, plan.suffix[0],
+                                      plan.suffix[1], 1);
+          if (hit == View::npos) break;
+          while (hit > pos && ascii(hit - 1)) --hit;
+          pos = hit;
+        }
+      }
       if (!ascii(pos)) {
         ++pos;
         continue;

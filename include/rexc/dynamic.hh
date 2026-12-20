@@ -81,7 +81,43 @@ class Regex {
   using Scratch = std::vector<std::size_t>;
   std::shared_ptr<const impl::Plan> plan;
 
+  // Repeated anchored calls with no subgroups can produce a span
+  // directly from an already initialized table. The first call follows
+  // the ordinary planner and never pays a second initialization cost.
+  [[gnu::always_inline]] bool anchored_span(View s, Mode mode,
+                                            detail::Capture& out) const {
+    auto table = plan->rows.loaded();
+    if (!table) return false;
+    if ((mode == Mode::prefix || s.size() < 192) &&
+        table->hot.probe(s, mode, out, *table))
+      return true;
+    return table->run(plan->program, s, mode, 0, &out, *table);
+  }
+
+  template <Mode mode>
+  [[gnu::always_inline]] Match anchored_match(View s) const {
+    detail::Capture hit;
+    if (anchored_span(s, mode, hit)) {
+      Match result;
+      result.small[0] = hit;
+      return result;
+    }
+    Scratch scratch;
+    return run(s, mode, 0, scratch);
+  }
+
   Match search_at(View s, size_t pos, Scratch& scratch) const {
+    if (plan->word_literal) {
+      Match m;
+      m.small[0] = plan->word_literal->search(s, pos, impl::word);
+      return m;
+    }
+    if (!pos) {
+      if (auto table = plan->rows.loaded()) {
+        Match m;
+        if (table->hot.search(s, m.small[0], *table)) return m;
+      }
+    }
     if (!plan->possible(s)) return {};
     return run(s, Mode::search, plan->start_offset(s, pos), scratch);
   }
@@ -134,9 +170,17 @@ class Regex {
       return m;
     }
     if (mode == Mode::search && plan->anchored && pos) return m;
+    if (plan->gap) {
+      if (plan->gap->match(s, m.small.data(), [&](int id, int cp) {
+            return plan->alphabet.sets[id].has(cp);
+          }))
+        m.plan = plan;
+      return m;
+    }
     if (plan->chain) {
       if (plan->chain->match(plan->alphabet, s, mode == Mode::full,
-                             m.small.data()))
+                             m.small.data()) &&
+          plan->chain->named)
         m.plan = plan;
       return m;
     }
@@ -145,8 +189,18 @@ class Regex {
       return m;
     }
     if (mode == Mode::search && plan->prefix) {
-      pos = plan->prefix->start(plan->alphabet, s, pos);
+      size_t end = 0;
+      auto initial = pos;
+      pos =
+          plan->prefix->start(plan->alphabet, s, pos, plan->rows.loaded(), end);
       if (pos == View::npos) return m;
+      // Warm transitions for an early hit, including the few bytes
+      // preceding the first candidate. Keep long skips intact.
+      if (!initial && pos < 64 && !end && !p.names.captures()) pos = 0;
+      if (end) {
+        m.small[0] = s.substr(pos, end - pos);
+        return m;
+      }
     }
     const bool use_pairs =
         mode == Mode::search && plan->pairs >= 0 && s.size() - pos >= 256;
@@ -156,13 +210,18 @@ class Regex {
     if (auto ordered = plan->engine.get<detail::OrderedScan>();
         mode == Mode::search && ordered && !use_pairs) {
       auto out = m.prepare(p.names.size());
-      if (ordered->search<true>(p, s, pos, out)) {
+      if ((!ordered->skip_run && !plan->alphabet.mixed &&
+           s.size() - pos >= 512 &&
+           plan->rows.run(p, s, mode, pos, out, plan->alphabet)) ||
+          ordered->search<true>(p, s, pos, out)) {
         if (out[0]) m.plan = plan;
         return m;
       }
     }
     if (mode == Mode::search && plan->anchored) mode = Mode::prefix;
-    m.plan = plan;
+    // A capture-free match owns its only span. It has no name or
+    // delayed capture to resolve through the compiled expression.
+    if (p.names.captures()) m.plan = plan;
     if (mode == Mode::search && plan->words.minimum) {
       plan->words.each(s, pos, [&](size_t at, size_t len) {
         m.small[0] = s.substr(at, len);
@@ -200,6 +259,9 @@ class Regex {
       return m;
     }
     auto out = m.prepare(p.names.size());
+    if (!plan->alphabet.mixed &&
+        plan->rows.run(p, s, mode, pos, out, plan->alphabet))
+      return m;
     if (plan->alphabet.mixed)
       detail::LargePlan::threads(p, s, mode, pos, out, scratch,
                                  impl::MixedCursor{{plan->alphabet}});
@@ -231,21 +293,24 @@ class Regex {
                            : JitStatus::unsupported;
   }
 
-  Match match(View s) const {
-    Scratch scratch;
-    return run(s, Mode::full, 0, scratch);
+  [[gnu::always_inline]] Match match(View s) const {
+    return anchored_match<Mode::full>(s);
   }
 
   bool test(View s) const {
     if (plan->byte_plan) return plan->byte_plan->test(s);
-    return bool(match(s));
+    if (!plan->fits(s.size())) return false;
+    if (plan->chain) return plan->chain->match(plan->alphabet, s, true, nullptr);
+    detail::Capture hit;
+    if (anchored_span(s, Mode::full, hit)) return bool(hit);
+    Scratch scratch;
+    return bool(run(s, Mode::full, 0, scratch));
   }
 
   bool operator()(View s) const { return test(s); }
 
-  Match prefix(View s) const {
-    Scratch scratch;
-    return run(s, Mode::prefix, 0, scratch);
+  [[gnu::always_inline]] Match prefix(View s) const {
+    return anchored_match<Mode::prefix>(s);
   }
 
   Match search(View s, std::size_t pos = 0) const {
@@ -260,7 +325,7 @@ class Regex {
   bool contains(View s) const {
     if (plan->byte_plan) return plan->byte_plan->contains(s);
     if (!plan->possible(s)) return false;
-    if (plan->whole_run()) return test(s);
+    if (plan->whole_run() || plan->gap) return test(s);
     if (plan->words.minimum) {
       if (!plan->words.possible_run(s)) return false;
       bool found = false;
@@ -280,8 +345,11 @@ class Regex {
     if (plan->chain)
       return plan->chain->match(plan->alphabet, s, false, nullptr);
     if (plan->prefix) {
-      pos = plan->prefix->start(plan->alphabet, s, pos);
+      size_t end = 0;
+      pos = plan->prefix->start(plan->alphabet, s, pos, plan->rows.loaded(), end,
+                                true);
       if (pos == View::npos) return false;
+      if (end) return true;
     }
     detail::Capture hit;
     const auto& p = plan->program;
@@ -289,6 +357,10 @@ class Regex {
       if (ordered->search<true, false>(p, s, pos, &hit)) return bool(hit);
     Scratch scratch;
     auto mode = plan->anchored ? Mode::prefix : Mode::search;
+    detail::Capture slots[detail::inline_slots];
+    if (!plan->alphabet.mixed &&
+        plan->rows.run(p, s, mode, pos, slots, plan->alphabet))
+      return bool(slots[0]);
     if (plan->alphabet.mixed)
       detail::LargePlan::threads<false>(p, s, mode, pos, &hit, scratch,
                                         impl::MixedCursor{{plan->alphabet}});
@@ -341,7 +413,7 @@ inline detail::Capture Match::resolve_slot(size_t i) const {
 
 inline Match Regex::first_general(View s, Cursor& cursor) const {
   const auto& p = *plan;
-  if (p.whole_run()) return match(s);
+  if (p.whole_run() || p.gap) return match(s);
   if (auto ordered = p.engine.get<detail::OrderedScan>();
       ordered && ordered->missing_continuation(s))
     return {};
@@ -502,6 +574,9 @@ inline std::optional<size_t> Regex::bulk_count(View input) const {
     });
     return total;
   }
+  if (p.run.set >= 0 && p.run.minimum == 1 && p.run.maximum == View::npos &&
+      p.run.groups.empty())
+    return p.run.count_runs(p.alphabet.sets[p.run.set], input);
   if (p.run.set >= 0 && p.run.minimum == 1 && p.run.maximum == 1 &&
       p.run.groups.empty()) {
     p.run.scan_scalars(p.alphabet.sets[p.run.set], input, 0,
@@ -510,6 +585,21 @@ inline std::optional<size_t> Regex::bulk_count(View input) const {
                          return false;
                        });
     return total;
+  }
+  if (p.prefix && p.prefix->batch && !p.program.names.captures() &&
+      input.size() > 512 &&
+      ((p.program.code[p.program.entry].op == detail::Op::begin &&
+        p.program.code[p.program.entry].a) ||
+       (!p.prefix->literal.empty() &&
+        std::memchr(input.data() + 1, p.prefix->literal.front(), 128)))) {
+    auto& batch = *p.prefix->batch;
+    std::call_once(batch.once, [&] {
+      auto literal = std::span<const int>(p.prefix->literal);
+      if (p.prefix->count || (!literal.empty() && literal.front() >= 128))
+        literal = {};
+      batch.build(p.program, p.alphabet, literal);
+    });
+    if (batch.tail) return batch.count(p.alphabet, input);
   }
   if (p.singles && input.size() <= 256 && p.singles->counter.reused()) {
     auto& single = *p.singles;
@@ -537,7 +627,13 @@ inline std::optional<size_t> Regex::bulk_count(View input) const {
   // The single-scalar classifier guarantees progress and has no assertions.
   // Consume its entire ASCII batch without materializing individual matches.
   auto singles = p.single_scanner(input);
-  if (!singles) return {};
+  if (!singles) {
+    if (input.size() >= 128 && !p.anchored && !p.alphabet.mixed &&
+        p.program.names.size() == 1 && p.run.set < 0 && !p.columns &&
+        !p.interior && !p.choices && p.engine.empty())
+      return p.rows.count(p.program, input, p.alphabet);
+    return {};
+  }
   Scratch scratch;
   size_t pos = 0;
   while ((pos = p.start_offset(input, pos)) < input.size()) {

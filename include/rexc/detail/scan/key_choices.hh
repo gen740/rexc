@@ -21,6 +21,7 @@ struct KeyChoices {
   PairKeys keys;
   size_t count = 0;
   TripleKeys triple;
+  DistantKeys distant;
 
   bool collect(const Program& p, int pc, size_t depth = 0) {
     if (depth == std::size(branches)) return false;
@@ -105,6 +106,17 @@ struct KeyChoices {
     }
     refine_pairs(p);
     if (count != 2) return;
+    if (!keys.fold) {
+      auto a = branches[0].head, b = branches[1].head;
+      const auto length = std::min(branches[0].prefix, branches[1].prefix);
+      for (size_t i = 0; i < length; ++i) {
+        Interval x(p.sets[p.code[a].a]), y(p.sets[p.code[b].a]);
+        if (x.lo == x.hi && y.lo == y.hi) distant.observe(i, x.lo, y.lo);
+        a = p.code[a].b;
+        b = p.code[b].b;
+      }
+      if (distant.gap) return;
+    }
 #ifdef REXC_DETAIL_AVX2
     if (!keys.fold && branches[0].optional && branches[1].optional &&
         branches[0].prefix >= 4 && branches[1].prefix >= 4) {
@@ -179,7 +191,9 @@ struct KeyChoices {
 
   Capture search(const Program& p, View s, size_t pos) const {
     for (; pos < s.size(); ++pos) {
-      if (triple.ready)
+      if (distant.gap)
+        pos = distant.next(s, pos);
+      else if (triple.ready)
         pos = keys.fold ? triple.next<true>(s, pos) : triple.next(s, pos);
       else
         pos = keys.next(s, pos);

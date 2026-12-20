@@ -7,6 +7,45 @@ where a predicate changes. Word boundaries add cuts between word and non-word
 bytes. Token and bidirectional DFAs can compare one byte per interval to merge
 equivalent columns. Small lazy tables can keep the intervals as they are.
 
+## Counting byte matches
+
+The [counting DFA](../../include/rexc/detail/engine/count_dfa.hh) can
+combine two to four byte transitions in one table lookup when there
+are few distinct byte classes. Each entry preserves the next row and
+the number of matches. A missing entry returns control to the ordinary
+walk. The optional table is capped at 524,288 entries (2 MiB).
+
+The first candidate also helps estimate the cost of counting. For a run
+followed by a mandatory separator, a large initial gap favors scanning
+for the separator and recovering the run backwards. Dense separators
+favor the shared rows. Both paths verify the same match boundaries.
+
+For short literals, a repeated title can make a whole book look dense.
+The matcher samples three interior windows on long inputs before using
+the exact SIMD counter. Sampling only chooses the algorithm.
+
+## Captures in dynamic expressions
+
+When alternatives have a branch filter or a shared prefix, the search
+uses it before extracting captures. This lets the range iterator skip
+long gaps between matches.
+
+The [tagged cache](../../include/rexc/detail/engine/tagged_rows.hh) shares
+transitions across calls. A state records ordered instructions and the
+registers that hold capture boundaries. All saves on one transition share
+one input offset. Earlier alternatives keep priority, even when a shorter
+match is already available.
+
+Eligible nonempty programs fit in 64 instructions and have up to three
+captures. The cache reserves 256 state slots and limits each row to 65
+columns including EOF. A busy or exhausted cache returns control to the
+ordinary matcher. A single short call skips construction.
+
+If the leading thread is a greedy loop that accepts every ASCII byte
+except possibly LF, it can advance over verified ASCII blocks before
+the next newline. If the suffix fails, one ordinary walk from the
+original offset recovers any earlier exit. The retry disables speculation.
+
 ## Compact cache
 
 - [Lazy DFA search](../../include/rexc/detail/engine/lazy.hh) builds transitions for

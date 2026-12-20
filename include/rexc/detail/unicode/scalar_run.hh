@@ -2,7 +2,7 @@
 #include <bit>
 #include <mutex>
 
-#include "unicode_set.hh"
+#include "scalar_window.hh"
 
 namespace rexc::unicode::impl {
 
@@ -10,8 +10,8 @@ namespace rexc::unicode::impl {
 // bitmap, so even a property spanning every plane needs only a small index.
 struct ScalarRun {
   mutable std::once_flag ready;
-  mutable std::vector<std::uint16_t> pages;
-  mutable std::vector<detail::Bits> bits;
+  mutable ScalarIndex members;
+  mutable std::unique_ptr<ScalarWindow> window;
   unsigned char table[128]{};
   std::vector<unsigned> groups;
   size_t minimum = 0, maximum = 0;
@@ -95,31 +95,12 @@ struct ScalarRun {
   }
 
   void index(const Set& s) const {
-    if (s.spans.empty() || s.spans.back().hi < 128) return;
-    pages.resize((s.spans.back().hi >> 8) + 1);
-    // Reserve eight contiguous pages for direct two-byte lookups.
-    const bool bounded = minimum >= 8 && maximum != View::npos;
-    bits.resize(bounded ? 10 : 2);
-    bits[1].invert();
-    for (auto r : s.spans) {
-      for (int i = r.lo >> 8; i <= r.hi >> 8; ++i) {
-        int lo = std::max(0, r.lo - (i << 8)),
-            hi = std::min(255, r.hi - (i << 8));
-        auto& page = pages[i];
-        if (lo == 0 && hi == 255)
-          page = 1;
-        else {
-          if (!page) {
-            page = std::uint16_t(bits.size());
-            bits.emplace_back();
-          }
-          bits[page].range(lo, hi);
-        }
-      }
+    members.build(s.spans, minimum >= 8 && maximum != View::npos);
+    if (minimum >= 2 && maximum == View::npos && !s.ascii.words[0] &&
+        !s.ascii.words[1]) {
+      window = std::make_unique<ScalarWindow>();
+      window->build(s, nullptr);
     }
-    if (bounded)
-      for (size_t i = 0; i < std::min<size_t>(8, pages.size()); ++i)
-        bits[2 + i] = bits[pages[i]];
   }
 
   // In an ordered list of whole-run captures the first branch fitting
@@ -166,8 +147,21 @@ struct ScalarRun {
 
   bool has(int c) const {
     if (c < 128) return c >= 0 && table[c];
-    size_t page = c >> 8;
-    return page < pages.size() && bits[pages[page]].has(c & 255);
+    return members.has(c);
+  }
+
+  // A positive unbounded run starts exactly when the predicate
+  // changes from false to true. Reuse the rejecting scalar as a separator.
+  size_t count_runs(const Set& s, View text) const {
+    std::call_once(ready, [&] { index(s); });
+    size_t total = 0;
+    bool inside = false;
+    for (size_t i = 0; i < text.size();) {
+      bool hit = has(utf8::impl::read(text, i));
+      total += hit & !inside;
+      inside = hit;
+    }
+    return total;
   }
 
   // Both first-hit and bulk scans share the UTF-8 decoder and rejection
@@ -261,6 +255,24 @@ struct ScalarRun {
                        size_t& group) const {
     size_t start = pos, count = 0;
     std::call_once(ready, [&] { index(s); });
+    if (window && text.size() - pos >= 256) {
+      // Both leading scalars must be present. Confirm complete encodings
+      // before entering the normal greedy run at the first possible start.
+      for (; text.size() - pos >= 32; pos += 27) {
+        unsigned mask = window->candidates(text.data() + pos, false, true);
+        for (; mask; mask &= mask - 1) {
+          auto at = pos + std::countr_zero(mask);
+          auto next = at;
+          if (has(utf8::impl::read(text, next)) &&
+              has(utf8::impl::read(text, next))) {
+            pos = at;
+            break;
+          }
+        }
+        if (mask) break;
+      }
+      start = pos;
+    }
     auto result = [&](size_t end) {
       if (!groups.empty()) group = groups[maximum - count];
       return text.substr(start, end - start);
@@ -368,7 +380,7 @@ struct ScalarRun {
               auto a = static_cast<unsigned char>(text[pos]);
               auto b = static_cast<unsigned char>(text[pos + 1]);
               if (a < 194 || a >= 224 || (b & 192) != 128 ||
-                  !(bits[2 + (a - 192) / 4].words[a & 3] &
+                  !(members.bits[2 + (a - 192) / 4].words[a & 3] &
                     (std::uint64_t(1) << (b & 63))))
                 break;
               pos += 2;
@@ -395,7 +407,8 @@ struct ScalarRun {
           // 64-bit membership word. If every bit is set, only the final
           // continuation tag still needs checking for this prefix.
           if (c >= 0x10000 &&
-              bits[pages[c >> 8]].words[(c >> 6) & 3] == ~std::uint64_t{}) {
+              members.bits[members.pages[c >> 8]].words[(c >> 6) & 3] ==
+                  ~std::uint64_t{}) {
             std::uint32_t prefix;
             std::memcpy(&prefix, text.data() + before, 4);
             auto key = std::uint64_t(prefix) * 0x100000001ULL;

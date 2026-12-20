@@ -1,6 +1,7 @@
 #pragma once
 #include <cstring>
 
+#include "byte_heads.hh"
 #include "scan_class.hh"
 
 namespace rexc::detail {
@@ -8,6 +9,7 @@ namespace rexc::detail {
 // Collect literal alternatives in source order. Each byte and each branch
 // uses at least one instruction, so their storage is bounded by the program.
 struct Alternatives {
+  static constexpr size_t buckets = 8;
   char bytes[limit]{};
   unsigned char lengths[limit]{};
   int count = 0;
@@ -68,7 +70,7 @@ struct Alternatives {
   // Each bit represents one branch, in source order. Intersecting all
   // four tables identifies exact two-byte prefixes, including binary data.
   struct PrefixFilter {
-    std::uint8_t low[2][16]{}, high[2][16]{}, offsets[8]{};
+    std::uint8_t low[2][16]{}, high[2][16]{}, offsets[buckets]{};
 #ifdef REXC_DETAIL_NEON
     std::uint8_t initial[64]{};
     std::uint8_t third[16]{};
@@ -87,7 +89,10 @@ struct Alternatives {
       size_t step = 0;
       for (int i = 0; i < a.count; ++i) {
         auto x = static_cast<unsigned char>(a.bytes[step]);
-        size_t w = x >= 224 && x < 240 ? 3 : x >= 194 && x < 224 ? 2 : 0;
+        size_t w = x >= 240 && x <= 244  ? 4
+                   : x >= 224 && x < 240 ? 3
+                   : x >= 194 && x < 224 ? 2
+                                         : 0;
         if (!w || (i && w != gap) || a.lengths[i] < 2 * w) {
           gap = 1;
           break;
@@ -128,7 +133,7 @@ struct Alternatives {
       }
       ready = true;
 #ifdef REXC_DETAIL_NEON
-      // Check up to three trailing bytes in six bytes of each prefix.
+      // Check up to three trailing bytes in the first two or three scalars.
       // The first must be a continuation byte for the 64-entry table.
       // The following bytes use only their low nibbles. A positive
       // block still goes through candidates() and full verification.
@@ -185,7 +190,8 @@ struct Alternatives {
       auto possible = [&](const std::uint8_t* p) {
         auto x = vsubq_u8(vld1q_u8(p), vdupq_n_u8(base));
 
-        auto y = vandq_u8(vld1q_u8(p + (Multi ? gap : 1)), vdupq_n_u8(15));
+        auto next = vld1q_u8(p + (Multi ? gap : 1));
+        auto y = vandq_u8(next, vdupq_n_u8(15));
         if constexpr (Multi) {
           auto hits = vandq_u8(vqtbl4q_u8(vld1q_u8_x4(initial), x),
                                vqtbl1q_u8(vld1q_u8(low[1]), y));
@@ -193,13 +199,18 @@ struct Alternatives {
             hits = vandq_u8(
                 hits, vqtbl1q_u8(vld1q_u8(third),
                                  vandq_u8(vld1q_u8(p + 4), vdupq_n_u8(15))));
+          else
+            // Two longer scalars have no spare third byte. Requiring
+            // the full second key avoids frequent low-nibble aliases.
+            hits &= vqtbl1q_u8(vld1q_u8(high[1]), vshrq_n_u8(next, 4));
           return hits;
         }
         auto heads = wide ? vqtbl2q_u8(vld1q_u8_x2(initial), x)
                           : vqtbl1q_u8(vld1q_u8(initial), x);
         return vandq_u8(heads, vqtbl1q_u8(vld1q_u8(low[1]), y));
       };
-      for (; text.size() - start >= 32 + (Multi ? 5 : 1); start += 32) {
+      auto lookahead = Multi ? std::max(size_t(5), offset + gap) : 1;
+      for (; text.size() - start >= 32 + lookahead; start += 32) {
         auto p = reinterpret_cast<const std::uint8_t*>(text.data() + start +
                                                        (Multi ? offset : 0));
         if (vmaxvq_u8(vorrq_u8(possible(p), possible(p + 16)))) break;
@@ -335,6 +346,8 @@ struct Alternatives {
   }
 
   Starts starts;
+  DistantKeys distant;
+  HeadPairs projected;
   Alternatives() = default;
 
   constexpr explicit Alternatives(const auto& p) {
@@ -347,8 +360,37 @@ struct Alternatives {
   }
 
   constexpr void prepare() {
+    if (common && count == 2)
+      for (size_t i = 0; i < std::min(lengths[0], lengths[1]); ++i)
+        distant.observe(i, bytes[i], bytes[i + lengths[0]]);
     if (count && !common) {
       starts = Starts(first_bytes);
+      // Several lower-case words can have very common two-byte
+      // prefixes in prose. Select a later column for those choices.
+      bool lower = count >= 3 && count <= 8;
+      for (int i = 0, offset = 0; lower && i < count; ++i) {
+        lower = bytes[offset] >= 'a' && bytes[offset] <= 'z' && lengths[i] >= 3;
+        offset += lengths[i];
+      }
+      if (count > 8 || lower ||
+          (count >= 3 && starts.a >= 0 &&
+           static_cast<unsigned char>(bytes[0]) < 128)) {
+        unsigned width = 8;
+        for (int i = 0; i < count; ++i)
+          width = std::min(width, unsigned(lengths[i]));
+        if (width >= 2) {
+          projected.gap = width - 1;
+          projected.extra = width > 2 ? width / 2 : 0;
+          size_t base = 0;
+          for (int i = 0; i < count; ++i) {
+            projected.add(i, 0, bytes[base]);
+            projected.add(i, 1, bytes[base + projected.gap]);
+            if (projected.extra)
+              projected.add(i, 2, bytes[base + projected.extra]);
+            base += lengths[i];
+          }
+        }
+      }
       if (static_cast<unsigned char>(bytes[0]) >= 194 && count >= 3 &&
           count <= 8)
         starts = Starts{};
@@ -453,8 +495,26 @@ struct Alternatives {
   }
 #endif
   constexpr View search(View text, size_t start) const {
+    if (!std::is_constant_evaluated() && distant.gap) {
+      for (auto pos = distant.next(text, start); pos != View::npos;
+           pos = distant.next(text, pos + 1))
+        if (auto hit = verify_all(text.substr(pos)); !hit.empty()) return hit;
+      return {};
+    }
     if (!common) {
       if (start >= text.size()) return {};
+      // An iterator that has already found a match often advances
+      // less than a vector at a time. Prefer exact ready prefixes
+      // there, retaining the projection for larger dictionaries.
+      if (!std::is_constant_evaluated() && projected.gap &&
+          (!start || !filter.ready)) {
+        View result;
+        projected.next(text, start, [&](size_t i) {
+          result = verify_all(text.substr(i));
+          return !result.empty();
+        });
+        return result;
+      }
       if (!std::is_constant_evaluated() && starts.a >= 0) {
 #if defined(REXC_DETAIL_AVX2) || defined(REXC_DETAIL_NEON)
         if (starts.b >= 0 && lengths[0] >= 2 && lengths[1] >= 2 &&

@@ -1,19 +1,19 @@
 #pragma once
 #include "../scan/keywords.hh"
-#include "scalar_chain.hh"
+#include "unicode_set.hh"
 
 namespace rexc::unicode::impl {
 
 // Two captured non-word runs surrounding a dictionary of whole words.
 // No token can overlap either run. The dictionary selects the first
 // token, then each delimiter is extended greedily up to the search edge.
-struct PaddedKeywords {
-  int before = -1, after = -1;
-  std::unique_ptr<detail::Keywords> words;
+struct KeywordPadding {
+  int entry = -1, exit = 0, before = -1, after = -1;
 
-  bool build(const detail::Program& p, const Alphabet& a) {
+  static constexpr KeywordPadding inspect(const auto& p, bool mixed,
+                                          auto nonword) {
     using detail::Op;
-    if (a.mixed || p.names.size() != 3 || p.code.size() < 16) return false;
+    if (mixed || p.names.size() != 3 || p.code.size() < 16) return {};
     auto run = [&](int& pc, int tag) {
       auto open = p.code[pc];
       if (open.op != Op::save || open.a != tag) return -1;
@@ -21,56 +21,75 @@ struct PaddedKeywords {
       if (split.op != Op::alt) return -1;
       auto body = p.code[split.a], close = p.code[split.b];
       if (body.op != Op::byte || body.b != open.b || close.op != Op::save ||
-          close.a != tag + 1 ||
-          !disjoint(a.sets[body.a].spans, property("word", 0)))
+          close.a != tag + 1 || !nonword(body.a))
         return -1;
       pc = close.b;
       return body.a;
     };
     int entry = p.entry;
-    before = run(entry, 2);
-    if (before < 0 || p.code[entry].op != Op::boundary) return false;
+    int before = run(entry, 2);
+    if (before < 0 || p.code[entry].op != Op::boundary) return {};
     int exit = 0;
     for (size_t i = 1; i < p.code.size(); ++i)
       if (p.code[i].op == Op::save && p.code[i].a == 4) {
-        if (exit) return false;
+        if (exit) return {};
         exit = int(i);
       }
     int end = exit;
-    after = run(end, 4);
-    if (after < 0 || end) return false;
-    // Both tag pairs must surround the entire dictionary. No path
-    // may avoid the closing boundary and the second captured run.
-    auto inner = p;
-    inner.entry = entry;
-    for (int i = entry; i > exit; --i) {
-      auto& n = inner.code[i];
-      if (n.b == exit && n.op == Op::boundary)
-        n.b = 0;
-      else if (n.b <= exit || (n.op == Op::alt && n.a <= exit))
-        return false;
+    int after = run(end, 4);
+    if (after < 0 || end) return {};
+    return {entry, exit, before, after};
+  }
+
+  constexpr void extend(View text, size_t floor, detail::Capture* out,
+                        auto accepts) const {
+    auto start = size_t(out[0]->data() - text.data()),
+         end = start + out[0]->size();
+    auto left = start, right = end;
+    while (left > floor) {
+      auto [pos, c] = utf8::impl::previous(text, left, floor);
+      if (!accepts(before, c)) break;
+      left = pos;
     }
-    words = detail::Keywords::build(inner, [&](int id) {
-      const auto& set = a.sets[id];
-      if (!set.spans.empty() && set.spans.back().hi >= 128)
-        return detail::Bits{};
-      return set.ascii;
+    while (right < text.size()) {
+      auto pos = right;
+      if (!accepts(after, utf8::impl::scalar(text, pos))) break;
+      right = pos;
+    }
+    out[0] = text.substr(left, right - left);
+    out[1] = text.substr(left, start - left);
+    out[2] = text.substr(end, right - end);
+  }
+};
+
+struct PaddedKeywords {
+  KeywordPadding padding;
+  std::unique_ptr<detail::Keywords> words;
+
+  bool build(const detail::Program& p, const Alphabet& a) {
+    padding = KeywordPadding::inspect(p, a.mixed, [&](int id) {
+      return disjoint(a.sets[id].spans, property("word", 0));
     });
+    if (padding.entry < 0) return false;
+    words = detail::Keywords::build(
+        p,
+        [&](int id) {
+          const auto& set = a.sets[id];
+          if (!set.spans.empty() && set.spans.back().hi >= 128)
+            return detail::Bits{};
+          return set.ascii;
+        },
+        padding.entry, padding.exit);
     return bool(words);
   }
 
   bool search(const Alphabet& a, View text, size_t start, detail::Capture* out,
               auto boundary) const {
     size_t ignored;
-    auto token = words->search(text, start, ignored, boundary);
-    if (!token) return false;
-    auto begin = size_t(token->data() - text.data()),
-         end = begin + token->size();
-    size_t left = a.sets[before].run_start(text, start, begin);
-    size_t right = a.sets[after].run_end(text, end);
-    out[0] = text.substr(left, right - left);
-    out[1] = text.substr(left, begin - left);
-    out[2] = text.substr(end, right - end);
+    out[0] = words->search(text, start, ignored, boundary);
+    if (!out[0]) return false;
+    padding.extend(text, start, out,
+                   [&](int id, int c) { return a.sets[id].has(c); });
     return true;
   }
 };

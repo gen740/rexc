@@ -29,6 +29,17 @@ int main() {
   }
   assert(unicode.find_all("cat 猫 Ελληνικά").count() == 3);
   assert(words == 3 && allocations == start);
+  std::array<char, 8192> run;
+  run.fill('j');
+  run[run.size() - 2] = '_';
+  std::string_view input(run.data(), run.size());
+  constexpr auto joined = rexc::regex<R"(\p{L}+_\p{L}+)">;
+  assert(joined.search(input).view() == input && joined.test(input));
+  assert(allocations == start);
+  constexpr auto bounded = rexc::regex<R"((?i)\bCAFÉ\b)">;
+  assert(bounded.search("☃café🐇").view() == "café");
+  assert(!bounded.search("Ωcafé"));
+  assert(allocations == start);
   constexpr auto static_wide = rexc::bytes::regex<
       "()()()()()()()()()()()()()()()()"
       "()()()()()()()()()()()()()()()()(?<tail>a+)">;

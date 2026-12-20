@@ -6,6 +6,7 @@
 
 #include "../engine/chain.hh"
 #include "../engine/span.hh"
+#include "../engine/static_loop.hh"
 #include "../engine/static_paths.hh"
 #include "../engine/static_search.hh"
 #include "../scan/scan_alternatives.hh"
@@ -96,6 +97,10 @@ struct StaticRegex {
   static constexpr detail::Suffix suffix{program};
   static constexpr detail::Window window{program};
   static constexpr detail::SpanPlan spans{program};
+  static constexpr auto cycle = detail::SpanPlan::cycle(program, [](int set) {
+    detail::Interval r(program.sets[set]);
+    return r.lo == r.hi ? unsigned(r.lo) : ~0u;
+  });
   static constexpr detail::Delimited delimited{program};
   static constexpr detail::GreedyWindow greedy{program};
   static constexpr detail::UniformRepeat repeat{program};
@@ -226,6 +231,13 @@ inline constexpr StaticRegex<Pattern> regex{};
 
 template <Literal P>
 constexpr StaticMatch<P> StaticRegex<P>::match(std::string_view text) const {
+  if constexpr (cycle.has_value()) {
+    if (cycle->match(text)) {
+      StaticMatch<P> m;
+      cycle->tags.apply(text, program.names.size(), m.values.data());
+      return m;
+    }
+  }
   if constexpr (specialize) {
     StaticMatch<P> m;
     constexpr auto& plan = detail::fixed<P>;
@@ -429,6 +441,14 @@ constexpr StaticMatch<P> StaticRegex<P>::run(std::string_view s,
         }
       }
     }
+  }
+  if constexpr (program.names.size() > 1 && !chain.has_value() &&
+                detail::StaticLoop<detail::program<P>>::enabled) {
+    if (!std::is_constant_evaluated() && start <= s.size() &&
+        s.size() - start >= 256 &&
+        detail::StaticLoop<detail::program<P>>::run(s, mode, start,
+                                                    m.values.data()))
+      return m;
   }
   if constexpr (!threads && !program.straight && program.code.size() > 64) {
     if constexpr (detail::LeadTail<P>{}.width) {

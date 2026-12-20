@@ -27,6 +27,20 @@ The native [hardening test](../tests/hardening.cc) exercises both machine
 code emitters, parser limits and generated patterns. To replay a seed,
 run `build/rexc_hardening 740`.
 
+The [edge tests](../tests/edges.cc) compare the dynamic matcher with the
+ordered NFA on malformed UTF-8, ambiguous captures, periodic inputs and
+cache exhaustion. They also check scalar classification across the entire
+Unicode range. The [static tests](../tests/static_edges.cc) compare byte
+offsets and every capture with the ordered matcher. The
+[byte tests](../tests/byte_edges.cc) include alternate inputs, early exits
+and count-cache limits. [Pattern set tests](../tests/experimental.cc) check overlapping
+IDs against separate byte searches.
+
+Run `bash bench/run.sh edges` for the 427 additional workloads or
+`bash bench/run.sh source` for 28 searches on each of two C++ corpora.
+[Inputs and methods](../bench/README.md#cases-outside-rebar) are
+documented separately from the Rebar scores.
+
 The [CI workflow](../.github/workflows/ci.yml) covers Linux, macOS, a portable
 ASan/UBSan build and Emscripten. To run all 345 cases from the
 [Fowler tables in Rust regex 1.12.3](https://github.com/rust-lang/regex/tree/1.12.3/testdata/fowler),
@@ -105,6 +119,7 @@ The static views retain earlier measurements.
 
 - [JIT break-even](engine/jit.md#when-does-jit-pay-off) for repeated matches
 - [Stress cases](engine/stress.md) for nested repetitions and capture checks
+- [Cases outside Rebar](../bench/README.md#cases-outside-rebar) for multilingual text, captures and pattern sets
 
 For interactive stress charts and the [11 microbenchmarks](../bench/comparison/README.md),
 open `docs/benchmarks/index.html` locally.

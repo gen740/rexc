@@ -25,6 +25,56 @@ constexpr int scalar(View s, size_t& pos) {
              : int(code);
 }
 
+// The caller has four readable bytes. This common case validates
+// three bytes together, leaving the fourth byte untouched.
+[[gnu::always_inline]] inline int three(const char* p) {
+  std::uint32_t v;
+  std::memcpy(&v, p, sizeof(v));
+  if ((v & 0xc0c0f0u) != 0x8080e0u) return -1;
+  unsigned cp = ((v & 15) << 12) | ((v >> 2) & 0xfc0) | ((v >> 16) & 63);
+  return cp < 2048 || cp - 0xd800 < 0x800 ? -1 : int(cp);
+}
+
+// Read a valid scalar or advance one byte on malformed input. Bulk
+// matching needs the next possible start even when a sequence is truncated.
+[[gnu::always_inline]] inline int read(View s, size_t& pos) {
+  auto lead = static_cast<unsigned char>(s[pos]);
+  if (lead < 128) {
+    ++pos;
+    return lead;
+  }
+  if (s.size() - pos >= 4) {
+    auto ptr = reinterpret_cast<const unsigned char*>(s.data() + pos);
+    unsigned a = ptr[1], b = ptr[2], c = ptr[3];
+    if (lead < 224) {
+      if (lead >= 194 && (a & 192) == 128) {
+        pos += 2;
+        return ((lead & 31) << 6) | (a & 63);
+      }
+    } else if (lead < 240) {
+      unsigned cp = ((lead & 15) << 12) | ((a & 63) << 6) | (b & 63);
+      if (((a ^ 128) | (b ^ 128)) < 64 && cp >= 2048 && cp - 0xd800 >= 0x800) {
+        pos += 3;
+        return int(cp);
+      }
+    } else {
+      unsigned cp =
+          ((lead & 7) << 18) | ((a & 63) << 12) | ((b & 63) << 6) | (c & 63);
+      if (lead <= 244 && ((a ^ 128) | (b ^ 128) | (c ^ 128)) < 64 &&
+          cp - 0x10000 < 0x100000) {
+        pos += 4;
+        return int(cp);
+      }
+    }
+    ++pos;
+    return -1;
+  }
+  auto start = pos;
+  auto value = scalar(s, pos);
+  if (value < 0) pos = start + 1;
+  return value;
+}
+
 // Decode backwards without reading past the candidate boundary or before
 // the caller's search offset. A partial scalar never participates in a run.
 struct PreviousScalar {

@@ -29,6 +29,98 @@ struct SpanPlan {
     }
   };
 
+  // A deterministic path can enter a greedy literal cycle after a
+  // fixed prefix. Prove that taking every complete copy leaves exactly
+  // one possible exit. Saves on that cycle belong to the last copy.
+  struct Cycle {
+    Recipe tags;
+    char bytes[96]{};
+    size_t head = 0, period = 0, total = 0;
+
+    constexpr bool match(View s) const {
+      if (s.size() < total || (s.size() - total) % period) return false;
+      auto width = total - head - period;
+      auto tail = s.size() - width;
+      return s.starts_with(View(bytes, head + period)) &&
+             s.ends_with(View(bytes + head + period, width)) &&
+             s.substr(head, tail - head - period) ==
+                 s.substr(head + period, tail - head - period);
+    }
+  };
+
+  // The callback returns one complete encoding (most significant byte
+  // first), or ~0u for a predicate with more than one possible scalar.
+  static constexpr std::optional<Cycle> cycle(const auto& p, auto encoded) {
+    using enum Op;
+    if (p.names.size() < 2 || p.names.size() > inline_slots || p.code.empty() ||
+        p.code.size() > 64)
+      return {};
+    Cycle result;
+    std::fill_n(result.tags.tags, slots, missing);
+    unsigned from_end = 0;
+    int pc = p.entry;
+    if (p.code[pc].op == begin) pc = p.code[pc].b;
+    unsigned guard = ~0u;
+    size_t fuel = 2 * p.code.size();
+    auto step = [&](bool prefix) {
+      if (!fuel--) return false;
+      auto n = p.code[pc];
+      pc = n.b;
+      if (n.op == save) {
+        if (!valid_tag(n.a, p.names.size())) return false;
+        result.tags.tags[n.a - 2] = result.total;
+        if (!prefix) from_end |= 1u << (n.a - 2);
+        return true;
+      }
+      if (n.op != byte) return false;
+      unsigned value = encoded(n.a);
+      if (value == ~0u) return false;
+      if (!prefix && result.total == result.head) guard = value;
+      if (result.period && result.total == result.head + result.period &&
+          value == guard)
+        return false;
+      for (int j = (std::bit_width(value | 1u) - 1) / 8; j >= 0; --j) {
+        if (result.total == sizeof(result.bytes)) return false;
+        result.bytes[result.total++] = char(value >> (8 * j));
+      }
+      return true;
+    };
+    while (p.code[pc].op != alt)
+      if (!step(true)) return {};
+    result.head = result.total;
+    int split = pc;
+    pc = p.code[split].a;
+    while (pc != split)
+      if (!step(false)) return {};
+    result.period = result.total - result.head;
+    if (!result.period) return {};
+    pc = p.code[split].b;
+    while (pc) {
+      auto n = p.code[pc];
+      if (n.op == end && !n.b) break;
+      if (n.op == alt) {
+        // An outer loop can also try to start a fresh iteration.
+        // Its preferred arm must require the same first scalar.
+        if (result.total != result.head + result.period || !fuel--) return {};
+        auto next = p.code[n.a];
+        while (next.op == save) {
+          if (!fuel--) return {};
+          next = p.code[next.b];
+        }
+        if (next.op != byte || encoded(next.a) != guard) return {};
+        pc = n.b;
+      } else if (!step(false))
+        return {};
+    }
+    for (unsigned i = 0; i < slots; ++i) {
+      auto& tag = result.tags.tags[i];
+      if (from_end & (1u << i)) tag = ~(int(result.total) - tag);
+      if ((i & 1) && (tag == missing) != (result.tags.tags[i - 1] == missing))
+        return {};
+    }
+    return result;
+  }
+
   // When both ends are anchored and every consuming edge accepts every
   // byte, a single unbounded class loop absorbs exactly the excess over
   // the fixed width. Resolve tags on either side without reading the input.

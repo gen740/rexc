@@ -14,6 +14,19 @@ using detail::View;
 using std::size_t;
 using Spans = std::span<const Interval>;
 
+// Sorted Unicode intervals allow the same disjoint-exit proof as for bytes.
+constexpr bool disjoint(Spans a, Spans b) {
+  while (!a.empty() && !b.empty()) {
+    if (a.front().hi < b.front().lo)
+      a = a.subspan(1);
+    else if (b.front().hi < a.front().lo)
+      b = b.subspan(1);
+    else
+      return false;
+  }
+  return true;
+}
+
 // Interned predicates can share the same storage. Other normalized
 // predicates can be compared in blocks when intervals have no padding.
 constexpr bool same_ranges(Spans a, Spans b) {
@@ -305,10 +318,53 @@ inline const std::vector<Interval>& property(View name, size_t pos,
   return page.ranges;
 }
 
+// Uniform pages share the empty or full bitmap. Only partially occupied
+// pages need their own 256 bits, even for properties covering many planes.
+struct ScalarIndex {
+  std::vector<std::uint16_t> pages;
+  std::vector<detail::Bits> bits;
+
+  void build(Spans spans, bool bounded = false) {
+    if (spans.empty() || spans.back().hi < 128) return;
+    pages.resize((spans.back().hi >> 8) + 1);
+    // Reserve eight contiguous pages for direct two-byte lookups.
+    bits.resize(bounded ? 10 : 2);
+    bits[1].invert();
+    for (auto r : spans) {
+      for (int i = r.lo >> 8; i <= r.hi >> 8; ++i) {
+        int lo = std::max(0, r.lo - (i << 8)),
+            hi = std::min(255, r.hi - (i << 8));
+        auto& page = pages[i];
+        if (lo == 0 && hi == 255)
+          page = 1;
+        else {
+          if (!page) {
+            page = std::uint16_t(bits.size());
+            bits.emplace_back();
+          }
+          bits[page].range(lo, hi);
+        }
+      }
+    }
+    if (bounded)
+      for (size_t i = 0; i < std::min<size_t>(8, pages.size()); ++i)
+        bits[2 + i] = bits[pages[i]];
+  }
+
+  bool has(unsigned c) const {
+    auto page = c >> 8;
+    return page < pages.size() && bits[pages[page]].has(c & 255);
+  }
+};
+
 inline bool word(int c) {
-  if (c < 128) return detail::word(c);
-  static const auto& set = property("word", 0);
-  return contains(set, c);
+  if (c < 128) return c >= 0 && detail::word(c);
+  static const auto table = [] {
+    ScalarIndex index;
+    index.build(property("word", 0));
+    return index;
+  }();
+  return table.has(c);
 }
 
 struct Alphabet {

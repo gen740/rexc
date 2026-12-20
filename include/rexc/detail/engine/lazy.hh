@@ -11,6 +11,30 @@ namespace rexc::detail {
 inline size_t repeated_bytes(View s, size_t period) {
   if (!period || s.size() < period) return 0;
   size_t n = period;
+  // One load stream suffices for a uniform run. Compare several vectors
+  // before taking a branch, then locate the exact boundary below.
+  if (period == 1 && s.size() >= 129) {
+#if defined(REXC_DETAIL_AVX2)
+    auto byte = _mm256_set1_epi8(s.front());
+    for (; s.size() - n >= 128; n += 128) {
+      auto p = reinterpret_cast<const __m256i*>(s.data() + n);
+      auto diff = [&](int i) {
+        return _mm256_xor_si256(byte, _mm256_loadu_si256(p + i));
+      };
+      auto v = (diff(0) | diff(1)) | (diff(2) | diff(3));
+      if (!_mm256_testz_si256(v, v)) break;
+    }
+#elif defined(REXC_DETAIL_NEON)
+    auto byte = vdupq_n_u8(s.front());
+    for (; s.size() - n >= 128; n += 128) {
+      auto p = reinterpret_cast<const std::uint8_t*>(s.data() + n);
+      auto diff = [&](int i) { return veorq_u8(byte, vld1q_u8(p + 16 * i)); };
+      auto lo = (diff(0) | diff(1)) | (diff(2) | diff(3));
+      auto hi = (diff(4) | diff(5)) | (diff(6) | diff(7));
+      if (vmaxvq_u8(lo | hi)) break;
+    }
+#endif
+  }
   while (s.size() - n >= 32 &&
          !std::memcmp(s.data() + n - period, s.data() + n, 32))
     n += 32;

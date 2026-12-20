@@ -1,8 +1,9 @@
 #pragma once
+#include "../bytes.hh"
 #include "../detail/experimental/loop.hh"
 #include "../detail/experimental/parallel.hh"
+#include "../detail/experimental/regex_set.hh"
 #include "../detail/jit/tagged.hh"
-#include "../bytes.hh"
 
 namespace rexc::experimental {
 

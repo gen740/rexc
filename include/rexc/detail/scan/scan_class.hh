@@ -3,6 +3,37 @@
 
 namespace rexc::detail {
 
+// Count X Y* with arbitrary byte classes. Before lane i the previous
+// match is active iff the incoming carry is set. X generates a carry,
+// Y propagates it, and any other byte stops it. A new match starts
+// at X unless an active match can consume that byte as Y.
+inline size_t count_runs(View s, const Bits& first, const Bits& repeat) {
+  size_t total = 0, i = 0;
+  bool active = false;
+  if (&first == &repeat) {
+    for (; s.size() - i >= 32; i += 32) {
+      auto bits = ByteMask{first}.mask(s.data() + i);
+      total += std::popcount(bits & ~((bits << 1) | active));
+      active = bits >> 31;
+    }
+  } else {
+    for (; s.size() - i >= 32; i += 32) {
+      auto x = ByteMask{first}.mask(s.data() + i);
+      auto y = ByteMask{repeat}.mask(s.data() + i);
+      auto sum = std::uint64_t(x) + (x | y) + active;
+      total += std::popcount(x & ~(y & unsigned(sum)));
+      active = sum >> 32;
+    }
+  }
+  for (; i < s.size(); ++i) {
+    auto c = static_cast<unsigned char>(s[i]);
+    bool head = first.has(c), extend = active && repeat.has(c);
+    total += head && !extend;
+    active = head || extend;
+  }
+  return total;
+}
+
 // Recognize a required leading byte followed by one repeated ASCII class.
 // For each low nibble, encode the accepted high nibbles as an 8-bit mask.
 // The upper half of the high-nibble table is zero to reject non-ASCII.
@@ -123,6 +154,40 @@ struct ClassRun {
   }
 #endif
 
+  // Skip only complete blocks covered by the nibble masks. The caller
+  // handles the first mixed block and any short tail.
+  size_t skip_blocks([[maybe_unused]] View s, size_t start) const {
+#ifdef REXC_DETAIL_NEON
+    while (start < s.size() && s.size() - start >= 64) {
+      auto ptr = reinterpret_cast<const std::uint8_t*>(s.data() + start);
+      auto table = vld1q_u8(masks);
+      const uint8x16_t bits = {1, 2, 4, 8, 16, 32, 64, 128};
+      auto reject = [&](size_t i) {
+        auto v = vld1q_u8(ptr + i);
+        return vtstq_u8(vqtbl1q_u8(table, vandq_u8(v, vdupq_n_u8(15))),
+                        vqtbl1q_u8(bits, vshrq_n_u8(v, 4)));
+      };
+      auto lo = vandq_u8(reject(0), reject(16));
+      auto hi = vandq_u8(reject(32), reject(48));
+      if (!vminvq_u8(vandq_u8(lo, hi))) break;
+      start += 64;
+    }
+#elif defined(REXC_DETAIL_AVX2)
+    while (s.size() - start >= 64) {
+      auto p = s.data() + start;
+      if (_mm256_movemask_epi8(_mm256_or_si256(outside(p), outside(p + 32))))
+        break;
+      start += 64;
+    }
+#endif
+#if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_WASM) || \
+    defined(REXC_DETAIL_SSSE3)
+    while (s.size() - start >= 16 && vector_test(s.substr(start, 16)))
+      start += 16;
+#endif
+    return start;
+  }
+
   constexpr size_t locate(const auto& p, View s, size_t start) const {
     if (!std::is_constant_evaluated() && starts.a >= 0)
       return starts.next(s, start);
@@ -147,22 +212,8 @@ struct ClassRun {
 #ifdef REXC_DETAIL_NEON
     // Frozen classes already fold the lookup tables into the short loop.
     if (!std::is_constant_evaluated() &&
-        std::is_same_v<std::remove_cvref_t<decltype(p)>, Program>) {
-      while (start < s.size() && s.size() - start >= 64) {
-        auto ptr = reinterpret_cast<const std::uint8_t*>(s.data() + start);
-        auto table = vld1q_u8(masks);
-        const uint8x16_t bits = {1, 2, 4, 8, 16, 32, 64, 128};
-        auto reject = [&](size_t i) {
-          auto v = vld1q_u8(ptr + i);
-          return vtstq_u8(vqtbl1q_u8(table, vandq_u8(v, vdupq_n_u8(15))),
-                          vqtbl1q_u8(bits, vshrq_n_u8(v, 4)));
-        };
-        auto lo = vandq_u8(reject(0), reject(16));
-        auto hi = vandq_u8(reject(32), reject(48));
-        if (!vminvq_u8(vandq_u8(lo, hi))) break;
-        start += 64;
-      }
-    }
+        std::is_same_v<std::remove_cvref_t<decltype(p)>, Program>)
+      start = skip_blocks(s, start);
 #endif
     while (start < s.size()) {
 #if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_WASM) || \

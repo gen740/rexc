@@ -316,8 +316,16 @@ struct Filter {
           scan_pair<false>(s, start + offset, last + offset, byte, second, gap);
       // Pay for a third stream only after a rejected pair.
       if (gap == 2 && middle >= 0 && hit != View::npos &&
-          hit - (start + offset) < 512 && s[hit + 1] != char(middle))
-        hit = triple(s, hit + 1, last + offset, byte, middle, second);
+          hit - (start + offset) < 512 && s[hit + 1] != char(middle)) {
+        // The middle byte just rejected an outer pair. A sparse middle
+        // can reject the whole remaining block with a single stream.
+        auto i = hit + 1;
+        if (last + offset - hit >= 512) {
+          i = sparse_byte(s.substr(1, last + offset + 1), i, char(middle));
+          if (i == View::npos) return i;
+        }
+        hit = triple(s, i, last + offset, byte, middle, second);
+      }
       return hit == View::npos ? hit : hit - offset;
     }
     const auto end = last + offset + 1;
@@ -339,10 +347,10 @@ constexpr Filter fixed_filter(const auto& p) {
       filter.add_range(range.lo, range.hi, pos, 1);
     ++pos;
   }
-  // No singleton survived (for example an ASCII case-folded literal).
-  // A pair of possible starts still rejects most windows without decoding
-  // a single instruction. Standalone classes have their own scanner.
-  if ((filter.byte < 0 || filter.second < 0) && pos > 1) {
+  // Prefer two folded letters to a common pair of delimiters. A single
+  // folded predicate still needs the exact singleton when one exists.
+  if (pos > 1 &&
+      (filter.second < 0 || (!word(filter.byte) && !word(filter.second)))) {
     for (int pc = p.entry; pc; pc = p.code[pc].b) {
       auto n = p.code[pc];
       if (n.op != Op::byte) continue;
