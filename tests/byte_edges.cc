@@ -150,7 +150,7 @@ int main() {
   for (const auto& c : edges::alternate_byte_cases(32))
     check(c.pattern, std::array<View, 1>{c.text});
 
-  // A common literal should be the only start filter for ordered captures.
+  // Sparse prefixes should not pay for an extra whole-subject scan.
   // Check both a class after the prefix and alternatives with distinct tags.
   constexpr View paths[] = {
       R"(cache[/:]store[/:]src[/:][^/:]+[/:]([a-z0-9_-]+)-([0-9]+\.[0-9]+)[/:])",
@@ -160,11 +160,51 @@ int main() {
     Compiled plan(pattern, false);
     assert(plan.probe == Compiled::Probe::ordered && plan.prefilter.prefix);
     assert(!plan.use_witness);
+    assert(!plan.prefilter.prefix->lookahead);
     auto miss = "cache/store/src/a/lib-x/ "s + std::string(4096, 'c');
     auto hit = "cache/store/src/a/lib-1.2/"s;
     check(pattern,
           std::array{miss, miss + hit, hit + miss + "cache:store:src:b:mod-2.0:",
                      "cache/store:src/a/lib-1.2/" + miss});
+  }
+
+  // Exercise the first and second continuation columns separately. The
+  // prefix scan must skip the decoys even when resuming after a real hit.
+  {
+    constexpr View pattern = R"(Topic-(Open|Close|Pause))";
+    Compiled plan(pattern, false);
+    assert(plan.probe == Compiled::Probe::ordered && plan.prefilter.prefix);
+    assert(!plan.use_witness);
+    auto& prefix = *plan.prefilter.prefix;
+    assert(prefix.lookahead == 2);
+    std::string gap;
+    for (int i = 0; i < 64; ++i) gap += "Topic-None Topic-Other ";
+    std::vector<std::string> inputs{gap, "Topic-", "Topic-O"};
+    for (auto n : {0, 1, 15, 16, 31, 32, 33, 63, 64, 255, 256, 257}) {
+      std::string lead(n, '!');
+      auto miss = lead + gap;
+      auto hit = miss + "Topic-Open";
+      assert(prefix.next(miss, n) == View::npos);
+      assert(prefix.next(hit, n) == miss.size());
+      inputs.push_back("Topic-Close" + hit + gap + "Topic-Pause");
+    }
+    check(pattern, inputs);
+  }
+
+  // An accepting branch removes later constraints. Keep overlapping
+  // prefixes, zero trips, lazy loops and high bytes at the SIMD tail.
+  for (View pattern :
+       {R"(aaa(bc|de))", R"(aaa(b|de))", R"(aaa(bc|))", R"(aaa\s*?(bc|de))",
+        R"(aaa(\x00x|\xffy))", R"(aaa(bc)|aaa(de|f))"}) {
+    std::vector<std::string> inputs;
+    for (int n = 0; n < 68; ++n) {
+      auto gap = "aaazaaabx"s + std::string(n, 'a');
+      inputs.push_back(gap + "aaa");
+      inputs.push_back(gap + "aaab");
+      inputs.push_back(gap + "aaadeaaa  bcaaaf");
+      inputs.push_back(gap + "aaa\0xaaa\xffy"s);
+    }
+    check(pattern, inputs);
   }
 
   // A wide predicate with one possible ASCII byte in a column should

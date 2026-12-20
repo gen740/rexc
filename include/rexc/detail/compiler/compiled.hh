@@ -199,10 +199,20 @@ struct Compiled : Bounds {
       std::call_once(counter_ready,
                      [&] { counter = std::make_unique<CountDfa>(); });
     auto& rows = large ? large->counter : *counter;
+    // A failed sparse trial restarts one byte after its candidate.
+    // Switch to checking continuations if the cheap pair was too broad.
+    size_t previous = View::npos;
+    auto seek = [&](size_t start) {
+      if constexpr (query == CountDfa::Query::count) {
+        auto* prefix = prefilter.prefix.get();
+        if (prefix && prefix->lookahead && start && start - 1 == previous)
+          return previous = prefix->next(text, start);
+      }
+      return previous = plan.restart(program, text, start);
+    };
     return rows.count<query>(
         program, text, [&](int id, int c) { return program.sets[id].has(c); },
-        pos, [&](size_t start) { return plan.restart(program, text, start); },
-        plan.sparse(program));
+        pos, seek, plan.sparse(program));
   }
 
   std::unique_ptr<OnePass> one_pass;

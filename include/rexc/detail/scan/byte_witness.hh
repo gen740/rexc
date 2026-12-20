@@ -307,23 +307,7 @@ struct ByteWitness {
       pc = n.b;
     }
     if (pc && (p.code[pc].op == Op::alt || p.code[pc].op == Op::lazy)) {
-      // Project the bytes after a split, including zero or more loop
-      // iterations. No branch can constrain a column once one of its
-      // alternatives has already accepted.
-      Bits frontier;
-      frontier.set(pc);
-      for (auto column : {&choices, &final}) {
-        auto bytes = ByteHeads::closure(p, frontier);
-        if (bytes.has(0)) break;
-        frontier = {};
-        ByteHeads::any(bytes, [&](int at) {
-          auto n = p.code[at];
-          for (int j = 0; j < 4; ++j) column->words[j] |= p.sets[n.a].words[j];
-          frontier.set(n.b);
-          return false;
-        });
-        ++branch;
-      }
+      branch = ByteHeads::project(p, pc, choices, final);
       if (branch == 2) continuation.build(p, pc, byte);
       leading_choices = !count && !width && continuation.count &&
                         continuation.run < 0 && narrow(choices);

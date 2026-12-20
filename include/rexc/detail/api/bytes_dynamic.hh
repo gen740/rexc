@@ -84,6 +84,9 @@ class Match : private detail::CaptureSlots {
   std::optional<std::array<unsigned char, 2 * detail::Names::compact>> offsets;
 
   detail::Capture resolve(std::size_t i) const;
+  // Keep deferred and borrowed storage out of the inner loop when
+  // callers inspect every capture of a single winning alternative.
+  [[gnu::noinline]] detail::Capture owned(std::size_t i) const;
 
   explicit Match(detail::Capture hit) { small[0] = hit; }
 
@@ -214,6 +217,10 @@ inline detail::Capture Match::resolve(std::size_t i) const {
     return std::string_view(small[0]->data() + begin, end - begin);
   }
   if (!owner) return i < small.size() && small[0] ? small[i] : std::nullopt;
+  return owned(i);
+}
+
+inline detail::Capture Match::owned(std::size_t i) const {
   if (i >= owner->program.names.size()) return {};
 #if defined(__aarch64__) && defined(__clang__)
   // Isolate the out-of-line return slot. Otherwise Clang on AArch64 spills
@@ -459,7 +466,11 @@ inline std::optional<std::size_t> Regex::bulk_count(
   if (data->probe == detail::Compiled::Probe::one_pass ||
       data->probe == detail::Compiled::Probe::chain || data->universal)
     return contains(text);
-  if (text.size() > 256 && data->use_witness &&
+  // A split after a shared literal can produce dense runs of matches.
+  // Keep the prefix seek for sparse inputs, then count without captures.
+  const auto* prefix = data->prefilter.prefix.get();
+  if (text.size() > 256 &&
+      (data->use_witness || (prefix && prefix->lookahead)) &&
       (data->probe == detail::Compiled::Probe::general ||
        data->probe == detail::Compiled::Probe::ordered) &&
       !data->sequence.valid) {

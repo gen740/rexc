@@ -1,4 +1,5 @@
 #pragma once
+#include "byte_heads.hh"
 #include "scan_literal.hh"
 
 namespace rexc::detail {
@@ -131,6 +132,8 @@ struct SharedPrefix {
   char text[32]{};
   size_t length = 0;
   Filter filter;
+  unsigned lookahead = 0;
+  Bits tail[2];
 
   bool collect(const Program& p, int pc) {
     auto n = p.code[pc];
@@ -146,16 +149,40 @@ struct SharedPrefix {
         break;
       text[i++] = char(r.lo);
     }
+    // Only a single straight prefix has a unique continuation. Arms of
+    // a top-level alternation may share bytes but diverge at different PCs.
+    if (i >= 3 && p.code[p.entry].op == Op::byte && pc &&
+        (p.code[pc].op == Op::alt || p.code[pc].op == Op::lazy))
+      lookahead = ByteHeads::project(p, pc, tail[0], tail[1]);
     length = i;
     return i >= 3;
   }
 
   size_t next(View s, size_t start) const {
-    if (s.size() - start < length) return View::npos;
-    for (size_t last = s.size() - length; start <= last; ++start) {
-      start = filter.next(s, start, last);
-      if (start == View::npos || s.substr(start, length) == View(text, length))
-        return start;
+    if (s.size() - start < length + lookahead) return View::npos;
+    const auto last = s.size() - length - lookahead;
+    unsigned gap = 0;
+    for (; start <= last; ++start) {
+      if (gap) {
+        // The literal is common. Pair its last byte with the column that
+        // rejected it, keeping overlapping starts and both loads in bounds.
+        Starts marker;
+        marker.a = static_cast<unsigned char>(text[length - 1]);
+        auto i = marker.next_with(s, start + length - 1, last + length,
+                                  tail[gap - 1], gap);
+        if (i == View::npos) return i;
+        start = i + 1 - length;
+      } else {
+        start = filter.next(s, start, last);
+        if (start == View::npos) return start;
+      }
+      if (s.substr(start, length) != View(text, length)) continue;
+      unsigned j = 0;
+      while (j < lookahead &&
+             tail[j].has(static_cast<unsigned char>(s[start + length + j])))
+        ++j;
+      if (j == lookahead) return start;
+      gap = j + 1;
     }
     return View::npos;
   }

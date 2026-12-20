@@ -122,6 +122,27 @@ struct ByteHeads {
     return result;
   }
 
+  // Project the next two mandatory byte positions, ignoring tags and
+  // assertions. Once any path can accept, later bytes are unconstrained.
+  static unsigned project(const Program& p, int pc, Bits& first, Bits& second) {
+    Bits frontier;
+    frontier.set(pc);
+    unsigned width = 0;
+    for (auto column : {&first, &second}) {
+      auto bytes = closure(p, frontier);
+      if (bytes.has(0)) break;
+      frontier = {};
+      any(bytes, [&](int at) {
+        auto n = p.code[at];
+        for (int j = 0; j < 4; ++j) column->words[j] |= p.sets[n.a].words[j];
+        frontier.set(n.b);
+        return false;
+      });
+      ++width;
+    }
+    return width;
+  }
+
   void build(const Program& p, bool simple) {
     Bits entry, first;
     int at = p.entry;
