@@ -305,8 +305,11 @@ inline auto Regex::dispatch(std::string_view text, std::size_t start,
     // without giving up the greedy or reluctant endpoint. A leading
     // byte loop can use the row engine's reverse bound. Keep native
     // cycle recognition for variable-width loops such as UTF-8.
+    // A deterministic sequence can already seek its delimiter and rewind
+    // across disjoint runs. Keep that path allocation-free on scalar builds.
     if (text.size() - start >= 512 && data->program.names.size() == 1 &&
-        plan.unbounded && !plan.assertions && (!data->hot || plan.leading_run)) {
+        plan.unbounded && !plan.assertions && (!data->hot || plan.leading_run) &&
+        !(data->sequence.valid && data->sequence.candidate.byte >= 0)) {
       detail::Capture hit;
       if (data->capture_rows.run(data->program, text, detail::Mode::search,
                                  start, &hit))

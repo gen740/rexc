@@ -70,9 +70,10 @@ int main() {
   assert(word && letters && mail);
   auto suffix = rexc::bytes::compile("[a-z]+ing");
   auto context = rexc::bytes::compile(R"(\w+\s+Holms)");
+  auto separated = rexc::bytes::compile("[a-z]+[ ]+H");
   auto upper = rexc::bytes::compile("Holms");
   auto address = rexc::bytes::compile(R"((?:[01]?[0-9][0-9]?\.){3}[0-9]+)");
-  assert(suffix && context && upper && address);
+  assert(suffix && context && separated && upper && address);
   auto wide = rexc::bytes::compile("(?<a>a{256,300}?)(b+|c)");
   std::string record = std::string(280, 'a') + "bb";
   rexc::bytes::Captures extra;
@@ -112,6 +113,8 @@ int main() {
   assert(branches->match("bb")[2] == "bb");
   assert(suffix->search(long_input).view() == "singing");
   assert(context->search(long_input).view() == "singing Holms");
+  // A one-byte delimiter uses the sequence walker even on SIMD hosts.
+  assert(separated->search(long_input).view() == "singing H");
   assert(upper->search(long_input).view() == "Holms");
   assert(address->search("11.22.33.44").view() == "11.22.33.44");
   assert(mail->search("no@host abc@host.tld").view() == "abc@host.tld");
