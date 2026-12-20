@@ -74,6 +74,7 @@ summary{cursor:pointer;color:var(--accent);font-weight:600;padding:.7rem 0}
 </div>
 <p id="description"></p>
 <div class="flex"><small id="adapter"></small><small id="host"></small>
+<a href="paths.html">Fast paths · before and after →</a>
 <a id="rounds" href="https://gen740.github.io/rexc/benchmarks/rounds.html">Seven rounds &amp; CPU conditions →</a></div>
 <div class="cards">
 <div>rexc validated<strong id="valid"></strong><small><span id="coverage"></span></small></div>
@@ -111,7 +112,7 @@ Select a workload for its pattern and validation results. Filters affect only th
 </dialog>
 <noscript>Enable JavaScript to explore the results or download the CSV files below.</noscript>
 <h2 id="method">Method &amp; downloads</h2>
-<p>All 310 workloads count. A runtime win requires a strictly faster median than every validated peer and at least one such peer. Historical static results also count a sole pass. Speedup divides the fastest valid peer’s time by rexc’s time.</p>
+<p>All 310 workloads count. A validated rexc result wins if it beats every valid peer or all three peers time out. Timeout wins have no speedup. Historical static results also count a sole pass. Speedup divides the fastest valid peer’s time by rexc’s time.</p>
 <div class="downloads"><table aria-label="Raw measurements in CSV format">
 <thead><tr><th>Results (CSV)</th><th>ARM64</th><th>x86-64</th></tr></thead>
 <tbody>
@@ -119,7 +120,7 @@ Select a workload for its pattern and validation results. Filters affect only th
 <tr><td>Dynamic · other phase</td><td><a href="complement.csv" download>ARM64 ↓</a></td><td><a href="x86-complement.csv" download>x86-64 ↓</a></td></tr>
 <tr><td>Static · both phases</td><td><a href="static-time.csv" download>ARM64 ↓</a></td><td><a href="x86-static-time.csv" download>x86-64 ↓</a></td></tr>
 </tbody></table></div>
-<p><a href="rounds.zip" download>Runtime logs and schedule (ZIP) ↓</a> · <a href="full-cases.csv">Inputs and counts</a> · <a href="https://github.com/gen740/rexc/tree/78cd296d371758b4376c8309fdf234a958758ce8">Measured runtime revision 78cd296</a> · <a href="https://github.com/gen740/rexc/tree/main/bench#full-rebar-comparison">Run locally</a></p>
+<p><a href="rounds.zip" download>Runtime logs and schedule (ZIP) ↓</a> · <a href="full-cases.csv">Inputs and counts</a> · <a href="https://github.com/gen740/rexc/tree/ade41f9526e5b9002aa8d2e0462ddef5dcd3a125">Measured runtime revision ade41f9</a> · <a href="https://github.com/gen740/rexc/tree/main/bench#full-rebar-comparison">Run locally</a></p>
 <details><summary>Which inputs did we use?</summary>
 <p><a href="https://github.com/BurntSushi/rebar/tree/{{REV}}/benchmarks/definitions">Rebar 463d00f</a> defines 271 searches, 38 compilations and one regex-redux pipeline. We excluded 50 diagnostics and kept <code>opt/backtrack</code>. The 21 sets use ordered alternation.</p>
 <p>Searches on the 38 compile cases use the supplied validation texts. Regex-redux builds 15 patterns together, then runs the precompiled pipeline separately.</p></details>
@@ -157,8 +158,9 @@ function result(c){
   const peers=eligible.filter(i=>i);
   const best=Math.min(...eligible.map(i=>times[i]));
   const fastest=eligible.filter(i=>times[i]===best);
-  const winner=!fixed() && eligible.length<2?-1:fastest.length>1?engines.length:fastest[0]??-1;
-  return {times,winner,eligible,peers,partial:eligible.length<times.length,
+  const timeoutWin=!fixed() && eligible.includes(0) && times.slice(1).every(t=>t[0]==='timeout');
+  const winner=!fixed() && eligible.length<2 && !timeoutWin?-1:fastest.length>1?engines.length:fastest[0]??-1;
+  return {times,winner,timeoutWin,eligible,peers,partial:eligible.length<times.length,
     speedup:eligible.includes(0) && peers.length?Math.min(...peers.map(i=>times[i]))/times[0]:0};
 }
 function rejectionNote(c,detail){
@@ -299,7 +301,7 @@ function table(){
       }
     });
     const cellRatio=tr.insertCell();
-    if(!r.speedup)cellRatio.textContent=r.eligible.length===1?'Only pass':'—';
+    if(!r.speedup)cellRatio.textContent=r.timeoutWin?'Win by timeout':r.eligible.length===1?'Only pass':'—';
     else {
       const v=r.speedup;
       cellRatio.style.color=v>1?'var(--green)':v<1?'var(--accent)':'inherit';
@@ -350,8 +352,8 @@ function render(){
   for(const id of ['arm','intel'])$(id).setAttribute('aria-pressed',String(id===arch));
   $('adapter').textContent=fixed()?'Historical static results · Earlier adapter':'Dynamic results · Public API';
   const cpu=arch==='arm'?'Apple M3 Max':'Intel Core i9-9880H';
-  const compiler=arch==='intel'?'GCC 16.2':fixed()?'Apple Clang 21':'Clang 21.1.8';
-  const run=fixed()?'Separate static run':'19 Dec 2026 UTC';
+  const compiler=arch==='intel'?(fixed()?'GCC 16.2':'GCC 15.2'):fixed()?'Apple Clang 21':'Clang 21.1.8';
+  const run=fixed()?'Separate static run':'20 Dec 2026 UTC';
   $('host').textContent=[cpu,compiler,run].join(' · ');
   $('rounds').hidden=fixed();
   $('rounds').search=new URLSearchParams({cpu:arch,phase:view==='scan'?'search':'build'});
@@ -373,7 +375,7 @@ function render(){
   $('valid').textContent=valid+' / '+group.length;
   $('coverage').textContent=fixed()?group.filter(r=>r.c.fixed[arch].cost[0]).length+' rexc builds · '+group.filter(r=>r.c.fixed[arch].cost[1]).length+' CTRE builds':'Correct aggregate result';
   $('wins').textContent=count(0)+' / '+group.length;
-  $('winNote').textContent=fixed()?(count(0)-solo)+' head-to-head · '+solo+' by default':'Strict wins against validated peers';
+  $('winNote').textContent=fixed()?(count(0)-solo)+' head-to-head · '+solo+' by default':solo?(count(0)-solo)+' head-to-head · '+solo+' by timeout':'Strict wins against validated peers';
   $('double').textContent=ranked.length?ranked.filter(r=>r.speedup>=2).length+' / '+ranked.length:'—';
   $('peerNote').textContent='Against the fastest eligible competitor';
   $('legend').replaceChildren();$('bar').replaceChildren();

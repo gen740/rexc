@@ -99,6 +99,14 @@ def check_trace():
     assert score({"cells": cells}, case)["result"] == "tie"
     cells[0]["t"] = 21
     assert score({"cells": cells}, case)["result"] == "win"
+    cells[0]["t"] = 84
+    assert score({"cells": cells}, case)["result"] == "loss"
+    timeout = cells[1]
+    field = [cells[0], timeout, timeout, timeout]
+    assert score({"cells": field}, case) == {"result": "win", "timeout_win": True}
+    field[-1] = {"status": "rejected"}
+    assert score({"cells": field}, case)["result"] == "unopposed"
+    assert score({"cells": [timeout] * 4}, case)["result"] == "failed"
     events[-1]["ns"] = "43"
     try:
         read_cell(iter(events), block, values)

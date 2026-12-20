@@ -56,6 +56,31 @@ Every batch checks the expected spans, count or ordered IDs. Timings are
 nanoseconds per call after compilation and first-use setup. Synthetic
 inputs can repeat far more often than prose, so inspect both distributions.
 
+### Stress-test large wins
+
+After preparing the [full suite](#full-rebar-comparison), use a new output
+directory for each binary.
+
+```sh
+python3 -B bench/edges/perturb.py build/full/compare build/edges/perturbed
+```
+
+[These 116 cases](edges/perturb.py) vary repetition bounds, near misses,
+suffix frequency, line breaks and Unicode composition. The four engines
+run in the same shuffled blocks as Rebar. Start with `gaps.csv` for the
+largest slowdowns against a passing peer. See `results.csv` for expected
+outputs and timings, `events.csv` for individual turns and `cases.csv` for
+the mapping to each expression and subject in `inputs/`. The run summary
+in `run.json` includes the binary digest, host, schedule and number of
+workloads with a passing peer. A validated rexc result also wins if all
+three peers time out. These wins appear in `timeout_wins` without a ratio.
+
+For repetitions that end in an empty alternative, rexc can report a final
+empty match immediately after a nonempty match. The peer adapters skip it.
+Compare total matched bytes on successful runs and match counts on inputs
+that produce only empty matches. Compare timings within one operation.
+These synthetic cases do not contribute to the 310 Rebar results.
+
 ### Real C++ source
 
 Run `bash bench/run.sh source` with Python 3.11+ and Git history that

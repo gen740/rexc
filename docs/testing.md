@@ -97,14 +97,18 @@ Select a row to see its pattern, expected counts and failures.
 | Runtime | [Warm search](benchmarks/full.html#scan) | [Pattern and JIT setup](benchmarks/full.html#compile) |
 | Static | [Precompiled search](benchmarks/full.html#search) | [Compiler CPU time](benchmarks/full.html#build) |
 
-On December 19, 2026 (UTC), rexc validated all 310 workloads on both CPUs.
+On December 20, 2026 (UTC), rexc validated all 310 workloads on both CPUs.
 The runtime adapters used the public APIs. All engines split grep inputs
 into lines. Each CPU ran the same schedule once.
 
 | CPU | Search wins | Compile wins |
 | --- | ---: | ---: |
-| Apple M3 Max | 309 / 310 | 306 / 310 |
-| Intel Core i9-9880H | 307 / 310 | 310 / 310 |
+| Apple M3 Max | 306 / 310 | 307 / 310 |
+| Intel Core i9-9880H | 310 / 310 | 310 / 310 |
+
+One Apple compile win came from all three peers timing out. It has no speedup ratio.
+The [fast path review](benchmarks/paths.html) compares the measured build with
+the subsequent cleanup and includes 116 additional ARM64 workloads.
 
 The [seven-round report](https://gen740.github.io/rexc/benchmarks/rounds.html)
 shows execution order and sample variation. Intel ran on logical CPU 2 with

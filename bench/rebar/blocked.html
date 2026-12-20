@@ -87,7 +87,7 @@ dialog td, dialog th{background:var(--paper)}dialog p{font-size:14px;overflow-wr
 <details id="conditions"><summary>CPU conditions, sample variation and rounds won</summary><div id="stats"></div></details>
 <div class="flex"><h2 id="heading">Workloads</h2>
  <div class="pair">
- <select id="filter" aria-label="Show results"><option value="all">All 310</option><option value="loss">Peer faster</option><option value="win">rexc faster</option><option value="close">Within 5%</option><option value="partial">Incomplete field</option></select>
+ <select id="filter" aria-label="Show results"><option value="all">All 310</option><option value="loss">Peer faster</option><option value="win">rexc wins</option><option value="partial">Incomplete field</option></select>
  <select id="sort" aria-label="Sort results"><option value="gap">Largest deficit first</option><option value="lead">Largest lead first</option><option value="mad">Most variable first</option><option value="name">Name</option></select>
  </div>
 </div>
@@ -102,7 +102,7 @@ dialog td, dialog th{background:var(--paper)}dialog p{font-size:14px;overflow-wr
  <p>A randomized four-round Latin square balances position and preceding engine. Three rounds from a second square follow. Each engine gets each position once or twice. Disqualified workers leave their slots empty. Frequency, rank and duration never trigger a replacement sample.</p>
  <h3>What the timer includes</h3>
  <p>Search uses an already compiled expression. One untimed calibration doubles the batch until it lasts at least 1 ms. Each timed batch uses that same repeat count and reports time per operation. Compile measures a fresh construction including eager JIT work. Each worker checks the expected result outside the timer. Compile also excludes scratch preparation and destruction.</p>
- <p>Each engine gets 10 seconds of active wall time per block, including setup, warm-up and validation. Time waiting for another worker is excluded. Only seven complete validated samples enter the median. Partial samples stay in the event log. An outright win requires rexc to beat every valid peer, with at least one valid peer. A tie or a missing field of competitors contributes no win.</p>
+ <p>Each engine gets 10 seconds of active wall time per block, including setup, warm-up and validation. Time waiting for another worker is excluded. Only seven complete validated samples enter the median. Partial samples stay in the event log. A validated rexc result wins if it beats every valid peer or all three peers time out. Timeout wins have no speedup or round score.</p>
  <h3>Coverage</h3>
  <p>All 310 non-test definitions from <a id="upstream">BurntSushi’s Rebar suite</a> use local C++ bindings and public regex APIs. All engines split lines for grep. The 21 pattern sets use ordered alternation. The 38 compile cases also run a count on their supplied validation input. Regex-redux measures its 15 expressions together. Its additional combined pipeline is logged separately.</p>
  <p>Each engine must meet its own manifest count. Some Unicode definitions have different reference counts. The detail view flags them. Equal totals alone cannot prove the same capture spans.</p>
@@ -188,7 +188,6 @@ function list(){
   const shown=Object.keys(rows).filter(n=>{
     const r=rows[n];
     if(group==='all')return true;
-    if(group==='close')return Math.abs(r.speedup-1)<=.05;
     if(group==='partial')return r.cells.some(c=>!c.t);
     return group===r.result;
   });
@@ -207,7 +206,7 @@ function list(){
     const desc=q.model+(q.unicode==='1'?' · Unicode':' · bytes')+' · '+seq(+q.size)+' B';
     const time=r.cells.map(c=>c.t?'<td'+(c.t===min?' class="best">◆ ':'>')+fmt(c.t)+'</td>':'<td class="muted">'+esc(c.status)+'</td>').join('');
     const arrow=won(r)?'▲ ':r.result==='loss'?'▼ ':'';
-    return '<tr><td><button class="link" data-key="'+esc(n)+'">'+esc(n)+'</button><small>'+desc+'</small></td><td class="'+r.result+'">'+arrow+ratio(r.speedup)+'</td>'+time+'<td>'+(r.turns!=null?r.turns+' / 7':'—')+'</td></tr>';
+    return '<tr><td><button class="link" data-key="'+esc(n)+'">'+esc(n)+'</button><small>'+desc+'</small></td><td class="'+r.result+'">'+arrow+(r.timeout_win?'Timeout win':ratio(r.speedup))+'</td>'+time+'<td>'+(r.turns!=null?r.turns+' / 7':'—')+'</td></tr>';
   }).join('')||'<tr><td colspan="7">No results for this filter.</td></tr>';
   $('table').scrollTop=0;$('table').scrollLeft=0;
 }
@@ -222,10 +221,10 @@ function update(){
   $('heading').textContent=machine(cpu)+' · '+label(phase).toLowerCase()+' time';
   $('intro').textContent='One schedule across 310 workloads. '+(phase==='search'?'Search uses precompiled expressions after warm-up.':'Compile measures construction, including eager JIT work.');
   const card=(h,n,sub)=>'<div><span>'+h+'</span><strong>'+n+'</strong><small>'+sub+'</small></div>';
-  $('cards').innerHTML=card('rexc fastest',wins+' / 310',losses+' peer wins · '+(310-wins-losses)+' other · '+passes+' validated')+
+  $('cards').innerHTML=card('rexc wins',wins+' / 310',losses+' peer wins · '+(310-wins-losses)+' other · '+passes+' validated'+(rows.some(r=>r.timeout_win)?' · '+count(rows,r=>r.timeout_win)+' by timeout':''))+
     card('Won all seven rounds',count(total,r=>r.turns===7)+' / '+total.length,'Against every peer with a valid result')+
     card('Median rexc variation',pct(spread),'Across '+passes+' workloads · relative MAD');
-  const majority=count(rows,r=>r.result==='loss'&&r.turns>=4), minority=count(rows,r=>won(r)&&r.turns<4);
+  const majority=count(rows,r=>r.result==='loss'&&r.turns>=4), minority=count(total,r=>won(r)&&r.turns<4);
   $('disagree').textContent='Across '+total.length+' comparisons, rexc lost by median despite winning most rounds in '+majority+', and won by median without a round majority in '+minority+'.';
   $('comparable').textContent='Only comparing peers with the same expected count gives '+count(rows,r=>r.same)+' / 310 rexc wins in this view. The main score includes every validated peer.';
   $('upstream').href='https://github.com/BurntSushi/rebar/tree/'+db.rev;
@@ -254,6 +253,7 @@ function details(name,metric=phase){
     return [i+1,...r.cells.map(c=>c.t?(c.s[i]===fastest?'◆ ':'')+fmt(c.s[i]):'—'),
       order.filter(j=>r.cells[j].t).map(j=>names[j]).join(' → ')];
   }));
+  if(r.timeout_win) s+='<p>All three peers timed out. Only rexc completed seven validated rounds.</p>';
   if(r.peer!=null) {
     const a=r.cells[0],b=r.cells[r.peer];
     const relative=quantile(a.s.map((v,i)=>b.s[i]/v));

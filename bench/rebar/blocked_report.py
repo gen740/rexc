@@ -104,8 +104,12 @@ def score(row, case):
     cells = row["cells"]
     eligible = [i for i, cell in enumerate(cells) if cell["status"] == "ok"]
     peers = [i for i in eligible if i]
-    if 0 not in eligible or not peers:
-        return {"result": "failed" if 0 not in eligible else "unopposed"}
+    if 0 not in eligible:
+        return {"result": "failed"}
+    if not peers:
+        if len(cells) > 1 and all(c["status"] == "timeout" for c in cells[1:]):
+            return {"result": "win", "timeout_win": True}
+        return {"result": "unopposed"}
     best = min(peers, key=lambda i: cells[i]["t"])
     t, peer = cells[0]["t"], cells[best]["t"]
     paired = sum(x < min(cells[i]["s"][j] for i in peers) for j, x in enumerate(cells[0]["s"]))

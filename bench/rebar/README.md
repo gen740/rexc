@@ -93,8 +93,9 @@ python3 -B bench/rebar/blocked_report.py path/to/arm path/to/intel build/report
 ```
 
 The report checks both execution logs against the schedule and CSVs.
-Open `build/report/results.html` to inspect the seven rounds. A win
-requires a lower median than every validated peer and at least one peer.
+Open `build/report/results.html` to inspect the seven rounds. A validated rexc
+result wins when its median beats every valid peer or all three peers
+time out. Timeout wins contribute no speedup or round score.
 All 310 workloads stay in the denominator. The report also shows the
 score restricted to peers with the same reference count. The historical
 static views count a sole valid engine as a win.
@@ -197,7 +198,7 @@ the four runtime CSVs and generate the interactive round details.
 The report always ranks all 310 workloads.
 The dynamic byte and Unicode adapters use `find_all(text).count()` for
 match counts. Span lengths and capture counts use ordinary `find_all`
-iteration. The December 19, 2026 (UTC) runtime results use the public API
+iteration. The December 20, 2026 (UTC) runtime results use the public API
 and split grep input into lines for all engines. They cover all 310
 searches and compilations on both CPUs. The extra combined regex-redux
 timing comes from the same schedule.

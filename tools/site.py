@@ -52,6 +52,7 @@ PAGES = {
        for name, label in ENGINE.items()},
     "docs/testing.md": ("testing.html", "Testing"),
     "docs/benchmarks/full.html": ("benchmarks/index.html", "Benchmarks"),
+    "docs/benchmarks/paths.html": ("benchmarks/paths.html", "Fast path review"),
 }
 
 
@@ -113,6 +114,10 @@ METADATA = {
     "benchmarks/index.html": (
         "C++ regex benchmarks – rexc, CTRE, RE2, PCRE2-JIT and Rust regex",
         "Compare search and compile times on 310 Rebar workloads for ARM64 and x86-64. Inspect each pattern, validation result and timing sample.",
+    ),
+    "benchmarks/paths.html": (
+        "Fast path review – rexc",
+        "Compare two rexc revisions on 310 Rebar workloads and explore 116 additional ARM64 cases.",
     ),
     "benchmarks/rounds.html": (
         "Rebar runtime results by round – rexc",
@@ -201,6 +206,8 @@ def navigation(dest, base, kind):
     items = []
     home = base or "./"
     for target, label in PAGES.values():
+        if target == "benchmarks/paths.html" and not dest.startswith("benchmarks/"):
+            continue
         if target.startswith("engine/") and not dest.startswith("engine/"):
             continue
         current = ' aria-current="page"' if target == dest else ""
