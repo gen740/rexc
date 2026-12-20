@@ -166,6 +166,20 @@ int main() {
     check_range(*chain, "Привет κόσμος!λβ");
     auto simple = u::compile(R"(^(\w+) +(\w+)!(\w*))");
     assert(simple);
+    // A partial packet must stop before the first invalid pair.
+    for (int n = 1; n <= 13; ++n) {
+      std::string word;
+      for (int i = 0; i < n; ++i) word += i % 2 ? "Я" : "я";
+      auto text = word + " два!три";
+      auto m = simple->match(text);
+      assert(m && m[1] == word && m[2] == "два" && m[3] == "три");
+      check_range(*simple, text);
+      for (int i = 0; i < 2 * n; ++i) {
+        auto bad = text;
+        bad[i] = char(0xff);
+        assert(!simple->match(bad) && !simple->find_all(bad).count());
+      }
+    }
     check_range(*simple, "Один два!три");
     check_range(*simple, "аа\xd0!а");
   }
@@ -306,6 +320,20 @@ int main() {
         assert(words->search(text).view() == prefix);
         assert(words->find_all(text).count() == 2);
         check_range(*words, text);
+      }
+    }
+    // Cross every lane with a non-letter or an invalid two-byte encoding.
+    auto bounded = u::compile(R"(\pL{8,13})");
+    assert(bounded);
+    std::string mixed = "αЯéβЖçδελΩЙéμ";
+    for (size_t i = 0; i <= 13; ++i) {
+      for (auto gap : {"\xc0\x81", "\xc1\x81", "\xd0!", "\xe0\x80", "©", "!"}) {
+        auto text = mixed.substr(0, 2 * i) + gap + mixed;
+        auto m = bounded->search(text);
+        assert(m && m.view().size() == (i < 8 ? mixed.size() : 2 * i));
+        assert(m.view().data() ==
+               text.data() + (i < 8 ? text.size() - mixed.size() : 0));
+        check_range(*bounded, text);
       }
     }
     // U+20000..U+2003F share a full membership word. Check both lanes of
@@ -527,6 +555,12 @@ int main() {
     for (int i = 0; i < 32; ++i) text += "😀";
     text += "ΑΒ";
     assert(greek->search(text).view() == "ΑΒ");
+    for (size_t n = 0; n < 65; ++n) {
+      auto mixed = std::string(n, 'a') + "Ω" + text + "γ" + text + "δ";
+      assert(greek->find_all(mixed).count() == 3);
+      auto words = u::compile(R"([α-ω]+)");
+      assert(words && words->find_all(mixed).count() == 2);
+    }
   }
   {
     auto r = u::compile(R"(\pL{32,40})");
@@ -551,6 +585,60 @@ int main() {
     assert(copied[1] == "aяλ" && copied[2] == "z" && !copied[3]);
   }
 
+  // A rejected ASCII suffix can start the next match or occur inside
+  // it. Only the contiguous predicates that exclude it justify a skip.
+  for (int n : {1, 13, 23, 80, 126}) {
+    auto width = "{" + std::to_string(n) + "}";
+    auto body = std::string(n, 'a');
+    auto re = u::compile("[ax][^u-z]" + width + "x");
+    assert(re);
+    auto hit = "x" + body + "x";
+    auto text = std::string(n * 3, 'x') + hit;
+    assert(re->search(text).view() == hit);
+    std::string wide = "x";
+    for (int j = 0; j < n; ++j) wide += "猫";
+    wide += 'x';
+    assert(re->search(std::string(n * 2, 'x') + wide).view() == wide);
+    check_range(*re, text + "\xff" + wide + hit);
+    std::string block;
+    for (size_t j = 1; j <= 17; ++j) {
+      block += wide;
+      assert(re->find_all(block).count() == j);
+    }
+    // Break a repeated block, then resume at a different scalar width.
+    auto broken = wide;
+    broken[1] = '\xff';
+    auto mixed = block + broken + hit + hit + wide;
+    assert(re->find_all(mixed).count() == 20);
+    check_range(*re, mixed);
+    for (int j : {0, n / 2, n - 1}) {
+      auto mixed = std::string(64, '!') + hit;
+      mixed.replace(65 + j, 1, "猫");
+      assert(re->search(mixed).view() == mixed.substr(64));
+      mixed.replace(65 + j, 3, "u");
+      assert(!re->search(mixed));
+      assert(re->search(mixed + hit).view() == hit);
+    }
+    auto overlap = u::compile("[a-q][a-x]" + width + "x");
+    assert(overlap);
+    assert(overlap->search(std::string(200, 'x') + "a" + std::string(n + 1, 'x'))
+               .view()
+               .size() == size_t(n + 2));
+  }
+
+  // The same pair may have different endpoints depending on the next
+  // scalar and the priority of shorter alternatives.
+  for (auto pat : {R"(abc|ab|\p{Any})", R"(abc|a|ab|\p{Any})",
+                   R"(ab|abc|\p{Any})", R"((\r\n)|([a-z]\p{M}*)|\p{Any})"}) {
+    auto re = u::compile(pat);
+    assert(re);
+    std::string text;
+    while (text.size() < 4096)
+      text += "abxabcab\r\na\xcc\x81!a\xcc\x81\xcc\x81\xff";
+    check_range(*re, text + "ab");
+    check_range(*re, text + "ab\xff");
+  }
+
   for (auto pat : {R"(\r\n|[a-z]\p{M}*|\p{Any})", R"(ab|a|\p{Any})",
                    R"(\p{L}\p{L}|\p{Any})"}) {
     rexc::unicode::impl::Plan p(pat);
@@ -562,6 +650,28 @@ int main() {
     text += "\r\n猫犬ab!a\xcc\x81\xff🦊a";
     check_range(*re, text);
   }
+
+  // A universal fallback can also follow matches of arbitrary length.
+  // Exercise the first and subsequent traversals across both size cutoffs.
+  auto clusters = u::compile(R"((a\p{M}*)|(👩‍💻)|(\r\n)|\p{Any})");
+  assert(clusters);
+  for (auto n : {255, 256, 257, 4095, 4096, 4097}) {
+    std::string text(n, 'x');
+    text.replace(43, 11, "👩‍💻");
+    text.replace(79, 2, "\r\n");
+    text[100] = 'a';
+    for (int i = 101; i < 201; i += 2) text.replace(i, 2, "\xcc\x81");
+    auto matches = clusters->find_all(text);
+    assert(matches.count() == text.size() - 111);
+    check_range(*clusters, text);
+    check_range(*clusters, text + "\xff");
+  }
+  // A long speculative branch can lose to a shorter match many times.
+  auto replay = u::compile(R"(a+z|\p{Any})");
+  assert(replay);
+  std::string near(300, 'a');
+  assert(replay->find_all(near).count() == near.size());
+  check_range(*replay, near);
 
   // Calling count first must not consume an iterator or leave a cursor
   // shared by later traversals. Exercise both sides of the ASCII batch cutoff.
@@ -726,6 +836,26 @@ int main() {
       for (auto re : {&*any, &*plane}) {
         assert(re->search(text).view().size() == 12);
         check_range(*re, text);
+      }
+    }
+  }
+
+  // Bulk counts must stop at the same scalar as iteration, including
+  // partial membership pages and a malformed byte in any packet lane.
+  for (auto pattern : {R"((?s:.))", R"(\pL)", R"([\x{10000}-\x{10041}])",
+                       R"((?s:.){8,13})", R"(\pL{8,13})"}) {
+    auto re = u::compile(pattern);
+    assert(re);
+    for (auto part : {"αβγδεζηθ"sv, "𐀀𐀁𐀂𐀃𐀄𐀅𐀆𐀇"sv}) {
+      auto text = std::string(part) + std::string(part) + "𐁀𐁁𐁂!猫";
+      check_range(*re, text);
+      for (size_t i = 0; i < part.size(); ++i) {
+        check_range(*re, std::string_view(text).substr(0, part.size() + i));
+        for (char bad : {'\xc0', '\xc1', '!'}) {
+          auto mixed = text;
+          mixed[i] = bad;
+          check_range(*re, mixed);
+        }
       }
     }
   }
@@ -897,6 +1027,24 @@ int main() {
   auto mixed = u::compile(R"((.)(?-u:[\xC3])(?-u:[\xA9])(猫))");
   auto hit = mixed->match("🦊é猫");
   assert(hit && hit[1] == "🦊" && hit[2] == "猫");
+  // Only a compulsory raw predicate can reject a mixed expression.
+  // A scalar consumes at least one byte, including at a nonzero start.
+  for (auto pattern :
+       {R"((?<head>[a-z]{33,})(?-u:[\x80-\xff]))", R"([a-z]{33,45}?(?-u:[!]))",
+        R"([a-z]{33,}(?:(?-u:[!])|x))"}) {
+    auto re = u::compile(pattern);
+    assert(re);
+    for (size_t n : {32, 33, 34, 45, 100}) {
+      auto text = "é!" + std::string(n, 'a');
+      check_range(*re, text);
+      for (auto end : {"!", "x", "é", "\xff"})
+        check_range(*re, text + end + text + end);
+    }
+  }
+  auto raw_tail = u::compile(R"((?<head>猫{2,})(?-u:[!]))");
+  assert(raw_tail && !raw_tail->contains("!猫猫"));
+  assert(raw_tail->search("!!猫猫猫!", 2)["head"] == "猫猫猫");
+  assert(raw_tail->find_all("!猫猫!猫猫!").count() == 2);
   assert(u::compile(R"((.|(?-u:.)))")->search("猫").view() == "猫");
   assert(u::compile(R"(((?-u:.)|.))")->search("猫").view() == "\xe7");
 

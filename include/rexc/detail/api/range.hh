@@ -38,6 +38,16 @@ inline std::optional<size_t> count_nonempty(View text, size_t minimum,
   return total;
 }
 
+// A complete scanner reports absence with nullopt and never needs a
+// lookahead budget. Share the progress checks with bounded scanners.
+inline std::optional<size_t> count_spans(View text, size_t minimum, auto scan) {
+  return count_nonempty(text, minimum,
+                        [&](size_t pos, std::optional<View>& hit) {
+                          hit = scan(pos);
+                          return true;
+                        });
+}
+
 // Adjacent copies of a verified, fixed-width match have the same endpoint
 // relative to their start. This requires context-free predicates (no
 // assertions). Compare whole runs, doubling only after a successful check.

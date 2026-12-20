@@ -185,6 +185,42 @@ struct Plan {
     return bytes >= program.min_bytes && bytes <= max_width;
   }
 
+  // A mandatory scalar consumes at least one byte. Raw bytes before
+  // that lower bound cannot satisfy a later predicate, even inside a
+  // multibyte sequence. Leave alternatives to the ordered threads.
+  bool possible_mixed(View text) const {
+    size_t offset = 0;
+    for (int pc = program.entry; pc;) {
+      auto n = program.code[pc];
+      if (n.op == detail::Op::save) {
+        pc = n.b;
+        continue;
+      }
+      if (n.op != detail::Op::byte) break;
+      const auto& set = alphabet.sets[n.a];
+      if (set.raw) {
+        detail::Interval range(set.ascii);
+        return range.hi < 0 ||
+               (offset < text.size() &&
+                detail::next_in(text, offset, range) != View::npos);
+      }
+      detail::ClassRepeat run(program, pc);
+      offset += run.minimum;
+      if (run.next >= pc) break;
+      pc = run.next;
+    }
+    return true;
+  }
+
+  template <bool Tagged>
+  void mixed_threads(View text, detail::Mode mode, size_t pos,
+                     detail::Capture* out, std::vector<size_t>& scratch) const {
+    if (mode == detail::Mode::search && !possible_mixed(text.substr(pos)))
+      return;
+    detail::LargePlan::threads<Tagged>(program, text, mode, pos, out, scratch,
+                                       MixedCursor{{alphabet}});
+  }
+
   bool possible(View text) const {
     if (!fits(text.size())) return false;
     auto ordered = engine.get<detail::OrderedScan>();

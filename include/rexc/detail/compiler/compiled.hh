@@ -78,6 +78,12 @@ struct Compiled : Bounds {
   mutable std::atomic<bool> pending_native{false};
 #endif
 
+  void defer_native([[maybe_unused]] bool enabled) {
+#ifdef REXC_DETAIL_NATIVE
+    if (enabled) pending_native.store(true, std::memory_order_relaxed);
+#endif
+  }
+
   // Full tests and status queries may request a deferred verifier.
   // Independent search plans never read it during publication.
   const Native& verifier() const {
@@ -618,6 +624,7 @@ struct Compiled : Bounds {
 
   explicit Compiled(View s, bool native_enabled) {
     compile(s, native_enabled);
+    if (program.names.size() > 1) save_names(s);
     if (edge.kind == EdgeScan::records && scan == ScanKind::edge)
       edge.classify(program, classes);
     probe = select_probe();
@@ -750,7 +757,6 @@ struct Compiled : Bounds {
       if (!filter.offset) initial = filter.byte;
     }
     scan = literal.prepare(direct, filter, program.names.size());
-    save_names(s);
     return true;
   }
 
@@ -776,14 +782,12 @@ struct Compiled : Bounds {
     const bool boundary =
         s.ends_with(R"(\b)") && (s.size() == 2 || s[s.size() - 3] != '\\');
     if (!boundary && try_direct(s)) {
-#ifdef REXC_DETAIL_NATIVE
       // Literal and class scanners already know the exact span. Only a
       // full test or an explicit JIT query needs executable memory.
       if (scan != ScanKind::general || direct.run || !direct.length)
-        pending_native.store(native_enabled, std::memory_order_relaxed);
+        defer_native(native_enabled);
       else if (native_enabled)
         native.build(program, direct);
-#endif
       return;
     }
     Compiler parser{s, true};
@@ -877,9 +881,7 @@ struct Compiled : Bounds {
         program = std::move(parser.p);
         edge = candidate;
         scan = ScanKind::edge;
-#ifdef REXC_DETAIL_NATIVE
-        pending_native.store(native_enabled, std::memory_order_relaxed);
-#endif
+        defer_native(native_enabled);
         return;
       }
     }
@@ -899,10 +901,7 @@ struct Compiled : Bounds {
         }
         anchored_width = window.length;
         if (!window.filter.offset) initial = window.filter.byte;
-#ifdef REXC_DETAIL_NATIVE
-        pending_native.store(native_enabled, std::memory_order_relaxed);
-#endif
-        save_names(s);
+        defer_native(native_enabled);
         return;
       }
     }
@@ -929,22 +928,17 @@ struct Compiled : Bounds {
           Interval range(program.sets[program.code[ending.first].a]);
           if (range.lo == range.hi) initial = range.lo;
         }
-        save_names(s);
         return;
       }
     }
     if (parser.has_boundary && parser.p.min_bytes && plan_boundary(parser.p)) {
       program = std::move(parser.p);
-#ifdef REXC_DETAIL_NATIVE
-      pending_native.store(native_enabled, std::memory_order_relaxed);
-#endif
-      save_names(s);
+      defer_native(native_enabled);
       return;
     }
 #ifdef REXC_DETAIL_NATIVE
     if (native_enabled && plan_anchored(parser.p)) {
       program = std::move(parser.p);
-      save_names(s);
       return;
     }
 #endif
@@ -957,16 +951,12 @@ struct Compiled : Bounds {
       if (plan.build(parser.p, true, native_enabled) && !plan.speculative) {
         one_pass = std::make_unique<OnePass>(std::move(plan));
         program = std::move(parser.p);
-        save_names(s);
-#ifdef REXC_DETAIL_NATIVE
-        pending_native.store(native_enabled, std::memory_order_relaxed);
-#endif
+        defer_native(native_enabled);
         return;
       }
     }
     if (plan_choices(parser.p)) {
       program = std::move(parser.p);
-      if (program.names.size() > 1) save_names(s);
       return;
     }
     // Short pairs and complete captured branches already have ordered
@@ -975,10 +965,7 @@ struct Compiled : Bounds {
         (parser.p.names.size() > 1 && !parser.has_anchor &&
          !parser.has_boundary && plan_branches(parser.p, parser.p.entry))) {
       program = std::move(parser.p);
-      if (program.names.size() > 1) save_names(s);
-#ifdef REXC_DETAIL_NATIVE
-      pending_native.store(native_enabled, std::memory_order_relaxed);
-#endif
+      defer_native(native_enabled);
       return;
     }
     const Analysis facts(parser.p);
@@ -1007,7 +994,6 @@ struct Compiled : Bounds {
                                                   plan.candidate.byte >= 0))) {
         program = std::move(parser.p);
         sequence = plan;
-        save_names(s);
         plan_table(native_enabled);
         return;
       }
@@ -1016,9 +1002,7 @@ struct Compiled : Bounds {
         engine.empty() && planner.prefer_lazy_pair(graph)) {
       program = std::move(parser.p);
       engine.defer(/*full=*/true);
-#ifdef REXC_DETAIL_NATIVE
-      pending_native.store(native_enabled, std::memory_order_relaxed);
-#endif
+      defer_native(native_enabled);
       return;
     }
     if (engine.empty() && planner.prefer_ordered(parser.has_boundary))
@@ -1041,7 +1025,6 @@ struct Compiled : Bounds {
           graph.min_bytes && !parser.has_anchor && !parser.has_boundary))) {
       if (maximum_width != View::npos) anchored_width = graph.min_bytes;
       program = std::move(parser.p);
-      save_names(s);
       plan_search(planner, parser.has_boundary, parser.has_anchor, chunks,
                   native_enabled);
       plan_table(native_enabled);
@@ -1070,7 +1053,6 @@ struct Compiled : Bounds {
                   ? std::move(parser.p)
                   : parser.finish();
     if (chunks && scan == ScanKind::general) scan = ScanKind::edge;
-    save_names(s);
     plan_search(planner, parser.has_boundary, parser.has_anchor, chunks,
                 native_enabled);
     if (program.rows.empty()) {
@@ -1151,8 +1133,12 @@ struct Compiled : Bounds {
         engine, program, boundary, [&](int id) { return program.sets[id]; },
         [&]() -> const auto& { return program.sets; }, false);
     universal = SpanPlan::universal(program);
-    if (engine.empty() && (facts.captured || scan != ScanKind::choices))
-      plan_branches(program, facts.entry);
+    // Retry a captured branch only if analysis skipped leading saves
+    // or assertions prevented the early attempt.
+    const bool try_branches =
+        facts.captured ? anchor || boundary || facts.entry != program.entry
+                       : scan != ScanKind::choices;
+    if (engine.empty() && try_branches) plan_branches(program, facts.entry);
     if (engine.empty() && !one_pass && facts.captured && !program.straight)
       prefilter.build(program);
     bool prefix_pair = false;

@@ -144,11 +144,179 @@ void check(View pattern, const auto& inputs) {
 
 int main() {
   using namespace std::literals;
+  // A leading save can hide a choice until analysis advances the entry.
+  // Check named groups and count/iteration on both sides of the short path.
+  for (auto pattern :
+       {R"((?<item>(?:ab|ac|bc)(?<id>[0-9]{2})))",
+        R"((?<item>ab|ac)|(?<other>bc))", R"(^(?<head>\S{2})(?<tail>\S)\b)"}) {
+    std::vector<std::string> inputs{"",     "ab",   "ac12",
+                                    "abc!", "abc1", "bc23ab01"};
+    for (auto n : {255, 256, 257, 511, 512, 513})
+      inputs.push_back(std::string(n - 8, '!') + "bc12ac34");
+    check(pattern, inputs);
+  }
+  // Compare mandatory delimiter pairs across every packet alignment.
+  // Include overlapping false pairs and an unbounded path between markers.
+  {
+    std::vector<std::string> lines;
+    for (size_t i = 0; i < 64; ++i) {
+      auto pad = std::string(i, '!');
+      lines.push_back(pad + "1/23/45 01/2/34 8/9/00");
+      lines.push_back(pad + "11/2/3/44/55" + std::string(270, '/') + "7/8/90");
+      lines.push_back(pad + "2.25.190.01...22.04.050.11");
+      lines.push_back(pad + "a/1234567/b a/12/b a/1/b a//b");
+      lines.push_back(pad + "a/" + std::string(150, 'x') + "/b");
+      lines.push_back(pad + "xxyy\nyyy");
+    }
+    check(R"(([0-9]{1,2})/([0-9]{1,2})/[0-9]{2})", lines);
+    check(R"((?:[0-9]{1,3}\.){3}[0-9]{1,3})", lines);
+    check(R"(a/(?:[0-9]{1,2}|[0-9]{7})/b)", lines);
+    check(R"(a/(?:x*|[0-9]{1,2})/b)", lines);
+    check(R"(.y)", lines);
+    check(R"(.*[^A-Z]|[A-Z])", lines);
+    check(R"([xy]*y|x)", lines);
+    check(R"([/]{33,}?7)", lines);
+  }
+  for (int n : {15, 16, 17, 24, 25, 31, 32, 33, 64, 65}) {
+    std::vector<std::string> lines;
+    for (int i = 0; i < 32; ++i)
+      for (int delta : {-1, 0, 1})
+        lines.push_back(std::string(i, '!') + std::string(n + delta, '_') + " " +
+                        std::string(31 - i, 'x'));
+    check(R"(\b\w{)" + std::to_string(n) + R"(,}\b)", lines);
+  }
+  {
+    std::string word = "東京駅・北口·改札";
+    check(word, std::vector<std::string>{
+                    word, std::string(500, 'x') + word, word + word,
+                    std::string(130, char(0xc2)) + word,
+                    word.substr(0, 16) + std::string(200, '.') + word});
+  }
+  // Compare both optimized counts and actual match addresses against
+  // Thompson execution. Put exits on both sides of vector boundaries.
+  {
+    std::vector<std::string> inputs{
+        "",         "A!",          "\n=\n",    "AAAA=AAAA\n==",
+        "x\tx END", "x END y END", "xy ABCDxY"};
+    for (int n : {15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 255}) {
+      std::string pad(n, 'A');
+      inputs.push_back(pad + "!\n" + pad + "=" + pad);
+      inputs.push_back("!" + pad + "\n!" + pad + "!");
+      inputs.push_back(pad + "\n" + pad + "\n");
+      inputs.push_back(pad + "abCDefgh FooBar WXYZ1234");
+      inputs.push_back(pad + " a END" + pad + " b END");
+    }
+    std::string dense;
+    for (int i = 0; i < 400; ++i) dense += "a=\n";
+    inputs.push_back(dense);
+    for (auto pat :
+         {".*[^A-Z]|[A-Z]", "[^!]*[A-Z]|!", ".*.*=.*", "[^!]*A[^!]*",
+          R"(\w+\s+END)", R"(\w+\s+END\s+\w+)", "(?i)abcdef|foobar|wxyz1234",
+          "(?i)abcd|abcdef|abcdxy", "(?i)abcdef|foobar|xy", "AAA", "A!A"})
+      check(pat, inputs);
+    for (int n : {15, 16, 30, 31, 32, 33, 63}) {
+      std::string run(n, 'b'), needle = run + 'a';
+      std::string near = run.substr(1) + 'a';
+      check(needle,
+            std::vector<std::string>{
+                near, near + needle, needle + needle,
+                "a" + run + near + "a" + needle, std::string(100, 'a') + needle,
+                run + run + needle, needle + near + needle});
+    }
+    check(R"(^(a+);(b+);(c+);(d+);(e+);(f+);(g+);(h+);(?<last>i*)$)",
+          std::vector<std::string>{"", "a;b;c;d;e;f;g;h;", "a;b;c;d;e;f;g;h;i!",
+                                   "a;b;c;d;e;f;g;h;" + std::string(300, 'i')});
+  }
+
+  // Long runs may start and end in different mask packets. Include
+  // unaligned restarts, entirely full packets and a partial final packet.
+  for (int width : {33, 63, 64, 65, 96}) {
+    std::vector<std::string> inputs;
+    for (int offset : {0, 1, 15, 31, 32, 33}) {
+      auto prefix = std::string(offset, '!');
+      for (int delta : {-1, 0, 1}) {
+        auto run = std::string(width + delta, 'A');
+        inputs.push_back(prefix + run + "!" + run + run + "!" + run);
+      }
+    }
+    check("(?:[A-C]+){" + std::to_string(width) + "}", inputs);
+  }
+  check("[a-z]+aaa",
+        std::vector<std::string>{"aaa", "aaaa", "aaaaaaa", "baaa!aaaaa!aaa",
+                                 std::string(130, 'a') + "!baaa"});
+  // The fallback is empty even at EOF. A near miss must not hide a
+  // later run, revisit each suffix, or turn a prefix into a full match.
+  std::vector<std::string> runs{"", "A", "AAAAB", "ABAAAAA", "AAAABAAAAB"};
+  for (int n :
+       {15, 16, 31, 32, 33, 63, 64, 65, 99, 100, 101, 198, 199, 200, 201}) {
+    auto a = std::string(n, 'A');
+    runs.push_back(a);
+    runs.push_back(a + "!" + a + "A");
+    runs.push_back(std::string(n, '\xff') + "a");
+  }
+  for (auto pat :
+       {"(?:A+){5}", "(?:A{2,}){2,4}", "(?:A+){5}|", "A+A+|", "(?:A{3})?",
+        "[A-Z]{5}|", R"((?:[A\xff]+){4}|)", "(?:A+?){3}|", "(A+){3}|", "A+BA+|",
+        "A{3,7}|", "A{3}|B", "A{3}|()", "A*|"})
+    check(pat, runs);
+  static_agrees<"(?:A+){5}|">(runs);
+  static_agrees<"(?:A+){5}">(runs);
+  static_agrees<"A{3}|">(runs);
+  static_agrees<"A{3,7}|">(runs);
+  static_agrees<"(?:A+?){3}|">(runs);
+  constexpr auto wide = rexc::bytes::regex<"(?:A+){200}|">;
+  auto re = rexc::bytes::compile("(?:A+){200}|");
+  assert(re);
+  for (auto n : {198, 199, 200, 201, 10000}) {
+    std::string text(n, 'A');
+    auto expected = n < 200 ? size_t(n) + 1 : size_t(2);
+    auto verify = [&](const auto& regex) {
+      assert(regex.test(text) == (n >= 200));
+      assert(bool(regex.match(text)) == (n >= 200));
+      assert(regex.prefix(text).view().size() == (n >= 200 ? text.size() : 0));
+      assert(regex.find_all(text).count() == expected);
+      size_t seen = 0;
+      for (const auto& m : regex.find_all(text)) {
+        size_t pos = n < 200 ? seen : seen * n;
+        assert(m.view().data() == text.data() + pos);
+        ++seen;
+      }
+      assert(seen == expected);
+      assert(regex.find_all(text + "!" + text).count() == expected * 2);
+    };
+    verify(wide);
+    verify(*re);
+  }
   for (const auto& c : edges::byte_cases(12))
     check(c.pattern, std::array<View, 1>{c.text});
 
   for (const auto& c : edges::alternate_byte_cases(32))
     check(c.pattern, std::array<View, 1>{c.text});
+
+  // A disallowed suffix byte may still start the next match. A legal
+  // interior byte cannot rule out any overlapping candidate.
+  for (int n : {1, 31, 32, 33, 63, 64, 65, 80, 95, 125}) {
+    auto width = "{" + std::to_string(n) + "}";
+    auto body = std::string(n, 'a');
+    auto hit = "a" + body + "x";
+    std::vector<std::string> subjects{"x" + body + "x",
+                                      std::string(190, 'x'),
+                                      "x" + hit + hit,
+                                      "a" + std::string(n, 'x') + "x",
+                                      "a" + body + "\xff",
+                                      std::string(191, '\x80') + hit,
+                                      std::string(111, '\xff') + hit};
+    for (int i : {0, n / 2, n - 1}) {
+      auto broken = hit;
+      broken[i + 1] = 'z';
+      subjects.push_back(broken + hit);
+      subjects.push_back(broken + std::string(90, 'x'));
+    }
+    for (auto prefix : {"[a-q][^u-z]", "[ax][a-c]", "[a-q][a-x]"}) {
+      check(prefix + width + "x", subjects);
+      check(prefix + width + R"([x\xe0-\xff])", subjects);
+    }
+  }
 
   // Sparse prefixes should not pay for an extra whole-subject scan.
   // Check both a class after the prefix and alternatives with distinct tags.

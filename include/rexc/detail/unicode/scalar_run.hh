@@ -95,7 +95,10 @@ struct ScalarRun {
   }
 
   void index(const Set& s) const {
-    members.build(s.spans, minimum >= 8 && maximum != View::npos);
+    // Fixed-width counts and long bounded runs both use the direct
+    // two-byte pages, once a two-byte member has been established.
+    members.build(s.spans,
+                  maximum == 1 || (minimum >= 8 && maximum != View::npos));
     if (minimum >= 2 && maximum == View::npos && !s.ascii.words[0] &&
         !s.ascii.words[1]) {
       window = std::make_unique<ScalarWindow>();
@@ -186,10 +189,73 @@ struct ScalarRun {
     return total;
   }
 
-  // Both first-hit and bulk scans share the UTF-8 decoder and rejection
-  // filter. Keep the page lookup and cursor live across adjacent hits.
-  template <class Visit>
-  void scan_scalars(const Set& s, View text, size_t i, Visit visit) const {
+  // Called after a two-byte hit, so the direct pages exist. Stop
+  // before the first nonmember, malformed sequence or wider scalar.
+  [[gnu::always_inline]] void consume_pairs(View text, size_t& pos,
+                                            size_t& count, size_t limit) const {
+    if constexpr (std::endian::native == std::endian::little) {
+      // Validate four complete two-byte scalars before indexing
+      // their property pages. Adding 254 carries into bit 8
+      // exactly when the lead payload is >= 2 (no C0/C1).
+      constexpr auto lanes = 0x0001000100010001ULL;
+      while (limit - count >= 4 && text.size() - pos >= 8) {
+        std::uint64_t w;
+        std::memcpy(&w, text.data() + pos, sizeof(w));
+        if ((w & (0xc0e0u * lanes)) != 0x80c0u * lanes ||
+            (((w & (31 * lanes)) + 254 * lanes) & (256 * lanes)) != 256 * lanes)
+          break;
+        auto member = [&](unsigned shift) {
+          auto pair = unsigned(w >> shift);
+          auto mask = members.bits[2 + ((pair >> 2) & 7)].words[pair & 3];
+          return (mask >> ((pair >> 8) & 63)) & 1;
+        };
+        if (!(member(0) & member(16) & member(32) & member(48))) break;
+        pos += 8;
+        count += 4;
+      }
+    }
+    while (count < limit && text.size() - pos >= 2) {
+      auto a = static_cast<unsigned char>(text[pos]);
+      auto b = static_cast<unsigned char>(text[pos + 1]);
+      if (a < 194 || a >= 224 || (b & 192) != 128 ||
+          !(members.bits[2 + (a - 192) / 4].words[a & 3] &
+            (std::uint64_t(1) << (b & 63))))
+        break;
+      pos += 2;
+      ++count;
+    }
+  }
+
+  // A valid four-byte scalar fixes the first three bytes of a
+  // 64-scalar block. When the whole block belongs to the set, only the
+  // continuation tag of each final byte needs checking. Count extra
+  // pairs only, leaving incomplete or malformed tails to the decoder.
+  size_t same_prefix(View text, size_t first, unsigned c, size_t limit) const {
+    if constexpr (std::endian::native != std::endian::little) return 0;
+    if (members.bits[members.pages[c >> 8]].words[(c >> 6) & 3] !=
+        ~std::uint64_t{})
+      return 0;
+    std::uint32_t prefix;
+    std::memcpy(&prefix, text.data() + first, 4);
+    auto key = std::uint64_t(prefix) * 0x100000001ULL;
+    auto next = text.data() + first + 4;
+    limit = std::min(limit, (text.size() - first - 4) / 4);
+    size_t n = 0;
+    while (limit - n >= 2) {
+      std::uint64_t pair;
+      std::memcpy(&pair, next + 4 * n, 8);
+      if ((pair ^ key) & 0xc0ffffffc0ffffffULL) break;
+      n += 2;
+    }
+    return n;
+  }
+
+  // First-hit and count share decoding and the rejection filter. Only
+  // count can consume multiple hits without exposing individual spans.
+  template <bool Count>
+  auto scan_scalars(const Set& s, View text, size_t i) const
+      -> std::conditional_t<Count, size_t, detail::Capture> {
+    size_t total = 0;
     std::call_once(ready, [&] { index(s); });
     while (i < text.size()) {
 #if defined(REXC_DETAIL_AVX2)
@@ -241,8 +307,19 @@ struct ScalarRun {
           }
         }
         if (has(c)) {
-          if (visit(begin, i - begin)) return;
-          negative = false;
+          if constexpr (!Count) {
+            return text.substr(begin, i - begin);
+          } else {
+            ++total;
+            if (c >= 128 && c < 2048) {
+              consume_pairs(text, i, total, View::npos);
+            } else if (c >= 0x10000) {
+              auto extra = same_prefix(text, begin, c, View::npos);
+              total += extra;
+              i += 4 * extra;
+            }
+            negative = false;
+          }
         }
       }
       // Reuse a rejected block only when both ends are scalar boundaries.
@@ -252,15 +329,16 @@ struct ScalarRun {
           i += 16;
       }
     }
+    if constexpr (Count) return total;
+    return {};
   }
 
   detail::Capture scalar(const Set& s, View text, size_t i) const {
-    detail::Capture hit;
-    scan_scalars(s, text, i, [&](size_t start, size_t length) {
-      hit = text.substr(start, length);
-      return true;
-    });
-    return hit;
+    return scan_scalars<false>(s, text, i);
+  }
+
+  size_t count_scalars(const Set& s, View text) const {
+    return scan_scalars<true>(s, text, 0);
   }
 
   detail::Capture search(const Set& s, View text, size_t pos,
@@ -398,80 +476,19 @@ struct ScalarRun {
           // comparisons when the scalars differ.
           if (c >= 128 && c < 2048 && text.size() - pos >= 2 &&
               std::memcmp(text.data() + before, text.data() + pos, 2)) {
-            if constexpr (std::endian::native == std::endian::little) {
-              // Validate four complete two-byte scalars before indexing
-              // their property pages. Adding 254 carries into bit 8
-              // exactly when the lead payload is >= 2 (no C0/C1).
-              constexpr auto lanes = 0x0001000100010001ULL;
-              while (maximum - count >= 4 && text.size() - pos >= 8) {
-                std::uint64_t w;
-                std::memcpy(&w, text.data() + pos, sizeof(w));
-                if ((w & (0xc0e0u * lanes)) != 0x80c0u * lanes ||
-                    (((w & (31 * lanes)) + 254 * lanes) & (256 * lanes)) !=
-                        256 * lanes)
-                  break;
-                auto member = [&](unsigned shift) {
-                  auto pair = unsigned(w >> shift);
-                  auto mask =
-                      members.bits[2 + ((pair >> 2) & 7)].words[pair & 3];
-                  return (mask >> ((pair >> 8) & 63)) & 1;
-                };
-                if (!(member(0) & member(16) & member(32) & member(48))) break;
-                pos += 8;
-                count += 4;
-              }
-              if (count == maximum) return result(pos);
-            }
-            while (text.size() - pos >= 2) {
-              auto a = static_cast<unsigned char>(text[pos]);
-              auto b = static_cast<unsigned char>(text[pos + 1]);
-              if (a < 194 || a >= 224 || (b & 192) != 128 ||
-                  !(members.bits[2 + (a - 192) / 4].words[a & 3] &
-                    (std::uint64_t(1) << (b & 63))))
-                break;
-              pos += 2;
-              if (++count == maximum) return result(pos);
-            }
-            continue;
-          }
-        }
-        if constexpr (!LongBound) {
-          // Ordered widths share a single predicate. A contiguous ASCII
-          // run can advance until the first nonmember or the longest width.
-          if (c < 128 && !groups.empty()) {
-            auto stop = pos + std::min(maximum - count, text.size() - pos);
-            auto first = pos;
-            while (pos < stop && static_cast<unsigned char>(text[pos]) < 128 &&
-                   table[static_cast<unsigned char>(text[pos])])
-              ++pos;
-            count += pos - first;
-            if (count == maximum) return result(pos);
-          }
-        }
-        if constexpr (LongBound && std::endian::native == std::endian::little) {
-          // The first three bytes of a valid four-byte scalar select a
-          // 64-bit membership word. If every bit is set, only the final
-          // continuation tag still needs checking for this prefix.
-          if (c >= 0x10000 &&
-              members.bits[members.pages[c >> 8]].words[(c >> 6) & 3] ==
-                  ~std::uint64_t{}) {
-            std::uint32_t prefix;
-            std::memcpy(&prefix, text.data() + before, 4);
-            auto key = std::uint64_t(prefix) * 0x100000001ULL;
-            while (maximum - count >= 2 && text.size() - pos >= 8) {
-              std::uint64_t pair;
-              std::memcpy(&pair, text.data() + pos, 8);
-              if ((pair ^ key) & 0xc0ffffffc0ffffffULL) break;
-              pos += 8;
-              count += 2;
-            }
+            consume_pairs(text, pos, count, maximum);
             if (count == maximum) return result(pos);
             continue;
           }
-        }
-        // A byte-identical block of complete copies of an accepted scalar
-        // advances the count without decoding or probing its property again.
-        if constexpr (LongBound) {
+          if (c >= 0x10000) {
+            auto extra = same_prefix(text, before, c, maximum - count);
+            count += extra;
+            pos += 4 * extra;
+            if (count == maximum) return result(pos);
+            if (extra) continue;
+          }
+          // A byte-identical block of complete copies of an accepted scalar
+          // advances the count without decoding or probing its property again.
           size_t step = pos - before, copies = 1;
           while (step <= text.size() - pos && copies <= maximum - count &&
                  !std::memcmp(text.data() + before, text.data() + pos, step)) {
@@ -482,6 +499,18 @@ struct ScalarRun {
               step *= 2;
               copies *= 2;
             }
+          }
+        } else {
+          // Ordered widths share a single predicate. A contiguous ASCII
+          // run can advance until the first nonmember or the longest width.
+          if (c < 128 && !groups.empty()) {
+            auto stop = pos + std::min(maximum - count, text.size() - pos);
+            auto first = pos;
+            while (pos < stop && static_cast<unsigned char>(text[pos]) < 128 &&
+                   table[static_cast<unsigned char>(text[pos])])
+              ++pos;
+            count += pos - first;
+            if (count == maximum) return result(pos);
           }
         }
       }

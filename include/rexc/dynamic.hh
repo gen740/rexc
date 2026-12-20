@@ -263,8 +263,7 @@ class Regex {
         plan->rows.run(p, s, mode, pos, out, plan->alphabet))
       return m;
     if (plan->alphabet.mixed)
-      detail::LargePlan::threads(p, s, mode, pos, out, scratch,
-                                 impl::MixedCursor{{plan->alphabet}});
+      plan->mixed_threads<true>(s, mode, pos, out, scratch);
     else if (use_pairs)
       detail::LargePlan::threads(
           p, s, mode, pos, out, scratch,
@@ -362,8 +361,7 @@ class Regex {
         plan->rows.run(p, s, mode, pos, slots, plan->alphabet))
       return bool(slots[0]);
     if (plan->alphabet.mixed)
-      detail::LargePlan::threads<false>(p, s, mode, pos, &hit, scratch,
-                                        impl::MixedCursor{{plan->alphabet}});
+      plan->mixed_threads<false>(s, mode, pos, &hit, scratch);
     else
       detail::LargePlan::threads<false>(p, s, mode, pos, &hit, scratch,
                                         impl::Cursor{plan->alphabet});
@@ -571,11 +569,9 @@ inline std::optional<size_t> Regex::bulk_count(View input) const {
       return detail::count_fixed(input, p.program.length, [&](size_t pos) {
         return p.suffix(input, pos);
       });
-    return detail::count_nonempty(input, p.program.min_bytes,
-                                  [&](size_t pos, detail::Capture& hit) {
-                                    hit = p.fixed_span(input, pos);
-                                    return true;
-                                  });
+    return detail::count_spans(input, p.program.min_bytes, [&](size_t pos) {
+      return p.fixed_span(input, pos);
+    });
   }
   if (p.words.minimum) {
     p.words.each(input, 0, [&](size_t, size_t) {
@@ -584,17 +580,10 @@ inline std::optional<size_t> Regex::bulk_count(View input) const {
     });
     return total;
   }
-  if (p.run.set >= 0 && p.run.minimum == 1 && p.run.maximum == View::npos &&
-      p.run.groups.empty())
-    return p.run.count_runs(p.alphabet.sets[p.run.set], input);
-  if (p.run.set >= 0 && p.run.minimum == 1 && p.run.maximum == 1 &&
-      p.run.groups.empty()) {
-    p.run.scan_scalars(p.alphabet.sets[p.run.set], input, 0,
-                       [&](size_t, size_t) {
-                         ++total;
-                         return false;
-                       });
-    return total;
+  if (p.run.set >= 0 && p.run.minimum == 1 && p.run.groups.empty()) {
+    const auto& set = p.alphabet.sets[p.run.set];
+    if (p.run.maximum == View::npos) return p.run.count_runs(set, input);
+    if (p.run.maximum == 1) return p.run.count_scalars(set, input);
   }
   if (p.prefix && p.prefix->batch && !p.program.names.captures() &&
       input.size() > 512 &&

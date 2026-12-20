@@ -85,16 +85,40 @@ void search_plans() {
                                                                 0);
   for (size_t start = 0; start <= 5; ++start)
     compare<"(a+a)*?b">("aaaab", start);
+  for (size_t n : {0, 1, 31, 127, 2047, 2048, 2051}) {
+    auto text = std::string(n, '!') + "zabbbab";
+    compare_range<"(?:[a-z]ab)?b">(text);
+    compare_range<"a(b)|a">(text);
+  }
   // The compact compiler retains independent optional splits and provides
   // an oracle for the dynamic shared-exit lowering of wide greedy bounds.
-  for (View pattern :
-       {"[ab]{1,3}", "[ab]{4,12}", "a{64}", "(a){0,35}ab", "(a|b){1,34}b",
-        "[ab]{0,40}a", "([ab]{0,33})([ab]{0,34})a", "(a?){0,34}a",
-        "(a){1,34}?ab", "(?:a-?){0,34}a!", "((?:ab|a)+){2,9}?b",
-        "(?:(a*)*?){8}b", "(?:(a|aa)?){0,10}a!", "(?:()){8,9}a",
-        "(?:a{0}){8,9}a", "(?:(a+)()){8}a!", "(?:aa|a){7,8}b",
-        "(?:(a+?){2}){8}a!", "(?:a(?:b|a?)){2,8}b", "(a+a)*?b",
-        "(a+[^b]|a)*?b{1,3}"}) {
+  for (View pattern : {"[ab]{1,3}",
+                       "[ab]{4,12}",
+                       "a{64}",
+                       "(a){0,35}ab",
+                       "(a|b){1,34}b",
+                       "[ab]{0,40}a",
+                       "([ab]{0,33})([ab]{0,34})a",
+                       "(a?){0,34}a",
+                       "(a){1,34}?ab",
+                       "(?:a-?){0,34}a!",
+                       "((?:ab|a)+){2,9}?b",
+                       "(?:(a*)*?){8}b",
+                       "(?:(a|aa)?){0,10}a!",
+                       "(?:()){8,9}a",
+                       "(?:a{0}){8,9}a",
+                       "(?:(a+)()){8}a!",
+                       "(?:aa|a){7,8}b",
+                       "(?:(a+?){2}){8}a!",
+                       "(?:a(?:b|a?)){2,8}b",
+                       "(?:[ab]ab)?b",
+                       "a|a(b)",
+                       "a(b)|a",
+                       "aa(a+)|ab(b+)",
+                       "(a)|ab(a+)",
+                       "(aab)|(a)|(b)",
+                       "(a+a)*?b",
+                       "(a+[^b]|a)*?b{1,3}"}) {
     Compiler reference{pattern};
     reference.parse();
     auto re = rexc::bytes::compile(pattern);
@@ -924,6 +948,42 @@ void greedy_fallback_counts() {
 }
 
 void bounded_counting() {
+  // A search can stop at its first acceptance only when two nonempty
+  // matches cannot fit. Check the threshold and both cold and warm rows.
+  for (auto pattern : {R"([a-z]{4}.{0,150}z)", R"((?:abc|def).{0,160}?q)",
+                       R"(\b(?:abc|xyz|dbe|ghj|aax|abf|bdf|abd|abz)\b)",
+                       R"(^ *(\w+) +(\w+))", R"(^ *(?:((a+)))(b+))"}) {
+    auto re = rexc::bytes::compile(pattern);
+    assert(re);
+    for (auto text : {"", "abcdz", "abcdzabcdz", "abcdzzzz", "abcz", "abc abf",
+                      "defqdefq", "defq", "   aaab", "   !ab", " a b", "!!!"}) {
+      for (int repeat = 0; repeat < 2; ++repeat) {
+        size_t count = 0;
+        for (auto m : re->find_all(text)) {
+          auto expected = re->search(text, m.view().data() - text);
+          assert(expected && expected.view() == m.view());
+          for (size_t g = 1; g <= re->capture_count(); ++g)
+            assert(expected[g] == m[g]);
+          ++count;
+        }
+        assert(bool(count) == bool(re->search(text)));
+        assert(re->find_all(text).count() == count);
+      }
+    }
+  }
+  for (size_t n = 7; n <= 17; ++n) {
+    std::string literal = "Q" + std::string(n - 2, 'a') + "Z";
+    auto re = rexc::bytes::compile(literal);
+    assert(re);
+    for (size_t i = 0; i < n; ++i) {
+      auto miss = literal;
+      miss[i] = 'x';
+      auto text = miss + literal;
+      auto hit = re->search(text);
+      assert(hit && hit.view().data() == text.data() + n);
+      assert(re->find_all(text).count() == 1);
+    }
+  }
   {
     std::mt19937 random(1323);
     for (auto pattern :
@@ -1015,6 +1075,25 @@ void bounded_counting() {
         execute(p, text, Mode::search, 0, scratch.data(), out);
         assert(scanner.minimum_match(p, text) == bool(out[0]));
         assert(re->find_all(text).count() == size_t(bool(out[0])));
+      }
+    }
+  }
+  // The long forward walk keeps row offsets separate from acceptance.
+  // Cross the short walk boundary on both accepting and pending loops.
+  for (auto pattern : {"a+", "a+b|a+", "a+?b|a+", "a+(?:b.*z)?", "a.*?z|a.*",
+                       "Oaka+|Pinea+", "Oak.*z|Pine.*z"}) {
+    auto p = Compiler{pattern}.build();
+    Bidirectional scanner;
+    assert(scanner.build(p));
+    std::vector<size_t> scratch(bank_words(p.code.size(), p.names.size()));
+    for (int n : {60, 61, 62, 63, 64, 65, 79, 80, 81, 255, 1024}) {
+      auto run = std::string(n, 'a');
+      for (auto text : {run, "Oak" + run + "b", "Pine" + run + "z",
+                        run + "b" + run + "z!", run + "baaa\n" + run}) {
+        Capture expected[inline_slots]{}, actual;
+        execute(p, text, Mode::search, 0, scratch.data(), expected);
+        assert(scanner.search(p, text, 0, actual));
+        assert(actual == expected[0]);
       }
     }
   }
@@ -1256,6 +1335,38 @@ void alternative_prefixes() {
       ++i;
     }
     assert(i == 2);
+  }
+  // Exercise fused trie transitions with terminal and internal nodes.
+  // A miss on byte two must preserve a higher-priority single-byte hit.
+  {
+    std::string pat = "abc|ab|a|d|de|ef|ghij";
+    for (int i = 0; i < 4096; ++i)
+      pat += "|" + std::to_string(10000 + i) + "longdictionarykey";
+    auto re = rexc::bytes::compile(pat);
+    assert(re);
+    for (auto word :
+         {"a", "ab", "abc", "d", "ef", "ghij", "14095longdictionarykey"}) {
+      assert(re->search(std::string("!") + word).view() == word);
+      assert(re->search(std::string("!") + word + "!").view() == word);
+    }
+    assert(re->search("!de").view() == "d");
+    assert(!re->search("!ghik"));
+    assert(re->find_all("ab!a!de!ef!ghij!a").count() == 6);
+  }
+  // Long dictionary keys can straddle the end of an alphabet block.
+  for (int width : {8, 11, 12, 15, 32}) {
+    auto word = std::string(width - 1, 'a') + "b";
+    std::string pat = word;
+    for (int i = 0; i < 1200; ++i)
+      pat += "|" + std::to_string(10000 + i) + std::string(width - 5, 'z');
+    auto re = rexc::bytes::compile(pat);
+    assert(re);
+    for (int pos = 0; pos < 130; ++pos) {
+      auto text = std::string(pos, '!') + word + std::string(70, ' ') + word;
+      assert(re->find_all(text).count() == 2);
+      auto m = re->search(text);
+      assert(m && m.view() == word && m.view().data() == text.data() + pos);
+    }
   }
   // Exercise collisions in the four-byte prefix cache. A later shorter prefix
   // must cover an incomplete path without overriding earlier complete words.
