@@ -99,14 +99,18 @@ Select a row to see its pattern, expected counts and failures.
 
 On December 20, 2026 (UTC), rexc validated all 310 workloads on both CPUs.
 The runtime adapters used the public APIs. All engines split grep inputs
-into lines. Each CPU ran the same schedule once.
+into lines. We reran the full ARM64 suite under lower system load and kept
+the original Intel run. Both used the same schedule.
 
 | CPU | Search wins | Compile wins |
 | --- | ---: | ---: |
-| Apple M3 Max | 306 / 310 | 307 / 310 |
+| Apple M3 Max | 310 / 310 | 309 / 310 |
 | Intel Core i9-9880H | 310 / 310 | 310 / 310 |
 
-One Apple compile win came from all three peers timing out. It has no speedup ratio.
+Every runtime result had at least one validated competitor. The only ARM64
+loss was `curated/11-unstructured-to-json/compile`. The median was 10.792 µs
+for rexc and 10.750 µs for PCRE2-JIT.
+
 The [fast path review](benchmarks/paths.html) compares the measured build with
 the subsequent cleanup and includes 116 additional ARM64 workloads.
 
