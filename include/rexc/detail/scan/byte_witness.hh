@@ -18,7 +18,7 @@ struct ByteWitness {
   unsigned gap = 0, count = 0;
   Bits choices, alphabet, final;
   Starts penultimate;
-  unsigned width = 0;
+  unsigned width = 0, spacing = 0, nearest = 0;
   unsigned branch = 0;
   bool unbounded = false, optional = false, ending = false;
   bool assertions = false;
@@ -270,6 +270,35 @@ struct ByteWitness {
       if (heads.pairs.gap) ending = false;
       return;
     }
+    // When the same delimiter is mandatory twice, bound the distance
+    // between the two occurrences over every path through the DAG.
+    // A loop, a bypass or a wide gap disables the extra filter.
+    int previous = 0;
+    for (int j = head[p.entry]; j != marker; j = head[p.code[j].b]) {
+      Interval value(p.sets[p.code[j].a]);
+      if (value.lo == byte && value.hi == byte) previous = j;
+    }
+    if (previous) {
+      unsigned distance[limit], shortest[limit];
+      distance[marker] = shortest[marker] = 0;
+      for (int j = marker + 1; j <= previous; ++j) {
+        auto n = p.code[j];
+        auto length = [&](int dest) {
+          return dest >= marker && dest < j ? distance[dest] : 9u;
+        };
+        distance[j] = length(n.b) + (n.op == Op::byte);
+        shortest[j] = n.b >= marker ? shortest[n.b] + (n.op == Op::byte) : 0;
+        if (n.op == Op::alt || n.op == Op::lazy) {
+          distance[j] = std::max(distance[j], length(n.a));
+          if (n.a >= marker && n.a < j)
+            shortest[j] = std::min(shortest[j], shortest[n.a]);
+        }
+      }
+      if (distance[previous] <= 8) {
+        spacing = distance[previous];
+        nearest = shortest[previous];
+      }
+    }
     if (p.code[p.entry].op != Op::byte) heads.build(p, false);
     prefix(p, marker);
     // A compulsory literal after a variable-length run often has a
@@ -343,6 +372,7 @@ struct ByteWitness {
 
   bool sparse(const Program& p) const {
     // Repeated failed probes must not rewind the same class loop.
+    if (spacing && !unbounded) return true;
     if (heads.leading >= 0) return false;
     auto head = p.code[p.entry];
     if (head.op == Op::begin && head.a) return true;
@@ -353,6 +383,7 @@ struct ByteWitness {
   }
 
   size_t restart(const Program& p, View text, size_t pos) const {
+    if (spacing && !unbounded) return separated(text, pos);
     auto head = p.code[p.entry];
     if (head.op == Op::begin && head.a) {
       if (!pos || text[pos - 1] == '\n') return pos;
@@ -368,6 +399,40 @@ struct ByteWitness {
       return heads.next(p, text, pos);
     auto next = candidate(p, text.substr(pos), false);
     return next == View::npos ? next : pos + next;
+  }
+
+  // Search for both required delimiters in one packet. Retain enough
+  // overlap that a pair straddling the packet is tested on the next step.
+  size_t separated(View text, size_t start) const {
+    auto tail = text.substr(start);
+    size_t i = 0;
+#if defined(REXC_DETAIL_AVX2) || defined(REXC_DETAIL_NEON)
+    for (; tail.size() - i >= 32; i += 32 - spacing) {
+#ifdef REXC_DETAIL_AVX2
+      auto p = reinterpret_cast<const __m256i*>(tail.data() + i);
+      unsigned hits = _mm256_movemask_epi8(
+          _mm256_cmpeq_epi8(_mm256_loadu_si256(p), _mm256_set1_epi8(byte)));
+#else
+      auto p = reinterpret_cast<const std::uint8_t*>(tail.data() + i);
+      auto key = vdupq_n_u8(byte);
+      auto lo = vceqq_u8(vld1q_u8(p), key);
+      auto hi = vceqq_u8(vld1q_u8(p + 16), key);
+      if (!vmaxvq_u8(vorrq_u8(lo, hi))) continue;
+      unsigned hits = ByteMask::pack(lo, hi);
+#endif
+      if (!(hits & (hits - 1))) continue;
+      unsigned ends = 0;
+      for (auto d = nearest; d <= spacing; ++d) ends |= hits << d;
+      if (auto pairs = hits & ends)
+        return start + rewind(tail, i + std::countr_zero(pairs), false);
+    }
+#endif
+    for (auto j = i + nearest; j < tail.size(); ++j) {
+      if (tail[j] != char(byte)) continue;
+      for (auto d = nearest; d <= spacing && d <= j; ++d)
+        if (tail[j - d] == char(byte)) return start + rewind(tail, j, false);
+    }
+    return View::npos;
   }
 
   size_t interior(const Program& p, View text, bool existence) const {
@@ -408,6 +473,7 @@ struct ByteWitness {
       return View::npos;
     }
     if (byte < 0) return 0;
+    if (spacing && !unbounded) return separated(text, 0);
     size_t end = text.size() - std::min(text.size(), size_t(count + branch));
     auto keys = text.substr(0, end);
     size_t i = before >= 0;

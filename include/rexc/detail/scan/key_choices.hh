@@ -22,6 +22,33 @@ struct KeyChoices {
   size_t count = 0;
   TripleKeys triple;
   DistantKeys distant;
+#ifdef REXC_DETAIL_NEON
+  // Four low nibbles survive ASCII folding. Intersect branch bits at
+  // a common alignment, then let verify resolve any nibble collisions.
+  std::uint8_t nibbles[4][16]{};
+  bool fingerprint = false;
+
+  size_t skip_prefixes(View s, size_t pos) const {
+    while (s.size() - pos >= 19) {
+      auto p = reinterpret_cast<const std::uint8_t*>(s.data() + pos);
+      auto lookup = [&](int i) {
+        return vqtbl1q_u8(vld1q_u8(nibbles[i]),
+                          vandq_u8(vld1q_u8(p + i), vdupq_n_u8(15)));
+      };
+      auto hits = vandq_u8(vandq_u8(lookup(0), lookup(1)),
+                           vandq_u8(lookup(2), lookup(3)));
+      if (vmaxvq_u8(hits)) {
+        auto mask = vtstq_u8(hits, hits);
+        auto packed = vshrn_n_u16(vreinterpretq_u16_u8(mask), 4);
+        return pos +
+               std::countr_zero(vget_lane_u64(vreinterpret_u64_u8(packed), 0)) /
+                   4;
+      }
+      pos += 16;
+    }
+    return keys.next(s, pos);
+  }
+#endif
 
   bool collect(const Program& p, int pc, size_t depth = 0) {
     if (depth == std::size(branches)) return false;
@@ -105,6 +132,16 @@ struct KeyChoices {
       }
     }
     refine_pairs(p);
+#ifdef REXC_DETAIL_NEON
+    if (count >= 3 && keys.fold) {
+      for (size_t i = 0; i < count; ++i) {
+        if (!branches[i].keyed) return;
+        auto key = reinterpret_cast<const unsigned char*>(&branches[i].key);
+        for (int j = 0; j < 4; ++j) nibbles[j][key[j] & 15] |= 1u << i;
+      }
+      fingerprint = true;
+    }
+#endif
     if (count != 2) return;
     if (!keys.fold) {
       auto a = branches[0].head, b = branches[1].head;
@@ -195,6 +232,10 @@ struct KeyChoices {
         pos = distant.next(s, pos);
       else if (triple.ready)
         pos = keys.fold ? triple.next<true>(s, pos) : triple.next(s, pos);
+#ifdef REXC_DETAIL_NEON
+      else if (fingerprint)
+        pos = skip_prefixes(s, pos);
+#endif
       else
         pos = keys.next(s, pos);
       if (pos == View::npos) break;

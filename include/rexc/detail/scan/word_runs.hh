@@ -56,6 +56,31 @@ struct WordRuns {
     return result;
   }
 
+  // Existence needs no word endpoints. After each full packet the
+  // carry is the length of its open run. An overlapping last packet
+  // covers the tail without reading beyond the line.
+  static bool contains(View text, size_t minimum) {
+    if (minimum < 16 || text.size() < 32)
+      return each(text, minimum, [](size_t, size_t) { return true; });
+    size_t carry = 0;
+    for (size_t i = 0; i < text.size(); i += 32) {
+      size_t n = std::min<size_t>(32, text.size() - i);
+      unsigned bits = mask(text.data() + i + n - 32) >> (32 - n);
+      size_t prefix = std::countr_one(bits);
+      if (prefix + carry >= minimum) return true;
+      if (minimum <= 32) {
+        auto runs = bits & (bits >> 1);
+        runs &= runs >> 2;
+        runs &= runs >> 4;
+        runs &= runs >> 8;
+        if (runs & (runs >> (minimum - 16))) return true;
+      }
+      if (n < 32) break;
+      carry = prefix == 32 ? carry + 32 : std::countl_one(bits);
+    }
+    return false;
+  }
+
   // Check a run that straddles blocks once. Within a block, intersect
   // shifted masks to discard short runs before visiting their end bits.
   template <class F>

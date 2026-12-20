@@ -104,6 +104,7 @@ struct StaticRegex {
   static constexpr detail::Delimited delimited{program};
   static constexpr detail::GreedyWindow greedy{program};
   static constexpr detail::UniformRepeat repeat{program};
+  static constexpr detail::OptionalRun optional_run{program};
   static constexpr auto required = [] {
     detail::Required plan;
     // A mandatory leading predicate at offset zero is already a cheap
@@ -159,6 +160,8 @@ struct StaticRegex {
   static constexpr std::optional<std::size_t> bulk_count(std::string_view s) {
     if constexpr (program.empty_after)
       if (s.size() < program.empty_after) return s.size() + 1;
+    if constexpr (optional_run.set >= 0)
+      return optional_run.count(s, program.sets[optional_run.set]);
     if constexpr (class_run.head < 0 && class_run.tail >= 0)
       return detail::count_bytes(s, program.sets[class_run.tail]);
     return {};
@@ -167,6 +170,11 @@ struct StaticRegex {
   [[gnu::always_inline]] constexpr void advance(
       std::string_view s, size_t start, StaticMatch<P>& m,
       detail::LiteralCursor& cursor) const {
+    if constexpr (optional_run.set >= 0) {
+      m.values[0] = optional_run.next(s, start, program.sets[optional_run.set],
+                                      cursor.resume);
+      return;
+    }
     if constexpr (greedy.loop >= 0) {
       m.values[0] = greedy.search(program, s, start, cursor.resume);
       return;
@@ -301,6 +309,14 @@ constexpr StaticMatch<P> StaticRegex<P>::run(std::string_view s,
                                              detail::Mode mode,
                                              std::size_t start) const {
   StaticMatch<P> m;
+  if constexpr (optional_run.set >= 0) {
+    if (start > s.size()) return m;
+    size_t resume = 0;
+    auto hit =
+        optional_run.next(s, start, program.sets[optional_run.set], resume);
+    if (mode != detail::Mode::full || hit.size() == s.size()) m.values[0] = hit;
+    return m;
+  }
   if constexpr (anchored) {
     if (start || s.size() < program.min_bytes ||
         (bounded && s.size() > program.length))

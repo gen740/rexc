@@ -12,6 +12,9 @@ namespace rexc::detail {
 struct DirectLiteral {
   char bytes[Direct::capacity]{};
   bool periodic = false, rare = false;
+#ifdef REXC_DETAIL_NEON
+  bool unique_tail = false;
+#endif
 #ifdef REXC_DETAIL_AVX2
   int prefix_band = -1;
 
@@ -268,6 +271,12 @@ struct DirectLiteral {
       if (r.lo != r.hi) return ScanKind::general;
       bytes[i] = char(r.lo);
     }
+#ifdef REXC_DETAIL_NEON
+    if (direct.length >= 16 && bytes[0] == bytes[1]) {
+      auto last = bytes + direct.length - 1;
+      unique_tail = std::find(bytes, last, *last) == last;
+    }
+#endif
     auto kind = ScanKind::plain;
     filter.prefer_rare(View(bytes, direct.length));
     rare = direct.length >= 4 && unsigned(letter_rank(bytes[0])) < 4;
@@ -388,11 +397,44 @@ struct DirectLiteral {
       start = skip_bands(s, start, last, prefix_band);
 #endif
 #if defined(REXC_DETAIL_NEON)
+    if (unique_tail) {
+      // A terminal byte absent from the prefix rules out all overlapping
+      // starts. Near misses can therefore advance by the entire width.
+      const char key = literal[n - 1];
+      for (size_t i = start + n - 1; i < s.size(); i += n) {
+        if (s[i] != key) {
+          if (s[i - 1] == key) {
+            --i;
+            continue;
+          }
+          i = sparse_byte(s, i, key);
+          if (i == View::npos) break;
+        }
+        if (s[i - 2] != key && equal_long(s.data() + i + 1 - n, n))
+          return s.substr(i + 1 - n, n);
+      }
+      return {};
+    }
     if (n >= 16 && last - start <= 48) return short_tail(s, start, n);
     if (n >= 16 && last - start >= 128) {
       // Preserve subject alignment unless the needle begins with a run.
       // In that case the final byte can reject the entire run in one scan.
       size_t probe = literal[0] == literal[1] ? n - 1 : 0;
+      if (filter.byte >= 194 && filter.byte < 224 && filter.offset) {
+        probe = filter.offset;
+        // Stay on a rare interior lead while the observed gaps are
+        // large. Hand dense occurrences back to the pair scanner.
+        auto window = s.substr(probe, last + 1);
+        while (start <= last) {
+          auto at = sparse_byte(window, start, literal[probe]);
+          if (at == View::npos) return {};
+          if (equal_long(s.data() + at, n)) return s.substr(at, n);
+          auto gap = at - start;
+          start = at + 1;
+          if (gap < 64) break;
+        }
+        if (start > last) return {};
+      }
       start = sparse_byte(s.substr(probe, last + 1), start, literal[probe]);
       if (start == View::npos) return {};
       if (equal_long(s.data() + start, n)) return s.substr(start, n);
@@ -433,6 +475,12 @@ struct DirectLiteral {
       if (n == 3) {
         if (candidate[0] == literal[0] && candidate[1] == literal[1] &&
             candidate[2] == literal[2])
+          return candidate;
+      } else if (n >= 8 && n <= 16) {
+        // Two overlapping loads cover the whole word without reading
+        // outside the candidate or calling a variable-length comparator.
+        if (!std::memcmp(candidate.data(), literal, 8) &&
+            !std::memcmp(candidate.data() + n - 8, literal + n - 8, 8))
           return candidate;
       } else if (candidate == needle)
         return candidate;

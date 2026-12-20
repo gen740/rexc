@@ -342,6 +342,45 @@ class CountDfa : private LazyRows {
     return false;
   }
 
+  // Assertion-free programs with an unconditional one-symbol fallback.
+  // Decode class IDs on demand. A transition accepts the offset *before*
+  // its lookahead symbol, so a lower-priority endpoint may require replay.
+  template <class Accepts, class Decode, class Skip>
+  std::optional<size_t> count_symbols(const Program& p, size_t size,
+                                      Accepts accepts, Decode decode,
+                                      Skip skip) {
+    if (busy.test_and_set(std::memory_order_acquire)) return {};
+    Lease lease{busy};
+    Row first = 0;
+    size_t total = 0, budget = size;
+    for (size_t pos = 0; pos < size;) {
+      if (skip(pos, total)) continue;
+      if (!first) {
+        if (seen.empty()) seen.resize(p.code.size());
+        first = entry(p, beginning, true);
+        if (!first) return {};
+      }
+      Row state = first;
+      size_t end = pos, i = pos;
+      for (;;) {
+        auto at = i;
+        int c = at == size ? eof : decode(i);
+        if (c < 0) return {};
+        Row next = rows.edges[state + c];
+        if (!next) next = fill(p, state, c, accepts);
+        if (!next) return {};
+        if (next & accept) end = at;
+        if ((next & terminal) || c == eof) break;
+        state = next & offset;
+      }
+      if (end == pos || i - end > budget) return {};
+      budget -= i - end;
+      ++total;
+      pos = end;
+    }
+    return total;
+  }
+
   template <class Accepts>
   std::optional<size_t> count(const Program& p, View text, Accepts accepts) {
     return count<Query::short_count>(

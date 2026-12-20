@@ -57,6 +57,8 @@ struct Compiled : Bounds {
     dictionary,
     short_literal,
     short_class,
+    short_context,
+    short_tail,
     leading_run,
     required,
     branch,
@@ -65,6 +67,8 @@ struct Compiled : Bounds {
     whole
   };
   RangeStart range_start;
+  // Keep the two predicate IDs next to the dispatch tags.
+  std::uint16_t leading_skip = 0, leading_need = 0;
 
   std::string group_names;
   Program program;
@@ -162,6 +166,10 @@ struct Compiled : Bounds {
     if (!use_witness) return 0;
     if (text.size() < 256) {
       if (!guard_heads) return 0;
+      if (existence && prefilter.required.byte >= 0 &&
+          prefilter.required.byte < 128 && prefilter.required.other < 0 &&
+          text.find(char(prefilter.required.byte)) == View::npos)
+        return View::npos;
       if (short_guard >= 0 && text.find(char(short_guard)) == View::npos)
         return View::npos;
       auto start = guard(text, 0);
@@ -257,6 +265,7 @@ struct Compiled : Bounds {
   }
 
   size_t empty_after = 0;
+  OptionalRun optional_run;
   DirectLiteral literal;
   unsigned char classes[256]{};
 
@@ -307,8 +316,15 @@ struct Compiled : Bounds {
   // Only resumed scans can reuse a lane mask or skip a known separator.
   template <bool Resume>
   Capture scan_simple(View s, size_t start, LiteralCursor& cursor) const {
-    if (start >= s.size()) return {};
+    if (start >= s.size()) {
+      if (start == s.size() && scan == ScanKind::optional_run)
+        return s.substr(start);
+      return {};
+    }
     switch (scan) {
+      case ScanKind::optional_run:
+        return optional_run.next(s, start, program.sets[optional_run.set],
+                                 cursor.resume);
       case ScanKind::general:
         assert(false && "general plan needs a verifier");
         return {};
@@ -387,12 +403,24 @@ struct Compiled : Bounds {
         // The singleton fixes the start. Bits 0 and 1 describe the
         // first predicate and the intervening repeated class.
         if (s.size() - start < program.length) return {};
-        for (size_t i = start + filter.offset; i < s.size(); ++i) {
-          i = cursor.delimiter<false>(s, i, filter.byte);
+        // When the tail cannot occur in the interior, no overlapping
+        // candidate can end before this byte becomes the next head.
+        const size_t step = classes[filter.byte] & 2 ? 1 : filter.offset;
+        for (size_t i = start + filter.offset; i < s.size(); i += step) {
+          i = next_tail(s, i, char(filter.byte), step);
           if (i == View::npos) break;
           const auto first = i - filter.offset;
+          if (filter.offset > 1 &&
+              !(classes[static_cast<unsigned char>(s[i - 1])] & 2))
+            continue;
           if (!(classes[static_cast<unsigned char>(s[first])] & 1)) continue;
           auto j = first + 1;
+          if (i - j >= 32) {
+            auto id = program.code[program.code[program.entry].b].a;
+            if (all_in_class(s.data() + j, i - j, program.sets[id]))
+              return s.substr(first, program.length);
+            continue;
+          }
           while (j < i && (classes[static_cast<unsigned char>(s[j])] & 2)) ++j;
           if (j == i) return s.substr(first, program.length);
         }
@@ -470,8 +498,8 @@ struct Compiled : Bounds {
     // A branch filter or a shared prefix can skip directly to each
     // candidate. Running tagged rows first would walk all intervening
     // bytes again on every range increment.
-    if (mode == Mode::search && (probe == Probe::branch ||
-                                 probe == Probe::choice || prefilter.prefix))
+    if (mode == Mode::search &&
+        (probe == Probe::branch || probe == Probe::choice || prefilter.prefix))
       return false;
     // A recipe for a complete span cannot settle an unanchored
     // candidate. Keep the ordered capture path available in that mode.
@@ -557,6 +585,7 @@ struct Compiled : Bounds {
   void save_names(View s) {
     for (size_t i = 1; i < program.names.size(); ++i) {
       auto& name = program.names[i];
+      if (!name.length) continue;
       auto offset = group_names.size();
       group_names.append(s.substr(name.offset, name.length));
       name.offset = offset;
@@ -631,17 +660,22 @@ struct Compiled : Bounds {
     range_start = select_range_start();
   }
 
-  RangeStart select_range_start() const {
+  RangeStart select_range_start() {
     if (direct.active && (direct.begin || direct.end) && !direct.run &&
         direct.length && program.names.size() == 1)
       return RangeStart::fixed;
     if (scan == ScanKind::edge &&
         (edge.kind == EdgeScan::fixed || edge.kind == EdgeScan::anchored))
       return RangeStart::suffix;
+#if defined(REXC_DETAIL_AVX2) || defined(REXC_DETAIL_NEON)
+    if (scan == ScanKind::context) return RangeStart::short_context;
+#endif
     if (whole_search) return RangeStart::whole;
     if (compact && scan == ScanKind::general) return RangeStart::compact;
     if (program.names.size() == 1 && probe == Probe::simple) {
       if (scan == ScanKind::byte_class) return RangeStart::short_class;
+      if (scan == ScanKind::fixed_tail && filter.offset == 1)
+        return RangeStart::short_tail;
       if (scan == ScanKind::plain && direct.length)
         return RangeStart::short_literal;
     }
@@ -656,16 +690,23 @@ struct Compiled : Bounds {
     if (fixed_pair && fixed_pair->length == 1 && scan == ScanKind::general)
       return RangeStart::short_pair;
     if (probe == Probe::branch) return RangeStart::branch;
-    if (use_witness) {
+    if (use_witness || chain) {
       auto head = program.code[program.entry];
       if (head.op == Op::begin && !head.a) {
         auto split = program.code[head.b];
         if (split.op == Op::alt) {
+          // Capture tags at the exit of a leading star consume no input.
           auto body = program.code[split.a], next = program.code[split.b];
+          while (next.op == Op::save) next = program.code[next.b];
           if (body.op == Op::byte && body.b == head.b && next.op == Op::byte) {
             auto& skip = program.sets[body.a];
             auto& need = program.sets[next.a];
-            if (Candidate::disjoint(skip, need)) return RangeStart::leading_run;
+            if (body.a <= UINT16_MAX && next.a <= UINT16_MAX &&
+                Candidate::disjoint(skip, need)) {
+              leading_skip = body.a;
+              leading_need = next.a;
+              return RangeStart::leading_run;
+            }
           }
         }
       }
@@ -770,6 +811,14 @@ struct Compiled : Bounds {
     }
     parser.lower_tree();
     empty_after = parser.empty_after;
+    if (empty_after) {
+      optional_run = OptionalRun(parser.p);
+      if (optional_run.set >= 0) {
+        program = std::move(parser.p);
+        scan = ScanKind::optional_run;
+        return;
+      }
+    }
     // A nonempty greedy class run has one maximal span at every start.
     // ClassRun retains the SIMD verifier without building a DFA.
     if (parser.p.run_set >= 0 && parser.p.minimum) {
@@ -804,7 +853,8 @@ struct Compiled : Bounds {
       plan_table(false);
       if (native_enabled) {
 #ifdef REXC_DETAIL_NATIVE
-        if (scan == ScanKind::byte_class || scan == ScanKind::fixed_tail)
+        if (scan == ScanKind::byte_class || scan == ScanKind::fixed_tail ||
+            sparse.ascii >= 0)
           pending_native.store(true, std::memory_order_relaxed);
         else
 #endif
@@ -898,9 +948,37 @@ struct Compiled : Bounds {
       return;
     }
 #endif
+    // Wide anchored captures cannot use the inline chain. If lookahead
+    // proves every choice, the one-pass machine is a complete verifier.
+    // Avoid building a second, untagged automaton for the same language.
+    if (parser.p.names.size() > inline_slots && parser.has_anchor &&
+        !parser.p.straight) {
+      OnePass plan;
+      if (plan.build(parser.p, true, native_enabled) && !plan.speculative) {
+        one_pass = std::make_unique<OnePass>(std::move(plan));
+        program = std::move(parser.p);
+        save_names(s);
+#ifdef REXC_DETAIL_NATIVE
+        pending_native.store(native_enabled, std::memory_order_relaxed);
+#endif
+        return;
+      }
+    }
     if (plan_choices(parser.p)) {
       program = std::move(parser.p);
       if (program.names.size() > 1) save_names(s);
+      return;
+    }
+    // Short pairs and complete captured branches already have ordered
+    // search verifiers. Only a full test needs their subset table.
+    if ((fixed_pair && fixed_pair->length == 1) ||
+        (parser.p.names.size() > 1 && !parser.has_anchor &&
+         !parser.has_boundary && plan_branches(parser.p, parser.p.entry))) {
+      program = std::move(parser.p);
+      if (program.names.size() > 1) save_names(s);
+#ifdef REXC_DETAIL_NATIVE
+      pending_native.store(native_enabled, std::memory_order_relaxed);
+#endif
       return;
     }
     const Analysis facts(parser.p);
@@ -1033,6 +1111,14 @@ struct Compiled : Bounds {
     return true;
   }
 
+  bool plan_branches(const Program& p, int entry) {
+    BranchFilter plan;
+    if (!plan.build(p, entry)) return false;
+    if (p.min_bytes > 16) plan.prepare_run(p);
+    engine.set(std::make_unique<BranchFilter>(plan));
+    return true;
+  }
+
   void plan_search(const Planner& planner, bool boundary, bool anchor,
                    bool chunks, bool native_enabled) {
     const auto& facts = planner.facts;
@@ -1065,13 +1151,8 @@ struct Compiled : Bounds {
         engine, program, boundary, [&](int id) { return program.sets[id]; },
         [&]() -> const auto& { return program.sets; }, false);
     universal = SpanPlan::universal(program);
-    if (engine.empty() && (facts.captured || scan != ScanKind::choices)) {
-      BranchFilter plan;
-      if (plan.build(program, facts.entry)) {
-        if (program.min_bytes > 16) plan.prepare_run(program);
-        engine.set(std::make_unique<BranchFilter>(plan));
-      }
-    }
+    if (engine.empty() && (facts.captured || scan != ScanKind::choices))
+      plan_branches(program, facts.entry);
     if (engine.empty() && !one_pass && facts.captured && !program.straight)
       prefilter.build(program);
     bool prefix_pair = false;

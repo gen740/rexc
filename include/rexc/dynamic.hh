@@ -551,6 +551,12 @@ inline std::optional<size_t> Regex::bulk_count(View input) const {
   const auto& p = *plan;
   if (p.byte_plan) return p.byte_plan->find_all(input).count();
   if (p.whole_run()) return test(input);
+  if (p.program.min_bytes > input.size() / 2)
+    if (auto keywords = p.engine.get<detail::Keywords>()) {
+      size_t group;
+      return bool(keywords->search(
+          input, 0, group, [&](size_t i) { return p.boundary_at(input, i); }));
+    }
 
   if (input.size() <= 512 && p.columns) {
     return p.columns->count(input);
@@ -561,6 +567,10 @@ inline std::optional<size_t> Regex::bulk_count(View input) const {
   // These scanners consume a nonempty, fixed number of scalars.
   // Count directly from successive end positions without building Match.
   if (p.fixed_width()) {
+    if (p.last_ascii >= 0 && !p.pair_width && !p.mask && !p.word_literal)
+      return detail::count_fixed(input, p.program.length, [&](size_t pos) {
+        return p.suffix(input, pos);
+      });
     return detail::count_nonempty(input, p.program.min_bytes,
                                   [&](size_t pos, detail::Capture& hit) {
                                     hit = p.fixed_span(input, pos);
@@ -601,7 +611,11 @@ inline std::optional<size_t> Regex::bulk_count(View input) const {
     });
     if (batch.tail) return batch.count(p.alphabet, input);
   }
-  if (p.singles && input.size() <= 256 && p.singles->counter.reused()) {
+  // Small, non-ASCII batches can decode once into a bounded scratch array.
+  // Long inputs and ASCII blocks use the streaming scanner below.
+  if (p.singles && input.size() <= 256 &&
+      (input.size() < 32 || !detail::FixedMask::ascii_block(input.data()))) {
+    if (!p.singles->counter.reused()) return {};
     auto& single = *p.singles;
     std::call_once(single.once, [&] { single.build(p.program, p.alphabet); });
     if (single.ids.empty()) return {};
@@ -619,14 +633,13 @@ inline std::optional<size_t> Regex::bulk_count(View input) const {
   // On ASCII input scalar boundaries and word assertions coincide with
   // byte semantics. Never share these transitions with encoded scalar IDs.
   if (p.ascii_counter && input.size() <= 256 && p.ascii_counter->reused() &&
-      std::all_of(input.begin(), input.end(),
-                  [](unsigned char c) { return c < 128; }))
+      detail::FixedMask::ascii_only(input))
     return p.ascii_counter->count(p.program, input, [&](int id, int c) {
       return p.alphabet.sets[id].ascii.has(c);
     });
   // The single-scalar classifier guarantees progress and has no assertions.
   // Consume its entire ASCII batch without materializing individual matches.
-  auto singles = p.single_scanner(input);
+  auto singles = p.single_scanner(input, true);
   if (!singles) {
     if (input.size() >= 128 && !p.anchored && !p.alphabet.mixed &&
         p.program.names.size() == 1 && p.run.set < 0 && !p.columns &&
@@ -634,20 +647,21 @@ inline std::optional<size_t> Regex::bulk_count(View input) const {
       return p.rows.count(p.program, input, p.alphabet);
     return {};
   }
-  Scratch scratch;
-  size_t pos = 0;
-  while ((pos = p.start_offset(input, pos)) < input.size()) {
-    size_t extra = 0;
-    auto stop = singles->next(input, pos, extra);
-    if (stop == pos) {
-      auto m = run(input, Mode::search, pos, scratch);
-      if (!m) break;
-      stop = detail::match_end(input, m.view());
-    }
-    total += 1 + extra;
-    pos = stop + extra;
-  }
-  return total;
+  return singles->counter.count_symbols(
+      p.program, input.size(),
+      [&](int id, int c) { return singles->classes[c].bits & (1u << id); },
+      [&](size_t& at) {
+        int c = utf8::impl::scalar(input, at);
+        return c < 0 ? -1 : int(singles->ids[c]);
+      },
+      [&](size_t& pos, size_t& hits) {
+        size_t extra = 0;
+        auto end = singles->next(input, pos, extra);
+        if (end == pos) return false;
+        hits += 1 + extra;
+        pos = end + extra;
+        return true;
+      });
 }
 
 using Result = detail::CompileResult<Regex>;

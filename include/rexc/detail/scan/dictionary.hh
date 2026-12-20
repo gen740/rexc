@@ -36,9 +36,28 @@ class Dictionary {
   // candidate. In that case use dense rows near the root in place
   // of failure links and skip windows containing absent bytes.
   std::vector<int> dense;
+  std::unique_ptr<int[]> first_pair;
   unsigned char columns[256]{};
   size_t minimum = View::npos, maximum = 0;
   bool alphabet[256]{};
+#ifdef REXC_DETAIL_NEON
+  unsigned char low = 255, high = 0;
+
+  // A run inside the alphabet's bounding interval is necessary. Skip
+  // windows containing separators before consulting individual trie rows.
+  std::uint64_t starts(const unsigned char* data) const {
+    auto in = [&](int at) {
+      auto d = vsubq_u8(vld1q_u8(data + at), vdupq_n_u8(low));
+      return vcleq_u8(d, vdupq_n_u8(high - low));
+    };
+    std::uint64_t runs = ByteMask::pack(in(0), in(16));
+    runs |= std::uint64_t(ByteMask::pack(in(32), in(48))) << 32;
+    runs &= runs >> 1;
+    runs &= runs >> 2;
+    runs &= runs >> 4;
+    return minimum >= 12 ? runs & (runs >> 4) : runs;
+  }
+#endif
 #ifdef REXC_DETAIL_AVX2
   unsigned char mask[16]{};
 
@@ -284,8 +303,13 @@ class Dictionary {
       // Reserve column zero for all bytes outside the dictionary.
       int stride = 1;
       for (int i = 0; i < 256; ++i)
-        if (result->alphabet[i])
+        if (result->alphabet[i]) {
+#ifdef REXC_DETAIL_NEON
+          if (stride == 1) result->low = i;
+          result->high = i;
+#endif
           result->columns[i] = static_cast<unsigned char>(stride++);
+        }
       if (stride == 257) {
         stride = 256;
         for (int i = 0; i < 256; ++i)
@@ -312,6 +336,25 @@ class Dictionary {
         }
       };
       visit(visit, 0);
+      // Short words admit a candidate at almost every byte. Fold the
+      // first two trie steps into one load when the table costs at most
+      // a quarter of the trie. A negative entry is a complete match.
+      constexpr size_t cells = 256 * 256;
+      if (result->minimum < 5 &&
+          result->nodes.size() * sizeof(State) >= 4 * cells * sizeof(int)) {
+        result->first_pair = std::make_unique<int[]>(cells);
+        for (unsigned c = 0; c < 256; ++c) {
+          int first = result->root[c];
+          if (!first) continue;
+          auto row = result->first_pair.get() + c * 256;
+          if (result->nodes[first].accepted) std::fill_n(row, 256, -1);
+          for (int i = result->nodes[first].child; i;
+               i = result->nodes[i].sibling) {
+            auto& node = result->nodes[i];
+            row[node.byte] = node.child ? i : -int(node.accepted);
+          }
+        }
+      }
       return result;
     }
     result->link();
@@ -358,15 +401,21 @@ class Dictionary {
     size_t known = pos;
     while (pos <= last) {
       if constexpr (Filter) {
-#ifdef REXC_DETAIL_AVX2
+#if defined(REXC_DETAIL_AVX2) || defined(REXC_DETAIL_NEON)
         if (minimum >= 8 && pos >= known) {
-          while (text.size() - pos >= 32) {
+#ifdef REXC_DETAIL_NEON
+          constexpr size_t block = 64;
+          size_t required = minimum >= 12 ? 12 : 8;
+#else
+          constexpr size_t block = 32, required = 8;
+#endif
+          while (text.size() - pos >= block) {
             auto candidates = starts(data + pos);
             if (candidates) {
               pos += std::countr_zero(candidates);
               break;
             }
-            pos += 25;
+            pos += block - required + 1;
           }
           if (pos > last) break;
           known = pos;
@@ -381,8 +430,14 @@ class Dictionary {
         }
         known = end;
       }
-      int q = root[data[pos]];
       size_t j = pos + 1;
+      int q;
+      if (!Filter && first_pair && j < text.size()) {
+        q = first_pair[(unsigned(data[pos]) << 8) | data[j++]];
+        if (q < 0) return text.substr(pos, size_t(-q));
+      } else {
+        q = root[data[pos]];
+      }
       if constexpr (Filter) {
         // All mandatory bytes have already passed the alphabet filter.
         while (q && j < known) q = edge(q, data[j++]);

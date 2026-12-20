@@ -186,8 +186,9 @@ struct Plan {
   }
 
   bool possible(View text) const {
+    if (!fits(text.size())) return false;
     auto ordered = engine.get<detail::OrderedScan>();
-    return fits(text.size()) && (!ordered || ordered->possible(text));
+    return !ordered || ordered->possible(text);
   }
 
   std::unique_ptr<Interior> interior;
@@ -211,7 +212,8 @@ struct Plan {
   std::unique_ptr<detail::CountDfa> ascii_counter;
   int last_ascii = -1;
   int excluded = -1;
-  bool non_ascii_tail = false;
+  bool non_ascii_tail = false, uniform_interior = false;
+  unsigned char suffix_step = 1;
   detail::Filter pair;
   int pair_pc = 0;
   size_t pair_width = 0;
@@ -367,24 +369,67 @@ struct Plan {
           last_ascii = i;
         }
       non_ascii_tail = !set.spans.empty() && set.spans.back().hi >= 128;
+      if (last_ascii >= 0 && !non_ascii_tail && !pair_width &&
+          program.length >= 8) {
+        uniform_interior = true;
+        for (size_t j = 3; j < program.length; ++j)
+          uniform_interior &= program.code[j].a == program.code[2].a;
+      }
+      // A failed ASCII tail excludes every later alignment that would
+      // put it in a preceding predicate which rejects it. Each intervening
+      // scalar occupies at least one byte, even in mixed-width text.
+      if (last_ascii >= 0 && !non_ascii_tail && !pair_width)
+        while (suffix_step < program.length &&
+               !alphabet.sets[program.code[suffix_step + 1].a].ascii.has(
+                   last_ascii))
+          ++suffix_step;
     }
   }
 
   detail::Capture suffix(View s, size_t pos) const {
-    for (size_t i = pos + program.length - 1; i < s.size(); ++i) {
+    for (size_t i = pos + program.length - 1; i < s.size(); i += suffix_step) {
       if (!non_ascii_tail) {
-        i = s.find(char(last_ascii), i);
+        i = detail::next_tail<false>(s, i, char(last_ascii), suffix_step);
         if (i == View::npos) break;
+        auto prev = static_cast<unsigned char>(s[i - 1]);
+        if (prev < 128 && !alphabet.sets[program.code[2].a].ascii.has(prev)) {
+          // A common delimiter with an invalid neighbour makes a wide
+          // sparse scan expensive. Seek the next possible end locally.
+          constexpr auto width = detail::ByteBlock::width;
+          if (suffix_step > 2 * width) continue;
+          size_t next = i + suffix_step;
+          for (int block = 0; block < 4 && s.size() >= next + width; ++block) {
+            auto skip =
+                detail::ByteBlock::skip<false>(s.data() + next, last_ascii);
+            next += skip;
+            if (skip < width) break;
+          }
+          i = next - suffix_step;
+          continue;
+        }
       } else if (static_cast<unsigned char>(s[i]) < 128 && s[i] != last_ascii)
         continue;
       size_t end = i;
       if (!alphabet.sets[program.code[1].a].has(utf8::impl::scalar(s, end)))
         continue;
       size_t start = i, pc = 2;
-      for (; pc <= program.length && start > pos; ++pc) {
+      while (pc <= program.length && start > pos) {
+        // Scalar and byte alignments agree within ASCII blocks. Never
+        // consume the first predicate as part of the uniform interior.
+        if (uniform_interior && pc < program.length && start >= 32 &&
+            detail::FixedMask::ascii_block(s.data() + start - 32)) {
+          auto& middle = alphabet.sets[program.code[2].a].ascii;
+          auto bits = detail::ByteMask{middle}.mask(s.data() + start - 32);
+          size_t n = std::min<size_t>(32, program.length - pc);
+          if (size_t(std::countl_one(bits)) < n) break;
+          start -= n;
+          pc += n;
+          continue;
+        }
         auto [prev, c] = utf8::impl::previous(s, start, pos);
         if (!alphabet.sets[program.code[pc].a].has(c)) break;
         start = prev;
+        ++pc;
       }
       if (pc > program.length) return s.substr(start, end - start);
     }
@@ -403,8 +448,10 @@ struct Plan {
     return suffix(text, pos);
   }
 
-  const ScalarSingle* single_scanner(View s) const {
-    if (!singles || s.size() < 4096) return nullptr;
+  ScalarSingle* single_scanner(View s, bool counting = false) const {
+    if (!singles ||
+        (s.size() < 4096 && (!counting || !singles->counter.reused())))
+      return nullptr;
     std::call_once(singles->once, [&] { singles->build(program, alphabet); });
     return singles->ids.empty() ? nullptr : singles.get();
   }
@@ -460,6 +507,14 @@ struct Plan {
     }
     c.lower_tree();
     program = std::move(c.p);
+    // A literal pair or a selective tail already supplies a complete
+    // scanner. Straight, assertion-free sequences require no graph plan.
+    const bool simple = program.straight && program.names.size() == 1 &&
+                        !c.has_anchor && !c.has_boundary && !alphabet.mixed;
+    if (simple) {
+      analyze(c);
+      if (fixed_width()) return;
+    }
     if (c.line_anchors && !alphabet.mixed)
       lines = detail::LineRun::detect(
           program, [&](int id) { return alphabet.sets[id].has(10); });
@@ -534,7 +589,7 @@ struct Plan {
         program.code[program.entry].op == detail::Op::begin &&
         program.code[program.entry].a && !prefix->batch)
       prefix->batch = std::make_unique<ScalarBatch>();
-    analyze(c);
+    if (!simple) analyze(c);
     if (run.set >= 0) {
       auto& set = alphabet.sets[run.set];
       if (!set.spans.empty()) {

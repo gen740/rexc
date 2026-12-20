@@ -156,6 +156,28 @@ struct ScalarRun {
     std::call_once(ready, [&] { index(s); });
     size_t total = 0;
     bool inside = false;
+    // A block of leading bytes above the class maximum and continuation
+    // bytes separates two runs. Check at scalar boundaries in batches to
+    // keep the common decoder loop free of per-character range probes.
+    if (last_lead >= 192 && last_lead < 244 && text.size() >= 128) {
+      for (size_t i = 0; i < text.size();) {
+        if (static_cast<unsigned char>(text[i]) > last_lead) {
+          const size_t next = skip_planes(text, i);
+          if (next != i) {
+            i = next;
+            inside = false;
+            if (i == text.size()) break;
+          }
+        }
+        const size_t stop = i + std::min<size_t>(32, text.size() - i);
+        do {
+          bool hit = has(utf8::impl::read(text, i));
+          total += hit & !inside;
+          inside = hit;
+        } while (i < stop);
+      }
+      return total;
+    }
     for (size_t i = 0; i < text.size();) {
       bool hit = has(utf8::impl::read(text, i));
       total += hit & !inside;
@@ -376,6 +398,30 @@ struct ScalarRun {
           // comparisons when the scalars differ.
           if (c >= 128 && c < 2048 && text.size() - pos >= 2 &&
               std::memcmp(text.data() + before, text.data() + pos, 2)) {
+            if constexpr (std::endian::native == std::endian::little) {
+              // Validate four complete two-byte scalars before indexing
+              // their property pages. Adding 254 carries into bit 8
+              // exactly when the lead payload is >= 2 (no C0/C1).
+              constexpr auto lanes = 0x0001000100010001ULL;
+              while (maximum - count >= 4 && text.size() - pos >= 8) {
+                std::uint64_t w;
+                std::memcpy(&w, text.data() + pos, sizeof(w));
+                if ((w & (0xc0e0u * lanes)) != 0x80c0u * lanes ||
+                    (((w & (31 * lanes)) + 254 * lanes) & (256 * lanes)) !=
+                        256 * lanes)
+                  break;
+                auto member = [&](unsigned shift) {
+                  auto pair = unsigned(w >> shift);
+                  auto mask =
+                      members.bits[2 + ((pair >> 2) & 7)].words[pair & 3];
+                  return (mask >> ((pair >> 8) & 63)) & 1;
+                };
+                if (!(member(0) & member(16) & member(32) & member(48))) break;
+                pos += 8;
+                count += 4;
+              }
+              if (count == maximum) return result(pos);
+            }
             while (text.size() - pos >= 2) {
               auto a = static_cast<unsigned char>(text[pos]);
               auto b = static_cast<unsigned char>(text[pos + 1]);

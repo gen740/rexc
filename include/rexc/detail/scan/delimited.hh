@@ -18,6 +18,23 @@ struct Delimited {
   unsigned length = 0;
   int excluded = -1, separator = -1;
 
+  // C* x C* consumes an entire run of C whenever it contains x.
+  // Counting needs only the right boundary of each successful run.
+  std::optional<size_t> count_marked_runs(View s) const {
+    size_t total = 0;
+    for (size_t pos = 0; pos < s.size();) {
+      auto hit = sparse_byte(s, pos, marker[0]);
+      if (hit == View::npos) break;
+      ++total;
+      auto end = sparse_byte(s, hit + 1, char(excluded));
+      if (end == View::npos) break;
+      // Frequent short runs favor the packed transition counter.
+      if (total == 2 && end < 32) return {};
+      pos = end + 1;
+    }
+    return total;
+  }
+
   static constexpr int star(const auto& p, int pc) {
     auto n = p.code[pc];
     if (n.op != Op::alt) return -1;

@@ -4,8 +4,51 @@
 
 namespace rexc::detail {
 
+// Verify an interior run in whole packets. The final packet may overlap
+// the preceding one, but never the boundary predicates.
+inline bool all_in_class(const char* first, size_t length, const Bits& set) {
+  if (length < 32) {
+    for (size_t i = 0; i < length; ++i)
+      if (!set.has(static_cast<unsigned char>(first[i]))) return false;
+    return true;
+  }
+  ByteMask mask{set};
+  while (length > 32) {
+    if (~mask.mask(first)) return false;
+    first += 32;
+    length -= 32;
+  }
+  return mask.mask(first + length - 32) == UINT32_MAX;
+}
+
+// The tail is excluded from the preceding step-1 predicates. A nearby
+// duplicate rules out this endpoint without verifying the whole window.
+template <bool Sparse = true>
+inline size_t next_tail(View s, size_t pos, char tail, size_t step) {
+  while (pos < s.size()) {
+    if (s[pos] != tail) {
+      if (pos + 1 < s.size() && s[pos + 1] == tail)
+        ++pos;
+      else if (step > 1 && s[pos - 1] == tail) {
+        // The previous byte is too early to match and excludes the
+        // next step-2 endpoints even when the current byte is absent.
+        pos += step - 1;
+        continue;
+      } else {
+        pos = Sparse ? sparse_byte(s, pos, tail) : s.find(tail, pos);
+        if (pos == View::npos) break;
+      }
+    }
+    if (step < 3 ||
+        (s[pos - 1] != tail && s[pos - 2] != tail && s[pos + 1 - step] != tail))
+      return pos;
+    pos += step;
+  }
+  return View::npos;
+}
+
 struct SparseColumn {
-  int ascii = -1;
+  int ascii = -1, middle = -1, last = -1;
   size_t column = 0;
 
   void build(const Program& p) {
@@ -26,13 +69,28 @@ struct SparseColumn {
         column = col;
       }
     }
+    if (column + 1 == p.length) {
+      int pc = p.code[p.entry].b;
+      auto id = p.code[pc].a;
+      while (p.code[pc].b) {
+        if (p.code[pc].a != id) return;
+        pc = p.code[pc].b;
+      }
+      middle = id;
+      last = p.code[pc].a;
+    }
   }
 
   // Every match contains the selected byte or a non-ASCII byte at
   // this column. The original predicates verify each candidate.
   Capture search(const Program& p, View s) const {
     size_t count = s.size() - p.length + 1;
+    const auto& first = p.sets[p.code[p.entry].a];
     auto check = [&](size_t i) {
+      if (middle >= 0)
+        return first.has(static_cast<unsigned char>(s[i])) &&
+               p.sets[last].has(static_cast<unsigned char>(s[i + column])) &&
+               all_in_class(s.data() + i + 1, column - 1, p.sets[middle]);
       for (int pc = p.entry; pc; pc = p.code[pc].b)
         if (!p.sets[p.code[pc].a].has(static_cast<unsigned char>(s[i++])))
           return false;
@@ -45,6 +103,7 @@ struct SparseColumn {
           reinterpret_cast<const __m256i*>(s.data() + base + column));
       unsigned m = _mm256_movemask_epi8(_mm256_or_si256(
           v, _mm256_cmpeq_epi8(v, _mm256_set1_epi8(char(ascii)))));
+      if (m && (m & (m - 1))) m &= ByteMask{first}.mask(s.data() + base);
       for (; m; m &= m - 1) {
         auto i = base + std::countr_zero(m);
         if (check(i)) return s.substr(i, p.length);
@@ -60,6 +119,11 @@ struct SparseColumn {
           vget_lane_u64(
               vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(ok), 4)), 0) &
           0x1111111111111111ULL;
+      if (m && (m & (m - 1))) {
+        auto heads = ByteMask{first}.lanes(s.data() + base);
+        m &= vget_lane_u64(
+            vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(heads), 4)), 0);
+      }
       for (; m; m &= m - 1) {
         auto i = base + std::countr_zero(m) / 4;
         if (check(i)) return s.substr(i, p.length);
@@ -108,6 +172,18 @@ struct FixedMask {
       if (state & accept) return s.substr(pos + 1 - length, length);
     }
     return {};
+  }
+
+  // An overlapping last block covers the tail without a scalar loop
+  // or a load beyond the input view.
+  static bool ascii_only(View s) {
+    if (s.size() < 32)
+      return std::all_of(s.begin(), s.end(),
+                         [](unsigned char c) { return c < 128; });
+    auto last = s.size() - 32;
+    for (size_t i = 0; i < last; i += 32)
+      if (!ascii_block(s.data() + i)) return false;
+    return ascii_block(s.data() + last);
   }
 
   static bool ascii_block(const char* p) {

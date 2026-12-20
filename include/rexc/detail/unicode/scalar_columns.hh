@@ -103,6 +103,8 @@ struct ScalarColumns {
   std::optional<size_t> count(View input) {
     char bytes[512];
     if (input.size() > sizeof(bytes)) return {};
+    if (detail::FixedMask::ascii_only(input))
+      return scanner.count(projected, input);
     size_t size = 0;
     for (size_t i = 0; i < input.size();) {
       int c = utf8::impl::scalar(input, i);

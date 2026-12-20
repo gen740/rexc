@@ -557,6 +557,15 @@ struct Compiler {
       case Op::repeat: {
         // Keep the exit on edge b so greedy scanners cannot follow a cycle.
         auto split = n.op == Op::lazy_repeat ? Op::lazy : Op::alt;
+        // Emit the loop once. The mandatory prefix of an unbounded
+        // class repeat then uses the same reservation as an exact count.
+        if (dynamic && n.c < 0 && n.b > 1 && tree[n.a].op == Op::byte) {
+          int loop = emit({split, 0, next});
+          int body = lower(n.a, loop);
+          p.code[loop].a = body;
+          next = loop;
+          n.c = n.b;
+        }
         if ((dynamic ? n.c >= 1 : wide_static && n.c >= 16) &&
             tree[n.a].op == Op::byte) {
           auto count = repeat_cost(n);
@@ -894,6 +903,15 @@ struct Compiler {
     if (n.op == Op::repeat && n.c < 0 && tree[n.a].op == Op::byte) {
       p.run_set = tree[n.a].a;
       p.minimum = n.b;
+    } else if (n.op == Op::repeat && n.b > 0) {
+      // At least one greedy, unbounded repetition of a single predicate
+      // absorbs any extra bytes. Preserve the graph for limits and oracles.
+      auto inner = tree[n.a];
+      if (inner.op == Op::repeat && inner.b > 0 && inner.c < 0 &&
+          tree[inner.a].op == Op::byte) {
+        p.run_set = tree[inner.a].a;
+        p.minimum = size_t(inner.b) * n.b;
+      }
     }
     p.entry = lower(root, 0);
     if (p.code.size() > 1) {

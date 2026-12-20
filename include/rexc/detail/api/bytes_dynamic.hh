@@ -86,7 +86,7 @@ class Match : private detail::CaptureSlots {
   detail::Capture resolve(std::size_t i) const;
   // Keep deferred and borrowed storage out of the inner loop when
   // callers inspect every capture of a single winning alternative.
-  [[gnu::noinline]] detail::Capture owned(std::size_t i) const;
+  [[gnu::noinline]] bool owned(std::size_t i, std::string_view& value) const;
 
   explicit Match(detail::Capture hit) { small[0] = hit; }
 
@@ -217,23 +217,19 @@ inline detail::Capture Match::resolve(std::size_t i) const {
     return std::string_view(small[0]->data() + begin, end - begin);
   }
   if (!owner) return i < small.size() && small[0] ? small[i] : std::nullopt;
-  return owned(i);
+  // Keep the optional return slot local so an inlined has_value() can
+  // discard the view entirely on the common single-group path.
+  std::string_view value;
+  if (owned(i, value)) return value;
+  return {};
 }
 
-inline detail::Capture Match::owned(std::size_t i) const {
-  if (i >= owner->program.names.size()) return {};
-#if defined(__aarch64__) && defined(__clang__)
-  // Isolate the out-of-line return slot. Otherwise Clang on AArch64 spills
-  // an optional on every iteration, even for a simple participation test.
-  if (deferred && i) {
-    const auto hit = resolve(i);
-    if (hit) return *hit;
-    return std::nullopt;
-  }
-#else
-  if (deferred && i) return resolve(i);
-#endif
-  return borrowed ? borrowed[i] : slot(i);
+inline bool Match::owned(std::size_t i, std::string_view& value) const {
+  if (i >= owner->program.names.size()) return false;
+  const auto hit = deferred && i ? resolve(i) : borrowed ? borrowed[i] : slot(i);
+  if (!hit) return false;
+  value = *hit;
+  return true;
 }
 
 inline detail::Capture Match::operator[](std::string_view name) const {
@@ -346,6 +342,11 @@ inline detail::Capture Regex::next_span(
 
 inline std::optional<std::size_t> Regex::bulk_count(
     std::string_view text) const {
+  if (text.size() < data->empty_after) return text.size() + 1;
+  // Unambiguous anchored plans can produce at most one result.
+  if (data->probe == detail::Compiled::Probe::one_pass ||
+      data->probe == detail::Compiled::Probe::chain || data->universal)
+    return contains(text);
   if (text.size() == data->program.min_bytes && text.size()) {
     if (data->probe == detail::Compiled::Probe::branch) {
       auto branches = data->engine.get<detail::BranchFilter>();
@@ -356,10 +357,45 @@ inline std::optional<std::size_t> Regex::bulk_count(
         if (auto found = scanner->minimum_match(data->program, text))
           return *found;
   }
-  if (text.size() < data->empty_after) return text.size() + 1;
   if (data->lines.set >= 0)
     return data->lines.count(text, [&](auto line) {
       return data->accepts_line(data->program, line);
+    });
+  // Non-overlapping matches cannot occupy the subject twice. An
+  // accepting forward row proves the entire count without finding
+  // the greedy end or building a reverse automaton.
+  if (data->program.min_bytes > text.size() / 2) {
+    if (auto keywords = data->engine.get<detail::Keywords>()) {
+      size_t group;
+      return bool(keywords->search(text, 0, group, [](size_t) { return true; }));
+    }
+    if (data->probe == detail::Compiled::Probe::general && data->large)
+      if (auto scanner = data->scanner())
+        if (auto found = scanner->contains(data->program, text)) return *found;
+  }
+  if (data->delimited.excluded >= 0)
+    if (auto n = data->delimited.count_marked_runs(text)) return n;
+  if (text.size() <= 256 && data->program.min_bytes)
+    if (auto tokens = data->engine.get<detail::TokenDfa>()) {
+      return detail::count_nonempty(
+          text, data->program.min_bytes, [&](size_t pos, detail::Capture& hit) {
+            size_t group;
+            return tokens->search(data->program, text, pos, hit, group);
+          });
+    }
+  if (data->scan == detail::ScanKind::optional_run) {
+    const auto& run = data->optional_run;
+    return run.count(text, data->program.sets[run.set]);
+  }
+  if (data->scan == detail::ScanKind::ending && data->suffix.head < 0)
+    return data->suffix.count_runs(text, data->program.sets[data->suffix.body]);
+  if (data->scan == detail::ScanKind::fixed_tail)
+    return detail::count_fixed(text, data->program.length, [&](size_t pos) {
+      return data->scan_simple(text, pos);
+    });
+  if (data->sparse.ascii >= 0 && data->sparse.middle >= 0)
+    return detail::count_fixed(text, data->program.length, [&](size_t pos) {
+      return data->sparse.search(data->program, text.substr(pos));
     });
   if (data->scan == detail::ScanKind::byte_class)
     return detail::count_bytes(text, data->program.sets[data->run.tail]);
@@ -370,8 +406,10 @@ inline std::optional<std::size_t> Regex::bulk_count(
     if (direct.run) return detail::count_runs(text, set, set);
     return detail::count_bytes(text, set);
   }
-  if (data->scan == detail::ScanKind::run && data->program.minimum <= 32) {
+  if (data->scan == detail::ScanKind::run) {
     const auto& set = data->program.sets[data->program.run_set];
+    if (data->program.minimum > 32)
+      return detail::count_wide_runs(text, set, data->program.minimum);
     if (data->program.minimum > 1)
       return detail::count_long_runs(text, set, data->program.minimum);
     return detail::count_runs(text, set, set);
@@ -454,18 +492,6 @@ inline std::optional<std::size_t> Regex::bulk_count(
     });
     return n;
   }
-  if (text.size() <= 256 && data->program.min_bytes)
-    if (auto tokens = data->engine.get<detail::TokenDfa>()) {
-      return detail::count_nonempty(
-          text, data->program.min_bytes, [&](size_t pos, detail::Capture& hit) {
-            size_t group;
-            return tokens->search(data->program, text, pos, hit, group);
-          });
-    }
-  // Unambiguous anchored plans can produce at most one result.
-  if (data->probe == detail::Compiled::Probe::one_pass ||
-      data->probe == detail::Compiled::Probe::chain || data->universal)
-    return contains(text);
   // A split after a shared literal can produce dense runs of matches.
   // Keep the prefix seek for sparse inputs, then count without captures.
   const auto* prefix = data->prefilter.prefix.get();
@@ -616,6 +642,18 @@ inline Match Regex::first(std::string_view text,
 inline void Regex::advance(std::string_view text, std::size_t start,
                            Match& current,
                            detail::RangeCursor<Regex>& cursor) const {
+  if (data->scan == detail::ScanKind::triple ||
+      data->scan == detail::ScanKind::frequent_triple ||
+      data->scan == detail::ScanKind::folded_triple) {
+    auto at = data->scan == detail::ScanKind::folded_triple
+                  ? cursor.next<true>(text, start, data->literal.bytes)
+                  : cursor.next(text, start, data->literal.bytes);
+    if (at == detail::View::npos)
+      current.finish();
+    else
+      current.small[0] = text.substr(at, 3);
+    return;
+  }
   if (data->edge.kind == detail::EdgeScan::word_run) {
     current.small[0] = detail::WordRuns::next(text, start, data->edge.length);
     return;
@@ -734,9 +772,13 @@ inline void Regex::advance(std::string_view text, std::size_t start,
       // An anchored fixed-width chain can test the final assertion
       // before walking its fields or materializing any capture slots.
       const auto end = data->program.min_bytes;
-      if (detail::word(static_cast<unsigned char>(text[end - 1])) ==
-          (end < text.size() &&
-           detail::word(static_cast<unsigned char>(text[end]))))
+      static constexpr auto members = [] {
+        std::array<bool, 256> table{};
+        for (int i = 0; i < 128; ++i) table[i] = detail::word(i);
+        return table;
+      }();
+      if (members[static_cast<unsigned char>(text[end - 1])] ==
+          (end < text.size() && members[static_cast<unsigned char>(text[end])]))
         return {};
       break;
     }
@@ -752,8 +794,46 @@ inline void Regex::advance(std::string_view text, std::size_t start,
       auto hit = data->edge.search(data->program, text, 0);
       return hit ? detail::Range<Regex>(*hit) : detail::Range<Regex>();
     }
-    case Start::short_pair:
+    case Start::short_context:
+#if defined(REXC_DETAIL_AVX2) || defined(REXC_DETAIL_NEON)
+      if (text.size() <= 96) {
+        detail::LiteralCursor cursor;
+        auto hit = data->literal.context(text, 0, cursor, data->classes);
+        if (!hit) return {};
+        if (text.size() - detail::match_end(text, *hit) <
+            data->program.min_bytes)
+          return detail::Range<Regex>(*hit);
+      }
+#endif
+      break;
+    case Start::short_tail:
+      if (text.size() <= 96) {
+        const auto tail = char(data->filter.byte);
+        auto at = text.find(tail, 1);
+        if (at == detail::View::npos) return {};
+        if ((data->classes[static_cast<unsigned char>(text[at - 1])] & 1) &&
+            text.find(tail, at + 2) == detail::View::npos)
+          return detail::Range<Regex>(text.substr(at - 1, 2));
+      }
+      break;
     case Start::short_literal:
+#ifdef REXC_DETAIL_NEON
+      // For long words a single sparse probe can prove either a miss
+      // or a unique match at the end. Dense inputs use the normal cursor.
+      if (text.size() > 96 && data->direct.length >= 16 &&
+          static_cast<unsigned char>(data->literal.bytes[0]) < 128) {
+        const auto n = data->direct.length;
+        if (text.size() < n) return {};
+        auto at = detail::sparse_byte(text.substr(0, text.size() - n + 1), 0,
+                                      data->literal.bytes[0]);
+        if (at == detail::View::npos) return {};
+        if (text.size() - at < n * 2 &&
+            text.substr(at, n) == detail::View(data->literal.bytes, n))
+          return detail::Range<Regex>(text.substr(at, n));
+      }
+#endif
+      [[fallthrough]];
+    case Start::short_pair:
     case Start::short_class:
       if (text.size() <= 96) return short_range(text);
       break;
@@ -761,14 +841,13 @@ inline void Regex::advance(std::string_view text, std::size_t start,
       // An absolute anchor and disjoint first two classes leave
       // exactly one possible exit from the leading greedy loop.
       auto& p = data->program;
-      auto split = p.code[p.code[p.entry].b];
-      auto& skip = p.sets[p.code[split.a].a];
+      auto& skip = p.sets[data->leading_skip];
       size_t pos = 0;
       while (pos < text.size() &&
              skip.has(static_cast<unsigned char>(text[pos])))
         ++pos;
       if (pos == text.size() ||
-          !p.sets[p.code[split.b].a].has(static_cast<unsigned char>(text[pos])))
+          !p.sets[data->leading_need].has(static_cast<unsigned char>(text[pos])))
         return {};
       break;
     }
@@ -949,8 +1028,7 @@ inline bool Regex::contains(std::string_view text) const {
   switch (data->probe) {
     case Probe::simple:
       if (data->edge.kind == detail::EdgeScan::word_run)
-        return detail::WordRuns::each(text, data->edge.length,
-                                      [](size_t, size_t) { return true; });
+        return detail::WordRuns::contains(text, data->edge.length);
       return bool(data->scan_simple(text, 0));
     case Probe::separator:
       return data->separator.contains(p, text);
@@ -1058,6 +1136,8 @@ inline bool Regex::test(std::string_view s) const {
   if (!data->direct.length && data->direct.active && !data->direct.run)
     return s.empty();
   if (data->run_max) return bool(data->counted(s, detail::Mode::full, 0));
+  if (data->scan == detail::ScanKind::optional_run)
+    return data->scan_simple(s, 0)->size() == s.size();
   if (detail::ClassRun::simd && data->run.head >= 0 && s.size() >= 9)
     return data->run.test(data->program, s);
   if (auto fn = data->verifier().get()) {
@@ -1086,6 +1166,8 @@ inline bool Regex::test(std::string_view s) const {
   if (data->chain && data->chain->native)
     return data->chain->match(s, 0, nullptr, true);
   if (data->direct.active) return data->direct.test(s);
+  if (data->one_pass && data->one_pass->anchored && !data->one_pass->speculative)
+    return data->one_pass->match<false>(data->program, s, nullptr);
   if (data->compact) {
     auto& p = data->program;
     if (s.size() != p.length) return false;
@@ -1144,6 +1226,12 @@ inline Match Regex::run(std::string_view s, detail::Mode mode, std::size_t start
   Match m;
   const auto& p = data->program;
   if (data->run_max) return Match(data->counted(s, mode, start));
+  if (data->scan == detail::ScanKind::optional_run) {
+    auto hit = data->scan_simple(s, start);
+    if (mode == detail::Mode::full && (!hit || hit->size() != s.size()))
+      return {};
+    return Match(hit);
+  }
   if (mode != detail::Mode::search && data->complete_scan())
     return Match(data->anchored_scan(s, mode == detail::Mode::full));
   if (data->sequence.end_run.length || data->window.length)

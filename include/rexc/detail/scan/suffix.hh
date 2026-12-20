@@ -78,6 +78,29 @@ struct Suffix {
     if (head < 0 || tail >= 0) length = used;
   }
 
+  // All bytes of the literal belong to C. Each maximal run therefore
+  // contributes at most one match. Neither endpoint needs recovering.
+  size_t count_runs(View s, const Bits& set) const {
+    LiteralCursor cursor;
+    size_t total = 0;
+    for (size_t pos = 1; pos < s.size();) {
+      pos = length == 3 ? cursor.next(s, pos, literal)
+                        : s.find(View(literal, length), pos);
+      if (pos == View::npos) break;
+      if (!set.has(static_cast<unsigned char>(s[pos - 1]))) {
+        ++pos;
+        continue;
+      }
+      ++total;
+      pos += length;
+      while (pos < s.size() && set.has(static_cast<unsigned char>(s[pos])))
+        ++pos;
+      if (pos == s.size()) break;
+      ++pos;
+    }
+    return total;
+  }
+
   // For C+xyz, the first eligible suffix fixes the left boundary.
   // Look only inside that run for a later ending.
   std::optional<View> ending(const auto& p, View s, size_t start,

@@ -19,6 +19,7 @@ enum class ScanKind : unsigned char {
   folded_triple,
   byte_class,
   counted,
+  optional_run,
   run,
   choices,
   keyed,
@@ -278,6 +279,90 @@ struct ByteMask {
   }
 };
 
+// A preferred sequence of identical predicates and greedy single-byte
+// loops followed by an unconditional empty alternative. The loops can
+// divide the run in many ways, but the winning endpoint is maximal.
+// Captures, lazy edges, assertions and different predicates must fall back.
+struct OptionalRun {
+  int set = -1;
+  unsigned minimum = 0;
+  unsigned maximum = 0;
+
+  constexpr OptionalRun() = default;
+
+  constexpr explicit OptionalRun(const auto& p) {
+    if (p.names.size() != 1 || p.code.empty()) return;
+    auto choice = p.code[p.entry];
+    if (choice.op != Op::alt || choice.b || choice.a >= p.entry) return;
+    int id = -1;
+    unsigned width = 0, extra = 0;
+    bool unbounded = false;
+    for (int pc = choice.a; pc;) {
+      auto n = p.code[pc];
+      if (n.b >= pc) return;
+      if (n.op == Op::alt) {
+        auto body = p.code[n.a];
+        if (body.op != Op::byte) return;
+        if (body.b == pc)
+          unbounded = true;
+        else if (body.b == n.b)
+          ++extra;
+        else
+          return;
+        n.a = body.a;
+      } else if (n.op == Op::byte) {
+        ++width;
+      } else {
+        return;
+      }
+      if (id >= 0 && id != n.a) return;
+      id = n.a;
+      pc = n.b;
+    }
+    if (!width) return;
+    set = id;
+    minimum = width;
+    maximum = unbounded ? 0 : width + extra;
+  }
+
+  // A short run yields one empty match per byte, including its delimiter.
+  // Remember that entire interval instead of examining each suffix anew.
+  constexpr View next(View s, size_t pos, const Bits& members,
+                      size_t& resume) const {
+    if (pos < resume || s.size() - pos < minimum) return s.substr(pos, 0);
+    size_t end = pos, stop = s.size();
+    if (maximum && stop - pos > maximum) stop = pos + maximum;
+    if (!std::is_constant_evaluated()) {
+      while (stop - end >= 32) {
+        auto mask = ByteMask{members}.mask(s.data() + end);
+        end += std::countr_one(mask);
+        if (~mask) break;
+      }
+    }
+    while (end < stop && members.has(static_cast<unsigned char>(s[end]))) ++end;
+    if (end - pos >= minimum) return s.substr(pos, end - pos);
+    resume = end + 1;
+    return s.substr(pos, 0);
+  }
+
+  constexpr size_t count(View s, const Bits& members) const {
+    size_t total = 1;  // The terminal empty match.
+    size_t pos = 0;
+    while (s.size() - pos >= minimum) {
+      size_t resume = 0;
+      auto hit = next(s, pos, members, resume);
+      if (hit.empty()) {
+        total += resume - pos;
+        pos = resume;
+      } else {
+        ++total;
+        pos += hit.size();
+      }
+    }
+    return total + (s.size() - pos);
+  }
+};
+
 // Each bit in a byte class determines one independent match.
 constexpr size_t count_bytes(View text, const Bits& set) {
   size_t total = 0, i = 0;
@@ -293,6 +378,29 @@ constexpr size_t count_bytes(View text, const Bits& set) {
   for (; i < text.size(); ++i)
     total += set.has(static_cast<unsigned char>(text[i]));
   return total;
+}
+
+// When the minimum exceeds a packet, a qualifying run must cross a
+// packet boundary. Interior runs can be discarded without enumeration.
+inline size_t count_wide_runs(View text, const Bits& set, size_t minimum) {
+  size_t total = 0, i = 0, run = 0;
+  for (; text.size() - i >= 32; i += 32) {
+    auto mask = ByteMask{set}.mask(text.data() + i);
+    run += std::countr_one(mask);
+    if (mask != UINT32_MAX) {
+      total += run >= minimum;
+      run = std::countl_one(mask);
+    }
+  }
+  for (; i < text.size(); ++i) {
+    if (set.has(static_cast<unsigned char>(text[i]))) {
+      ++run;
+    } else {
+      total += run >= minimum;
+      run = 0;
+    }
+  }
+  return total + (run >= minimum);
 }
 
 // Count each maximal run at its first qualifying byte (2 <= n <= 32).
@@ -352,7 +460,13 @@ constexpr size_t sparse_byte(View s, size_t i, char byte) {
         i += 128 - offset;
       }
     }
+    const auto first = i;
     i = skip_empty_blocks(s, i, needle);
+    if (i == s.size()) return View::npos;
+    // An overlapping last block stays inside the range already scanned.
+    if (i > first && s.size() - i < 128 &&
+        skip_empty_blocks(s, s.size() - 128, needle) == s.size())
+      return View::npos;
     if (s.size() - i == 1) return s[i] == byte ? i : View::npos;
   }
 #endif

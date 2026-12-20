@@ -131,12 +131,8 @@ struct ScalarWords {
   }
 
   bool ascii_only(View s) const {
-    if (subset || minimum < 8 || s.size() < 32) return false;
-    size_t i = 0;
-    while (s.size() - i >= 32 && detail::FixedMask::ascii_block(s.data() + i))
-      i += 32;
-    while (i < s.size() && static_cast<unsigned char>(s[i]) < 128) ++i;
-    return i == s.size();
+    return !subset && minimum >= 8 && s.size() >= 32 &&
+           detail::FixedMask::ascii_only(s);
   }
 
   template <class F>

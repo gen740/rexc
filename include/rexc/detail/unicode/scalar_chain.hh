@@ -86,6 +86,9 @@ struct ScalarChain {
   ScalarChain(const detail::Program& p, const Alphabet& a, int entry = -1)
       : pages(a.sets.size()) {
     using detail::Op;
+    // Most short chains need one action per instruction at most.
+    // Long sequences often collapse to just a few runs.
+    actions.reserve(std::min<size_t>(p.code.size(), 32));
     for (size_t i = 1; i < p.names.size(); ++i) named |= p.names[i].length != 0;
     for (int pc = entry < 0 ? p.code[p.entry].b : entry; pc;) {
       auto n = p.code[pc];
@@ -269,6 +272,21 @@ struct ScalarChain {
               (action.complete >> (lead - 192) & 1)) {
             auto begin_run = pos;
             auto end = loop ? s.size() : std::min(s.size(), pos + 2 * required);
+            // Four adjacent two-byte scalars with the same lead pair
+            // can share a single check of all eight byte ranges.
+            if constexpr (std::endian::native == std::endian::little) {
+              constexpr auto lanes = 0x0001000100010001ULL;
+              auto expected = (0x8000u | (lead & ~1u)) * lanes;
+              while (end - pos >= 8) {
+                std::uint64_t bytes;
+                std::memcpy(&bytes, s.data() + pos, sizeof(bytes));
+                if (auto different = (bytes & (0xc0feu * lanes)) ^ expected) {
+                  pos += (std::countr_zero(different) / 16) * 2;
+                  break;
+                }
+                pos += 8;
+              }
+            }
             while (end - pos >= 2) {
               std::uint16_t pair;
               std::memcpy(&pair, s.data() + pos, sizeof(pair));

@@ -29,7 +29,7 @@ struct EdgeScan {
   };
 
   Kind kind = none;
-  int head = -1, tail = -1, fallback = -1;
+  int head = -1, tail = -1, fallback = -1, stop = -1;
   size_t length = 0;
   char marker[64]{};
   Filter filter;
@@ -311,6 +311,10 @@ struct EdgeScan {
         head = loop;
         tail = last.a;
         fallback = other.a;
+        auto outside = p.sets[head];
+        outside.invert();
+        Interval boundary(outside);
+        if (boundary.lo == boundary.hi) stop = boundary.lo;
         kind = fallback_run;
         return;
       }
@@ -403,7 +407,7 @@ struct EdgeScan {
     return kind == fixed || kind == inner || kind == word_run ||
            kind == word_class || kind == anchored || kind == word_suffix ||
            kind == between_words || kind == field_chain || kind == final_run ||
-           kind == escaped;
+           kind == escaped || kind == fallback_run;
   }
 
   Capture greedy(const auto& p, View s, size_t start, size_t& resume) const {
@@ -414,10 +418,27 @@ struct EdgeScan {
       if (start >= resume) {
         resume = start;
         size_t end = start;
-        do {
-          if (in(tail, resume)) end = resume + 1;
-          if (!in(head, resume++)) break;
-        } while (resume < s.size());
+        if (stop >= 0 && s.size() - start >= 32 && in(head, start) &&
+            in(head, start + 1)) {
+          // The exit can consume the first byte outside the greedy run.
+          // Search backwards only inside this run, including that byte.
+          auto limit = sparse_byte(s, start + 2, char(stop));
+          resume = limit == View::npos ? s.size() : limit + 1;
+          end = resume;
+          while (end > start && !in(tail, end - 1)) {
+            if (end - start < 32) {
+              --end;
+              continue;
+            }
+            end -= std::countl_zero(
+                ByteMask{p.sets[tail]}.mask(s.data() + end - 32));
+          }
+        } else {
+          do {
+            if (in(tail, resume)) end = resume + 1;
+            if (!in(head, resume++)) break;
+          } while (resume < s.size());
+        }
         // Even the bytes after the last valid exit have been inspected.
         // Carry that proof across non-overlapping iterator increments.
         if (end != start) return s.substr(start, end - start);

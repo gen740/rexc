@@ -117,6 +117,9 @@ struct TokenDfa {
     cache->seen.resize(p.code.size());
     cache->states.reserve(512);
     edges = std::make_unique_for_overwrite<Edge[]>(512 * width);
+    // For nonempty tokens the first row has no acceptance to validate.
+    // Publish it on demand through the same lock as all other rows.
+    if (p.min_bytes) return true;
     return fill(p, start[0]) && (start[1] == start[0] || fill(p, start[1]));
   }
 

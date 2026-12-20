@@ -363,17 +363,28 @@ class Bidirectional : private LazyRows {
     if (busy.test_and_set(std::memory_order_acquire)) return {};
     Lease lease{busy};
     Row state = forward.initial;
-    for (; i < text.size(); ++i) {
-      if (prefixes.ready && state == forward.initial) {
-        i = prefixes.next(text, i);
-        if (i == View::npos) break;
+    // All edges that carry flags terminate this query. The remaining
+    // targets can be used directly as the next row base.
+    auto walk = [&]<bool Prefixed>() -> std::optional<bool> {
+      for (; i < text.size(); ++i) {
+        if (Prefixed && state == forward.initial) {
+          i = prefixes.next(text, i);
+          if (i == View::npos) break;
+        }
+        auto c = static_cast<unsigned char>(text[i]);
+        auto edge = state + classes[c];
+        Row next = forward.edges[edge];
+        if (next - 1 >= accept - 1) {
+          if (!next) next = fill<false>(p, forward, state, c, edge);
+          if (!next) return {};
+          if (next & (accept | terminal)) return bool(next & accept);
+        }
+        state = next;
       }
-      state = step<false>(p, forward, state, text[i]);
-      if (!state) return {};
-      if (state & accept) return true;
-      if (state & terminal) break;
-    }
-    return false;
+      return false;
+    };
+    return prefixes.ready ? walk.template operator()<true>()
+                          : walk.template operator()<false>();
   }
 
   bool search(const Program& p, View text, size_t start, Capture& out) {
@@ -448,7 +459,7 @@ class Bidirectional : private LazyRows {
         const Row* edges = forward.edges.data();
         auto advance = [&](size_t at) {
           auto c = static_cast<unsigned char>(text[at]);
-          auto next = edges[(state & offset) + classes[c]];
+          auto next = edges[state + classes[c]];
           if (!next || (next & (accept | terminal)) || next == forward.initial)
             return false;
           state = next;
@@ -463,14 +474,30 @@ class Bidirectional : private LazyRows {
           continue;
         }
       }
-      Row prev = state;
-      state = step<false>(p, forward, state, text[i]);
-      if (!state) return false;
-      if (state == prev && text.size() - i >= 16 && text[i + 1] == text[i] &&
-          text[i + 15] == text[i])
-        i += repeated_bytes(text.substr(i), 1) - 1;
-      if (state & accept) end = i + 1;
-      if (state & terminal) break;
+      // Keep plain row offsets on the lookup path. A cached transition
+      // carries flags only when accepting or terminating the search.
+      auto c = static_cast<unsigned char>(text[i]);
+      auto edge = state + classes[c];
+      Row next = forward.edges[edge];
+      auto skip_run = [&] {
+        if (text.size() - i >= 16 && text[i + 1] == text[i] &&
+            text[i + 15] == text[i])
+          i += repeated_bytes(text.substr(i), 1) - 1;
+      };
+      if (next - 1 >= accept - 1) {
+        if (!next) next = fill<false>(p, forward, state, c, edge);
+        if (!next) return false;
+        if (next & accept) {
+          // Every trip around an accepting loop advances the winning end.
+          if ((next & offset) == state) skip_run();
+          end = i + 1;
+        }
+        if (next & terminal) break;
+        next &= offset;
+      } else if (next == state) {
+        skip_run();
+      }
+      state = next;
     }
     return true;
   }

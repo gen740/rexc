@@ -1,4 +1,5 @@
 #pragma once
+#include <cstring>
 #include <iterator>
 #include <optional>
 
@@ -33,6 +34,29 @@ inline std::optional<size_t> count_nonempty(View text, size_t minimum,
     if (hit->empty()) return {};
     pos = match_end(text, *hit);
     ++total;
+  }
+  return total;
+}
+
+// Adjacent copies of a verified, fixed-width match have the same endpoint
+// relative to their start. This requires context-free predicates (no
+// assertions). Compare whole runs, doubling only after a successful check.
+inline size_t count_fixed(View text, size_t minimum, auto search) {
+  size_t pos = 0, total = 0;
+  while (pos < text.size() && text.size() - pos >= minimum) {
+    auto hit = search(pos);
+    if (!hit) break;
+    pos = match_end(text, *hit);
+    ++total;
+    const size_t width = hit->size();
+    size_t bytes = width, copies = 1;
+    while (text.size() - pos >= bytes &&
+           !std::memcmp(hit->data(), text.data() + pos, bytes)) {
+      total += copies;
+      pos += bytes;
+      copies *= 2;
+      bytes *= 2;
+    }
   }
   return total;
 }

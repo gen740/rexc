@@ -210,6 +210,20 @@ struct Filter {
     // For UTF-8 literals a leading byte often identifies only a script.
     // Use the trailing byte of the first scalar and the final byte instead.
     if (byte >= 194 && byte <= 244 && (second & 192) == 128) {
+#ifdef REXC_DETAIL_NEON
+      // A shorter scalar embedded in a sequence of three-byte characters
+      // is often a better discriminator than either end of the literal.
+      if (byte >= 224 && literal.size() >= 16) {
+        for (size_t i = 3; i + 1 < literal.size(); ++i) {
+          auto c = static_cast<unsigned char>(literal[i]);
+          if (c >= 194 && c < 224) {
+            *this = {int(c), i, int(static_cast<unsigned char>(literal[i + 1])),
+                     1};
+            return;
+          }
+        }
+      }
+#endif
       size_t end = byte < 224 ? 1 : byte < 240 ? 2 : 3;
       if (end + 1 < literal.size() && (literal[end] & 192) == 128) {
         *this = {int(static_cast<unsigned char>(literal[end])), end,
