@@ -26,6 +26,17 @@ expression plus its first successful operation. Both exclude destruction.
 The planner warns on changes of 2× or more. Repeat on an idle host before
 attributing a jump to the engine. Timing warnings do not fail the run.
 
+To reproduce the [18-pattern JIT measurements](../docs/engine/jit.md#compilation-and-first-use),
+run the driver on a quiet machine. The M3 Max used Clang 21.1.8 with
+`-mcpu=native`. The Core i9-9880H used GCC 15.2 with `-march=native` and
+`taskset -c 2` for execution.
+
+```sh
+mkdir -p build
+clang++ -std=c++20 -O3 -DNDEBUG -mcpu=native -Iinclude bench/local/compile.cc -o build/compile
+build/compile > build/jit-compile.csv
+```
+
 ## Cases outside Rebar
 
 Run `bash bench/run.sh edges` with Nix and a C++20 compiler on macOS or Linux.

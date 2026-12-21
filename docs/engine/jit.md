@@ -10,13 +10,36 @@ matches on [ARM64](../benchmarks/cost.csv) or 424 on
 [x86-64](../benchmarks/x86-cost.csv). The identifier test used the same
 SIMD path in both modes.
 
+## Compilation and first use
+
+The [byte-mode benchmark](../../bench/local/compile.cc) measures 18 patterns
+separately from Rebar. Each timing uses a fresh regex. The table shows
+medians of 1,001 calls after 32 warm-ups, excluding destruction.
+
+| Pattern | CPU | Compile | Compile + first `test()` | Native bytes |
+| --- | --- | ---: | ---: | ---: |
+| Two word fields | M3 Max | 0.750 µs | 0.750 µs | 412 |
+| Two word fields | Core i9 | 3.357 µs | 3.374 µs | 514 |
+| Access log | M3 Max | 1.792 µs | 1.833 µs | 1,344 |
+| Access log | Core i9 | 4.867 µs | 5.064 µs | 1,644 |
+| Bounded repetition | M3 Max | 0.792 µs | 14.792 µs | 5,476 |
+| Bounded repetition | Core i9 | 1.176 µs | 23.961 µs | 5,794 |
+
+The bounded repetition defers work until the first full match. For a
+one-shot check, use the combined time. Native bytes are measured after
+that first test and exclude page padding.
+
+[ARM64 CSV](../benchmarks/jit-compile.csv) ·
+[x86-64 CSV](../benchmarks/x86-jit-compile.csv) ·
+[Reproduce the run](../../bench/README.md#match-and-compile-costs-rexc-only)
+
 ## Code generation
 
 - **JIT.** On macOS and Linux with little-endian
   [AArch64](../../include/rexc/detail/jit/jit_arm64.hh) or
   [x86-64](../../include/rexc/detail/jit/jit_x86.hh), emitters patch local branches
-  before publishing an image. Direct plans and small DFAs use a 2 KiB
-  stack buffer for code. Larger DFAs use a temporary heap buffer. The
+  before publishing an image. The emitter starts with a 2 KiB stack
+  buffer and uses temporary heap storage for larger images. The
   [shared code slab](../../include/rexc/detail/jit/jit.hh) reserves 16 MiB of
   virtual address space on first use. Each image can use up to 16 KiB.
   Padding in its slot contains trap instructions. The last owner of an
@@ -48,7 +71,11 @@ SIMD path in both modes.
   with disjoint loop exits and up to eight captures, a native verifier
   writes offsets directly into each call's private capture bank. The
   same verifier handles full matches, prefixes and search candidates,
-  including iteration. Failed attempts report bytes consumed. On budget
+  including iteration. For loops such as `\w+` and `[^:]+`, NEON and
+  AVX2 scan full blocks up to the first byte outside the class. The
+  scalar tail stops at the same capture boundary. Deterministic anchored
+  fields can also skip DFA construction with `rexc::no_jit`.
+  Failed attempts report bytes consumed. On budget
   exhaustion the matcher continues at the first untried start.
   Specialized scans can take precedence
   over native code. If a mapping is unavailable or the image exceeds capacity,

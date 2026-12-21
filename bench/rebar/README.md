@@ -97,8 +97,8 @@ Open `build/report/results.html` to inspect the seven rounds. A validated rexc
 result wins when its median beats every valid peer or all three peers
 time out. Timeout wins contribute no speedup or round score.
 All 310 workloads stay in the denominator. The report also shows the
-score restricted to peers with the same reference count. The historical
-static views count a sole valid engine as a win.
+score restricted to peers with the same reference count. The static
+views count a sole valid engine as a win and show sole passes separately.
 
 ### Static builds and searches
 
@@ -198,10 +198,17 @@ the four runtime CSVs and generate the interactive round details.
 The report always ranks all 310 workloads.
 The dynamic byte and Unicode adapters use `find_all(text).count()` for
 match counts. Span lengths and capture counts use ordinary `find_all`
-iteration. The December 21, 2026 (UTC) runtime results use the public API
-and split grep input into lines for all engines. They cover all 310
-searches and compilations on both CPUs. The extra combined regex-redux
-timing comes from the same schedule.
+iteration. All four views use [61f25e4](https://github.com/gen740/rexc/tree/61f25e457d13add89d2ba3c0cc205304935f19bc)
+and the public matching APIs. Both CPUs ran the runtime suite first, then
+the static suite with CTRE. The extra combined regex-redux timing comes
+from the runtime schedule.
+
+The Intel runtime executable matched a clean rebuild of this revision
+byte for byte. Its original source tree included macOS metadata and
+differed in comments and whitespace in `scan_literal.hh`. The archived
+`intel/run.json` records both header digests and the verified binary digest.
+All timings come from the original run.
+
 The current rexc adapters
 check each capture with `m[i].has_value()`. Counts include group zero and
 empty groups that participated in the match. Validation warms the compiled

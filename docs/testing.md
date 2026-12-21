@@ -97,19 +97,18 @@ Select a row to see its pattern, expected counts and failures.
 | Runtime | [Warm search](benchmarks/full.html#scan) | [Pattern and JIT setup](benchmarks/full.html#compile) |
 | Static | [Precompiled search](benchmarks/full.html#search) | [Compiler CPU time](benchmarks/full.html#build) |
 
-On December 21, 2026 (UTC), rexc validated all 310 workloads on both CPUs.
-Both runs used the same headers, public APIs and schedule. All engines
-split grep inputs into lines.
+On December 21, 2026 (UTC), [61f25e4](https://github.com/gen740/rexc/tree/61f25e457d13add89d2ba3c0cc205304935f19bc)
+passed all 310 runtime workloads on both CPUs. Each comparison had at
+least one peer with a validated result. All engines split grep inputs into lines.
 
 | CPU | Search wins | Compile wins |
 | --- | ---: | ---: |
-| Apple M3 Max | 310 / 310 | 309 / 310 |
-| Intel Core i9-9880H | 307 / 310 | 310 / 310 |
+| Apple M3 Max | 310 / 310 | 308 / 310 |
+| Intel Core i9-9880H | 310 / 310 | 310 / 310 |
 
-PCRE2-JIT led on ARM64 when compiling `hyperscan/fixed-length-words-som`.
-On Intel, PCRE2-JIT led the `long-russian` and `compile-context` searches,
-and Rust regex led `the-upper`. Timing varied across rounds. The table
-keeps the original seven samples for every successful result.
+PCRE2-JIT compiled two patterns faster on ARM64. Its median was 5.416 µs
+versus 5.584 µs for `opt/fixed-length/go33484-2` and 11.583 µs versus
+12.542 µs for `wild/rustsec-cargo-audit/original-windows`.
 
 The [fast path review](benchmarks/paths.html) covers an earlier revision
 and includes 116 additional ARM64 workloads.
@@ -117,7 +116,8 @@ and includes 116 additional ARM64 workloads.
 The [seven-round report](https://gen740.github.io/rexc/benchmarks/rounds.html)
 shows execution order and sample variation. Intel ran on logical CPU 2 with
 Turbo enabled. Frequency varied even within a round. No sample was replaced.
-The static views retain earlier measurements.
+The separate static run used the same revision. The report shows how
+many static wins came from a head-to-head comparison with CTRE.
 
 [Timing and scoring](benchmarks/full.html#method) ·
 [Reproduction steps](../bench/rebar/README.md) ·
