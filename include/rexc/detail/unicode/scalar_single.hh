@@ -37,6 +37,10 @@ struct ScalarSingle {
   std::vector<unsigned char> ids;
   int exception = -1;
 
+  auto accepts() const {
+    return [this](int id, int c) { return classes[c].bits & (Mask{1} << id); };
+  }
+
   void build(const detail::Program& p, const Alphabet& a) {
     using detail::Op;
     std::vector<std::pair<int, Mask>> events;
@@ -122,7 +126,9 @@ struct ScalarSingle {
 #endif
 
   size_t next(View s, size_t pos, size_t& remaining) const {
+    // A multibyte lead rules out an ASCII packet before the block load.
     if (exception < 128 && s.size() - pos >= 32 &&
+        static_cast<unsigned char>(s[pos]) < 128 &&
         detail::FixedMask::ascii_block(s.data() + pos) &&
         (exception < 0 || !std::memchr(s.data() + pos, exception, 31))) {
       // Keep the last byte for lookahead. On long ASCII runs amortize

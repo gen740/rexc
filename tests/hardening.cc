@@ -3,6 +3,7 @@
 #endif
 #include <cassert>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <random>
 #include <rexc/detail/jit/jit_arm64.hh>
@@ -73,6 +74,28 @@ void bad_patches() {
   E large;
   large.patch(0, View::npos);
   assert(large.failed);
+  E row;
+  row.repeat_set(16);
+  assert(row.failed);
+  if constexpr (requires(E& e) { e.skip_set(0); }) {
+    E packed;
+    packed.skip_set(16);
+    assert(packed.failed);
+  }
+
+  // A label emitted into the local buffer must remain patchable after
+  // growth. The byte immediately beyond the image limit must be rejected.
+  E growing;
+  growing.word(0x12345678);
+  auto branch = growing.branch(E::equal);
+  for (size_t i = growing.size(); i < E::max_bytes; ++i) growing.emit({0});
+  assert(growing.size() == E::max_bytes && !growing.failed);
+  growing.patch(branch, growing.size() - 4);
+  std::uint32_t prefix;
+  std::memcpy(&prefix, growing.data(), sizeof(prefix));
+  assert(!growing.failed && prefix == 0x12345678);
+  growing.emit({1});
+  assert(growing.failed && growing.size() == E::max_bytes);
 }
 
 void bounds() {
@@ -88,10 +111,12 @@ void bounds() {
   arm.patch(0, 1);
   assert(arm.failed);
   Kernel k;
-  k.begin();
-  k.patch(0, View::npos);
-  k.finish();
-  assert(!k.publish() && !k.image);
+  TargetCode code;
+  assert(!k.publish(code));
+  code.begin();
+  code.patch(0, View::npos);
+  code.finish();
+  assert(!k.publish(code) && !k.image && !k.bytes);
   auto p = Compiler{"(a+)b"}.build();
   for (auto& n : p.code)
     if (n.op == Op::save) n.a = inline_tags;

@@ -196,20 +196,18 @@ struct Emitter {
       labels[i] = used;
       ++bound;
       auto first = p.edges.data() + i * p.width;
-      if (!p.rows[i].accept && std::all_of(first, first + p.width,
-                                           [&](auto dst) { return dst == i; })) {
-        branch(jump, done);
+      if (std::all_of(first, first + p.width,
+                      [&](auto dst) { return dst == i; })) {
+        branch(jump, done + p.rows[i].accept);
         continue;
       }
       branch(0xb4000001, done + p.rows[i].accept);  // cbz x1,result
       block(step);
-      for (int j = 0; j + 1 < p.width; ++j) {
-        auto to = first[j];
-        if (to == first[j + 1]) continue;
-        put(0x7100005f | (ends[j] << 10));  // cmp w2,#c
-        branch(ls, to);
-      }
-      branch(jump, first[p.classes[255]]);
+      auto compare = [&](unsigned end, bool greater, unsigned target) {
+        put(0x7100005f | (end << 10));  // cmp w2,#c
+        branch(greater ? hi : ls, target);
+      };
+      branch(jump, native_transitions(first, p.width, i, ends, compare));
     }
     return finish(done);
   }
@@ -222,7 +220,7 @@ struct LoopEmitter : KernelCode {
 
   size_t branch(Condition c) {
     word(0x54000000u + unsigned(c));
-    return failed ? View::npos : code.size() - 4;
+    return failed ? View::npos : size() - 4;
   }
 
   void patch(size_t at, size_t target) {
@@ -233,9 +231,9 @@ struct LoopEmitter : KernelCode {
       return;
     }
     Word v;
-    std::memcpy(&v, code.data() + at, 4);
+    std::memcpy(&v, data() + at, 4);
     v |= delta << 5;
-    std::memcpy(code.data() + at, &v, 4);
+    std::memcpy(data() + at, &v, 4);
   }
 
   size_t end_check() {
@@ -259,6 +257,149 @@ struct LoopEmitter : KernelCode {
   }
 
   void increment() { word(0x91000484); }
+
+  // NEON. x6 holds the last legal vector start. Narrow each pair of
+  // rejection bytes to two nibbles, preserving the input order.
+  void skip_range(unsigned lo, unsigned hi) {
+    if (lo > hi || hi > 255) {
+      failed = true;
+      return;
+    }
+    auto splat = [](unsigned byte) {
+      return 0x4f00e400u | ((byte & 224) << 11) | ((byte & 31) << 5);
+    };
+    // RBIT and CLZ count the zero bits before the first rejected byte.
+    // All targets are local. Emit the loop in one block with only
+    // the two MOVI immediates varying between byte ranges.
+    words({0xcb040025,          // sub x5,x1,x4
+           0xf10040bf,          // cmp x5,#16
+           0x54000223,          // b.lo tail
+           splat(lo) | 1,       // movi v1.16b,#lo
+           splat(hi - lo) | 2,  // movi v2.16b,#span
+           0xd1004026,          // sub x6,x1,#16
+           0x3ce46800,          // top: ldr q0,[x0,x4]
+           0x6e218400,          // sub v0.16b,v0.16b,v1.16b
+           0x6e223400,          // cmhi v0.16b,v0.16b,v2.16b
+           0x0f0c8400,          // shrn v0.8b,v0.8h,#4
+           0x9e660005,          // fmov x5,d0
+           0xb50000a5,          // cbnz x5,mixed
+           0x91004084,          // add x4,x4,#16
+           0xeb0400df,          // cmp x6,x4
+           0x54ffff02,          // b.hs top
+           0x54000083,          // b.lo tail
+           0xdac000a5,          // mixed: rbit x5,x5
+           0xdac010a5,          // clz x5,x5
+           0x8b450884});        // add x4,x4,x5,lsr #2
+  }
+
+  // A negated literal stops at the first equal byte.
+  void skip_except(unsigned char byte) {
+    auto splat = ((byte & 224u) << 11) | ((byte & 31u) << 5);
+    words({
+        0xcb040025,          // sub x5,x1,x4
+        0xf10040bf,          // cmp x5,#16
+        0x540001e3,          // b.lo tail
+        0x4f00e401 | splat,  // movi v1.16b,#byte
+        0xd1004026,          // sub x6,x1,#16
+        0x3ce46800,          // top: ldr q0,[x0,x4]
+        0x6e218c00,          // cmeq v0.16b,v0.16b,v1.16b
+        0xf0c8400,           // shrn v0.8b,v0.8h,#4
+        0x9e660005,          // fmov x5,d0
+        0xb50000a5,          // cbnz x5,mixed
+        0x91004084,          // add x4,x4,#16
+        0xeb0400df,          // cmp x6,x4
+        0x54ffff22,          // b.hs top
+        0x54000083,          // b.lo tail
+        0xdac000a5,          // mixed: rbit x5,x5
+        0xdac010a5,          // clz x5,x5
+        0x8b450884,          // add x4,x4,x5,lsr #2
+    });
+  }
+
+  // Index the 32-byte bitset with the high five bits of each byte.
+  // The low three bits select the bit within that byte of the bitset.
+  void skip_set(unsigned table) {
+    if (table >= 16) {
+      failed = true;
+      return;
+    }
+    auto offset = 32 * (table + 1);
+    words({
+        0xcb040025,                   // sub x5,x1,x4
+        0xf10040bf,                   // cmp x5,#16
+        0x540002e3,                   // b.lo tail
+        0xd1000045 | (offset << 10),  // sub x5,x2,#offset
+        0x4c40a0a0,                   // ld1 {v0.16b,v1.16b},[x5]
+        0x4f00e4e2,                   // movi v2.16b,#7
+        0x4f00e423,                   // movi v3.16b,#1
+        0xd1004026,                   // sub x6,x1,#16
+        0x3ce46804,                   // top: ldr q4,[x0,x4]
+        0x6f0d0485,                   // ushr v5.16b,v4.16b,#3
+        0x4e052005,                   // tbl v5.16b,{v0.16b,v1.16b},v5.16b
+        0x4e221c84,                   // and v4.16b,v4.16b,v2.16b
+        0x6e244464,                   // ushl v4.16b,v3.16b,v4.16b
+        0x4e251c84,                   // and v4.16b,v4.16b,v5.16b
+        0x4e209884,                   // cmeq v4.16b,v4.16b,#0
+        0xf0c8484,                    // shrn v4.8b,v4.8h,#4
+        0x9e660085,                   // fmov x5,d4
+        0xb50000a5,                   // cbnz x5,mixed
+        0x91004084,                   // add x4,x4,#16
+        0xeb0400df,                   // cmp x6,x4
+        0x54fffe82,                   // b.hs top
+        0x54000083,                   // b.lo tail
+        0xdac000a5,                   // mixed: rbit x5,x5
+        0xdac010a5,                   // clz x5,x5
+        0x8b450884,                   // add x4,x4,x5,lsr #2
+    });
+  }
+
+  // Fixed local offsets let the scalar tails be copied as one block.
+  void repeat_byte(unsigned char byte, bool negated) {
+    words({0xeb01009f,                           // cmp x4,x1
+           0x540000e2,                           // b.hs exit
+           0x38646805,                           // top: ldrb w5,[x0,x4]
+           0x710000bf | (unsigned(byte) << 10),  // cmp w5,#byte
+           0x54000080u | unsigned(!negated),     // b.eq/ne exit
+           0x91000484,                           // add x4,x4,#1
+           0xeb01009f,                           // cmp x4,x1
+           0x54ffff63});                         // b.lo top
+  }
+
+  void repeat_set(unsigned table) {
+    if (table >= 16) {
+      failed = true;
+      return;
+    }
+    words({0xeb01009f,                  // cmp x4,x1
+           0x54000102,                  // b.hs exit
+           0x38646805,                  // top: ldrb w5,[x0,x4]
+           0x8b050045,                  // add x5,x2,x5
+           0x394000a5 | (table << 18),  // ldrb w5,[x5,#table*256]
+           0x34000085,                  // cbz w5,exit
+           0x91000484,                  // add x4,x4,#1
+           0xeb01009f,                  // cmp x4,x1
+           0x54ffff43});                // b.lo top
+  }
+
+  void repeat_range(unsigned lo, unsigned hi) {
+    words({0xeb01009f,                      // cmp x4,x1
+           0x54000102,                      // b.hs exit
+           0x38646805,                      // top: ldrb w5,[x0,x4]
+           0x510000a5 | (lo << 10),         // sub w5,w5,#lo
+           0x710000bf | ((hi - lo) << 10),  // cmp w5,#span
+           0x54000088,                      // b.hi exit
+           0x91000484,                      // add x4,x4,#1
+           0xeb01009f,                      // cmp x4,x1
+           0x54ffff43});                    // b.lo top
+  }
+
+  size_t range_mismatch(unsigned lo, unsigned hi) {
+    words({0x38646805,                      // ldrb w5,[x0,x4]
+           0x510000a5 | (lo << 10),         // sub w5,w5,#lo
+           0x710000bf | ((hi - lo) << 10),  // cmp w5,#span
+           0x54000008});                    // b.hi mismatch
+    return failed ? View::npos : size() - 4;
+  }
 
   // Returns the branch condition that means 'not a member'.
   Condition predicate(unsigned table, int literal = -1) {

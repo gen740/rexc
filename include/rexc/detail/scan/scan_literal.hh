@@ -112,7 +112,7 @@ struct Filter {
   }
 
   // The last Gap bytes are lookahead for the second constraint.
-  // Gap zero scans a single byte and can return the first positive lane.
+  // Gap zero searches for a single byte (a == b).
   // Reduce eight aligned vectors before crossing to scalar registers.
   // Clusters switch back to the paired scan for the rest of the input.
   template <size_t Gap = 2>
@@ -134,34 +134,36 @@ struct Filter {
       // The sparse loop can outrun the hardware stream prefetcher at
       // page crossings. Touch only in-range addresses, one per block.
       if (n - i > 4096) _mm_prefetch(p + i + 4096, _MM_HINT_T0);
-      auto mask = [&](size_t j) {
-        return _mm256_or_si256(_mm256_or_si256(eq(j), eq(j + 32)),
-                               _mm256_or_si256(eq(j + 64), eq(j + 96)));
+      auto reduce = [](__m256i w, __m256i x, __m256i y, __m256i z) {
+        return _mm256_or_si256(_mm256_or_si256(w, x), _mm256_or_si256(y, z));
       };
-      auto x = mask(0);
-      x = _mm256_or_si256(x, mask(128));
-      if (_mm256_movemask_epi8(x)) {
-        for (int j = 0; j < width; j += 32) {
-          unsigned bits = _mm256_movemask_epi8(eq(j));
-          if constexpr (!Gap) {
-            if (bits) return i + j + std::countr_zero(bits);
-            continue;
-          }
-          if (std::popcount(bits) > 4)
-            return scan_pair<false>(v, i + j, n - 1, a, b, Gap);
-          while (bits) {
-            size_t h = i + j + std::countr_zero(bits);
-            if (p[h + Gap] == b) return h;
-            bits &= bits - 1;
-          }
-        }
-      }
+      auto v0 = eq(0), v1 = eq(32), v2 = eq(64), v3 = eq(96);
+      auto v4 = eq(128), v5 = eq(160), v6 = eq(192), v7 = eq(224);
+      auto lo = reduce(v0, v1, v2, v3);
+      auto hi = reduce(v4, v5, v6, v7);
+      if (!_mm256_movemask_epi8(_mm256_or_si256(lo, hi))) continue;
+      if constexpr (!Gap) break;
+      // Sample one vector for density. The combined mask can make
+      // scattered hits in a sparse block look like a cluster.
+      if (std::popcount(unsigned(_mm256_movemask_epi8(v0))) > 4) break;
+      // Only a surviving block needs the shifted loads. The Gap bytes
+      // reserved above cover the last load.
+      auto pair = [&](int j, __m256i first) {
+        auto q = reinterpret_cast<const __m256i*>(p + i + j + Gap);
+        auto second =
+            _mm256_cmpeq_epi8(_mm256_loadu_si256(q), _mm256_set1_epi8(b));
+        return _mm256_and_si256(first, second);
+      };
+      auto left = reduce(pair(0, v0), pair(32, v1), pair(64, v2), pair(96, v3));
+      auto right =
+          reduce(pair(128, v4), pair(160, v5), pair(192, v6), pair(224, v7));
+      if (_mm256_movemask_epi8(_mm256_or_si256(left, right))) break;
     }
-    for (; i < n; ++i) {
-      i = v.substr(0, n).find(a, i);
-      if (i == View::npos || p[i + Gap] == b) return i;
-    }
-    return View::npos;
+    // The reduction loses block order. Resolve the first hit and any
+    // partial final block in forward order.
+    if constexpr (Gap)
+      return i < n ? scan_pair<false>(v, i, n - 1, a, b, Gap) : View::npos;
+    return v.find(a, i);
   }
 
   static size_t sparse_single(View s, size_t start, char byte) {

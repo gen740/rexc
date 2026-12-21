@@ -334,6 +334,11 @@ class CountDfa : private LazyRows {
  public:
   enum class Query { short_count, count, contains };
 
+  // The three byte queries share one instantiation of the row builder.
+  static auto byte_sets(const Program& p) {
+    return [&p](int id, int c) { return p.sets[id].has(c); };
+  }
+
   // The first traversal stays on the ordinary matcher. Cache construction
   // is useful only when the compiled expression is reused.
   bool reused() {

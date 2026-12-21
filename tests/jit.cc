@@ -99,6 +99,45 @@ void predicate_images() {
   reader.join();
 }
 
+void slab_slots() {
+#ifdef REXC_DETAIL_NATIVE
+  using namespace rexc::detail::pages;
+  // Model the small MAP_JIT slots even on hosts with page-sized slots.
+  // No executable permissions are needed to exercise the bitmap.
+  Slab slots;
+  auto memory = std::make_unique_for_overwrite<unsigned char[]>(slab_size);
+  slots.base = memory.get();
+  slots.unit = quantum;
+  const auto end = slab_size / quantum;
+  assert(!slots.acquire(0) && !slots.acquire(mapping_size + 1));
+  auto* start = slots.acquire(63 * quantum);
+  auto* middle = slots.acquire(mapping_size);
+  auto* last = slots.acquire(1);
+  assert(start == slots.base && middle == start + 63 * quantum);
+  assert(last == middle + mapping_size);
+  slots.recycle(middle, mapping_size);
+  assert(slots.acquire(mapping_size) == middle);
+  slots.recycle(start, 63 * quantum);
+  slots.recycle(last, 1);
+  slots.recycle(middle, mapping_size);
+  for (auto word : slots.occupied) assert(!word);
+
+  std::fill_n(slots.occupied, std::size(slots.occupied), ~std::uint64_t{0});
+  // Only a run starting before the hint can span this free region.
+  slots.recycle(slots.base + 61 * quantum, 64 * quantum);
+  slots.hint = 64;
+  assert(slots.acquire(64 * quantum) == slots.base + 61 * quantum);
+  assert(!slots.acquire(1));
+  slots.recycle(slots.base + (end - 1) * quantum, 1);
+  slots.recycle(slots.base, 1);
+  slots.hint = end - 1;
+  assert(!slots.acquire(2 * quantum));
+  assert(slots.acquire(1) == slots.base + (end - 1) * quantum);
+  assert(slots.acquire(1) == slots.base);
+  assert(!slots.acquire(1));
+#endif
+}
+
 void bounds() {
 #if defined(__APPLE__) || defined(__linux__)
   auto page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
@@ -106,11 +145,75 @@ void bounds() {
                                        MAP_PRIVATE | MAP_ANON, -1, 0));
   assert(data != MAP_FAILED);
   assert(mprotect(data + page, page, PROT_NONE) == 0);
-  for (size_t n = 1; n <= 65; ++n) {
+  auto split = rexc::bytes::compile(R"(^([a-z]+):([0-9]*))", rexc::no_jit);
+  assert(split);
+  for (size_t n = 2; n <= 34; ++n) {
     auto* start = data + page - n;
+    for (size_t colon = 1; colon < n; ++colon) {
+      std::fill_n(start, colon, 'x');
+      start[colon] = ':';
+      std::fill(start + colon + 1, start + n, '7');
+      std::string_view input(start, n);
+      auto m = split->match(input);
+      assert(m && m[1] == input.substr(0, colon));
+      assert(m[2] == input.substr(colon + 1) &&
+             m[2]->data() == start + colon + 1);
+      for (size_t i = colon + 1; i < n; ++i) {
+        start[i] = '!';
+        auto prefix = split->prefix(input);
+        assert(prefix && prefix.view() == input.substr(0, i));
+        start[i] = '7';
+      }
+    }
+  }
+  for (bool negated : {false, true}) {
+    auto pattern = negated ? R"(^([^\xe7]+))" : R"(^([\x00-\x3f\x81-\xff]+))";
+    auto re = rexc::bytes::compile(pattern);
+    auto portable = rexc::bytes::compile(pattern, rexc::no_jit);
+    assert(re && portable);
+    if (std::getenv("REXC_REQUIRE_JIT"))
+      assert(re->jit_status() == rexc::JitStatus::ready);
+    for (size_t n = 1; n <= 130; ++n) {
+      auto* start = data + page - n;
+      for (size_t i = 0; i < n; ++i)
+        start[i] = static_cast<char>(i % 2 ? 0xff : 0);
+      std::string_view s(start, n);
+      assert(re->prefix(s)[1] == s && portable->prefix(s)[1] == s);
+      for (size_t i = 0; i < n; ++i) {
+        auto old = start[i];
+        start[i] = static_cast<char>(negated ? 0xe7 : i % 2 ? 0x40 : 0x80);
+        auto hit = re->prefix(s);
+        assert(bool(hit) == (i != 0));
+        if (i) assert(hit[1] == s.substr(0, i) && hit[1]->data() == start);
+        auto other = portable->prefix(s);
+        assert(other[1] == hit[1]);
+        if (i) assert(other[1]->data() == start);
+        start[i] = old;
+      }
+    }
+  }
+  // End every view at a guard page. The first scalar byte and the
+  // vectorized loop must agree on unsigned bytes and exact tag offsets.
+  auto field = rexc::bytes::compile(R"(^([\x40-\xe1]+))");
+  assert(field);
+  if (std::getenv("REXC_REQUIRE_JIT"))
+    assert(field->jit_status() == rexc::JitStatus::ready);
+  for (size_t n = 1; n <= 130; ++n) {
+    auto* start = data + page - n;
+    std::fill_n(start, n, static_cast<char>(0xe1));
+    std::string_view s(start, n);
+    auto captured = field->prefix(s);
+    assert(captured && captured[1] == s && captured[1]->data() == start);
+    for (size_t i = 0; i < n; ++i) {
+      auto old = start[i];
+      start[i] = static_cast<char>(i % 2 ? 0x3f : 0xe2);
+      auto prefix = field->prefix(s);
+      assert(bool(prefix) == (i != 0));
+      if (i) assert(prefix[1] == s.substr(0, i));
+      start[i] = old;
+    }
     for (size_t i = 0; i < n; ++i)
       start[i] = static_cast<char>(i % 3 ? 128 + i : 0);
-    std::string_view s(start, n);
     auto r = rexc::bytes::compile(s);
     assert(r && r->test(s));
     assert(!r->test(s.substr(1)));
@@ -122,6 +225,115 @@ void bounds() {
   }
   assert(munmap(data, page * 2) == 0);
 #endif
+}
+
+void tagged_intervals() {
+  // Reach the last packed row and grow the code buffer mid-emission.
+  std::string expression = "^(", value;
+  for (int i = 0; i < 16; ++i) {
+    if (i) {
+      expression += ':';
+      value += ':';
+    }
+    expression += '[';
+    expression += char('a' + i);
+    expression += char('A' + i);
+    expression += "]+";
+    value.append(67, char('a' + i));
+  }
+  expression += ")$";
+  auto chain = rexc::bytes::compile(expression);
+  assert(chain && chain->match(value)[1] == value);
+#if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_AVX2)
+  if (std::getenv("REXC_REQUIRE_JIT"))
+    assert(rexc::diagnostics::code_size(*chain) >
+           rexc::detail::KernelCode::inline_bytes);
+#endif
+  compare(expression, value);
+  value[value.size() - 25] = 'a';
+  compare(expression, value);
+  assert(!chain->match(value));
+  // Test scalar immediate operands at both ends of the unsigned byte
+  // domain, plus the full 256-byte interval and noncontiguous fallback.
+  for (auto pattern : {R"(^([\x00-\x7f]+))", R"(^([\x81-\xff]+))",
+                       R"(^([\x00-\xff]+))", R"(^([\x00-\x70\x80-\xff]+))"}) {
+    auto native = rexc::bytes::compile(pattern);
+    auto reference = rexc::bytes::compile(pattern, rexc::no_jit);
+    assert(native && reference);
+    if (std::getenv("REXC_REQUIRE_JIT"))
+      assert(native->jit_status() == rexc::JitStatus::ready);
+    for (int byte = 0; byte < 256; ++byte) {
+      std::string input(131, static_cast<char>(byte));
+      for (size_t n : {1, 2, 15, 16, 17, 32, 64, 65, 130, 131}) {
+        auto s = std::string_view(input).substr(0, n);
+        auto a = native->prefix(s);
+        auto b = reference->prefix(s);
+        assert(bool(a) == bool(b) && a[1] == b[1]);
+      }
+    }
+  }
+  // Optional predicates must not consume a second matching byte.
+  for (auto text : {"!", "a!", "aa!", "Z!", "9!", "09!"})
+    compare(R"(^([a-z]?)([0-9]?)!$)", text);
+}
+
+void native_loops() {
+  using namespace rexc::detail;
+  // Exercise both branch orders, a self-loop, and absorbing accept/reject
+  // states. Include the exact interval endpoints and the empty input.
+  for (unsigned loop : {0u, 3u}) {
+    Program p;
+    p.width = 4;
+    for (int i = 0; i < 256; ++i) p.classes[i] = i / 64;
+    p.rows = {{false}, {true}, {false}};
+    p.edges = {1, 2, 1, 2, 1, 1, 1, 1, 2, 2, 2, 2};
+    p.edges[loop] = 0;
+    Native native;
+    native.build(p, Direct{});
+    if (!native.get()) {
+      assert(!std::getenv("REXC_REQUIRE_JIT"));
+      continue;
+    }
+    assert(!native.get()("", 0));
+    std::string s(64, static_cast<char>(loop * 64));
+    for (int byte = 0; byte < 256; ++byte) {
+      s[32] = static_cast<char>(byte);
+      assert(native.get()(s.data(), s.size()) == (p.edges[byte / 64] == 1));
+    }
+  }
+
+  // A discontiguous class must not skip a hole inside its bounding range.
+  for (bool hole : {false, true}) {
+    Program p;
+    for (int c = 0; c < 256; ++c)
+      p.classes[c] = c >= 64 && c <= 225 && !(hole && c == 120);
+    unsigned char id = 1;
+    HotLoops::Entry entry;
+    entry.build(p, &id, 1);
+    if (!entry.kernel.image) {
+      assert(!std::getenv("REXC_REQUIRE_JIT"));
+      continue;
+    }
+    // Check every transition between scalar, 16-byte and 32-byte
+    // tails. Multiple rejections must report the first bad lane.
+    std::string s(129, 'a');
+    for (size_t length = 0; length <= s.size(); ++length) {
+      auto view = std::string_view(s).substr(0, length);
+      for (size_t cut = length;; --cut) {
+        assert(entry.kernel(view, entry.members[0]) == cut);
+        if (!cut) break;
+        s[cut - 1] = '!';
+      }
+      std::fill_n(s.begin(), length, 'a');
+    }
+    for (int byte = 0; byte < 256; ++byte) {
+      auto pos = 16 + byte % 32;
+      s[pos] = static_cast<char>(byte);
+      auto expected = p.classes[byte] ? s.size() : size_t(pos);
+      assert(entry.kernel(s, entry.members[0]) == expected);
+      s[pos] = 'a';
+    }
+  }
 }
 
 void dynamic_paths() {
@@ -268,7 +480,10 @@ void dynamic_paths() {
 }  // namespace
 
 int main() {
+  slab_slots();
   predicate_images();
+  native_loops();
+  tagged_intervals();
   dynamic_paths();
   // One-byte unions, fixed boundary cuts, and complete delimited scans
   // must agree with the unfused graph for every execution mode.

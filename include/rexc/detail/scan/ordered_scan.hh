@@ -59,6 +59,13 @@ struct OrderedScan {
     };
     for (int i = 0; i < int(p.code.size()); ++i)
       if (!visit(visit, i)) return false;
+    return build_starts(p);
+  }
+
+ private:
+  // Once first sets are known, byte and Unicode plans share the same
+  // construction of the start table.
+  bool build_starts(const Program& p) {
     auto head = p.code[p.entry];
     anchored = head.op == Op::begin && !head.a;
     int pc = p.entry;
@@ -113,6 +120,7 @@ struct OrderedScan {
     return !first[p.entry].empty;
   }
 
+ public:
   // A disjoint run must be followed by a member of its continuation
   // set. Only reject wholly ASCII blocks. A high byte needs scalar decoding.
   bool missing_continuation(View s) const {

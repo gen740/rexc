@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <bit>
+#include <optional>
 #include <type_traits>
 
 #include "../compiler/program.hh"
@@ -247,6 +248,41 @@ struct ByteMask {
     return i;
   }
 
+  constexpr size_t run_end(View s, size_t pos, size_t stop) const {
+#if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_AVX2) || \
+    defined(REXC_DETAIL_WASM)
+    if (!std::is_constant_evaluated()) {
+#ifdef REXC_DETAIL_NEON
+      while (stop - pos >= 64) {
+        const auto* p = s.data() + pos;
+        auto lo = vandq_u8(lanes(p), lanes(p + 16));
+        auto hi = vandq_u8(lanes(p + 32), lanes(p + 48));
+        if (!vminvq_u8(vandq_u8(lo, hi))) break;
+        pos += 64;
+      }
+#elif defined(REXC_DETAIL_AVX2)
+      // Test both packets before extracting the first rejected lane.
+      while (stop - pos >= 64) {
+        const auto* p = s.data() + pos;
+        auto first = mask(p);
+        auto second = mask(p + 32);
+        if (~(first & second))
+          return pos + (~first ? std::countr_one(first)
+                               : 32 + std::countr_one(second));
+        pos += 64;
+      }
+#endif
+      while (stop - pos >= 32) {
+        auto bits = mask(s.data() + pos);
+        if (~bits) return pos + std::countr_one(bits);
+        pos += 32;
+      }
+    }
+#endif
+    while (pos < stop && set.has(static_cast<unsigned char>(s[pos]))) ++pos;
+    return pos;
+  }
+
   static unsigned equal(const char* p, int key) {
 #ifdef REXC_DETAIL_NEON
     auto cmp = [&](const char* q) {
@@ -346,16 +382,9 @@ struct OptionalRun {
   constexpr View next(View s, size_t pos, const Bits& members,
                       size_t& resume) const {
     if (pos < resume || s.size() - pos < minimum) return s.substr(pos, 0);
-    size_t end = pos, stop = s.size();
+    size_t stop = s.size();
     if (maximum && stop - pos > maximum) stop = pos + maximum;
-    if (!std::is_constant_evaluated()) {
-      while (stop - end >= 32) {
-        auto mask = ByteMask{members}.mask(s.data() + end);
-        end += std::countr_one(mask);
-        if (~mask) break;
-      }
-    }
-    while (end < stop && members.has(static_cast<unsigned char>(s[end]))) ++end;
+    auto end = ByteMask{members}.run_end(s, pos, stop);
     if (end - pos >= minimum) return s.substr(pos, end - pos);
     resume = end + 1;
     return s.substr(pos, 0);

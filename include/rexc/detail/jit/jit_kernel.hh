@@ -17,26 +17,28 @@ using TargetCode = x86::LoopEmitter;
 
 // Bounded emitter for tagged scans and hot DFA cycles. The only input-dependent
 // operands are table offsets, byte constants and validated tag slots.
-struct Kernel : TargetCode {
+struct Kernel {
   using Fn = size_t (*)(const char*, size_t, const unsigned char*, size_t*);
   void* image = nullptr;
+  size_t bytes = 0;
   Kernel() = default;
   Kernel(const Kernel&) = delete;
   Kernel& operator=(const Kernel&) = delete;
 
   ~Kernel() {
 #ifdef REXC_DETAIL_NATIVE
-    if (image) pages::recycle(image, code.size());
+    if (image) pages::recycle(image, bytes);
 #endif
   }
 
-  bool publish() {
+  bool publish([[maybe_unused]] const TargetCode& code) {
 #ifdef REXC_DETAIL_NATIVE
-    if (image || failed || furthest >= code.size() || code.empty() ||
+    if (image || code.failed || code.furthest >= code.size() ||
         code.size() > pages::mapping_size)
       return false;
     bool failed = false;
     image = pages::publish(code.data(), code.size(), failed);
+    if (image) bytes = code.size();
     return image != nullptr;
 #else
     return false;

@@ -141,7 +141,7 @@ struct OnePass {
              unsigned char* offsets = nullptr) const {
     size_t tags[2 * Names::compact];
     if (native) {
-      if (!native->k(s, native->tables, tags)) return false;
+      if (!native->match(s, tags)) return false;
     } else {
       if constexpr (TaggedOutput)
         std::fill_n(tags, 2 * p.names.size(), View::npos);

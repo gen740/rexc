@@ -36,11 +36,11 @@ class TaggedDfa {
   using Groups = std::array<std::optional<std::string_view>, 9>;
 
   std::optional<Groups> match(std::string_view text) {
-    if (!code.match(text)) return {};
+    std::size_t tags[detail::inline_tags]{};
+    if (!code.match(text, tags)) return {};
     Groups result{};
     for (std::size_t i = 0; i < slots; ++i)
-      result[i] =
-          text.substr(code.tags[i * 2], code.tags[i * 2 + 1] - code.tags[i * 2]);
+      result[i] = text.substr(tags[i * 2], tags[i * 2 + 1] - tags[i * 2]);
     return result;
   }
 };

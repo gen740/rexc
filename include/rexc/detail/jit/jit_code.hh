@@ -2,6 +2,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <iterator>
+#include <memory>
 
 #include "../compiler/program.hh"
 
@@ -37,6 +38,31 @@ inline bool native_rows(const Program& p, unsigned (&ends)[256]) {
   for (auto dst : p.edges)
     if (dst >= states) return false;
   return true;
+}
+
+// The intervals in a native row are sorted by byte. Start at the
+// nearer end of a self-loop to reduce comparisons on repeated visits.
+// Either order tests the same boundaries and shares adjacent targets.
+template <class Compare>
+unsigned native_transitions(const std::uint16_t* row, int width, unsigned state,
+                            const unsigned* ends, Compare compare) {
+  int last = width - 1;
+  bool reverse = false;
+  for (int i = 0; i < width / 2; ++i) {
+    if (row[i] == state) break;
+    if (row[last - i] == state) {
+      reverse = true;
+      break;
+    }
+  }
+  if (reverse) {
+    for (int j = last; j > 0; --j)
+      if (row[j] != row[j - 1]) compare(ends[j - 1], true, row[j]);
+    return row[0];
+  }
+  for (int j = 0; j < last; ++j)
+    if (row[j] != row[j + 1]) compare(ends[j], false, row[j]);
+  return row[last];
 }
 
 // A fixed-width path needs one length guard, not a DFA row per byte.
@@ -83,33 +109,65 @@ struct KernelCode {
   enum Condition { equal, different, exhausted, below };
 
   static constexpr size_t max_bytes = 16384;
-  std::vector<unsigned char> code;
+  static constexpr size_t inline_bytes = 2048;
+
+  KernelCode() = default;
+  KernelCode(const KernelCode&) = delete;
+  KernelCode& operator=(const KernelCode&) = delete;
+
+  size_t size() const { return used; }
+
+  const unsigned char* data() const { return bytes; }
+
+  unsigned char* data() { return bytes; }
+
   size_t furthest = 0;
   bool failed = false;
 
   bool patchable(size_t at, size_t target) {
-    if (failed || at > code.size() || code.size() - at < 4 ||
-        target > code.size())
+    if (failed || at > size() || size() - at < 4 || target > size())
       return false;
     if (target > furthest) furthest = target;
     return true;
   }
 
   void emit(std::initializer_list<unsigned char> x) {
-    if (failed || code.size() > max_bytes ||
-        x.size() > max_bytes - code.size()) {
-      failed = true;
-      return;
-    }
-    code.insert(code.end(), x);
+    append(x.begin(), x.size());
   }
 
-  void word(std::uint32_t v) {
-    if (failed || code.size() > max_bytes - 4) {
+  void words(std::initializer_list<std::uint32_t> values) {
+    // Both native targets use little-endian words.
+    append(values.begin(), values.size() * sizeof(std::uint32_t));
+  }
+
+  void word(std::uint32_t v) { words({v}); }
+
+ protected:
+  bool append(const void* src, size_t n) {
+    if (failed || n > max_bytes - used) {
       failed = true;
-      return;
+      return false;
     }
-    for (int i = 0; i < 4; ++i) code.push_back((v >> (8 * i)) & 255);
+    if (!n) return true;
+    if (used + n > capacity) grow();
+    std::memcpy(bytes + used, src, n);
+    used += n;
+    return true;
+  }
+
+ private:
+  // Assembly is temporary. Small kernels stay on the stack. Larger ones
+  // grow once, preserving the byte offsets of all pending branches.
+  unsigned char local[inline_bytes];
+  std::unique_ptr<unsigned char[]> spill;
+  unsigned char* bytes = local;
+  size_t used = 0, capacity = inline_bytes;
+
+  [[gnu::noinline]] void grow() {
+    spill = std::make_unique_for_overwrite<unsigned char[]>(max_bytes);
+    std::memcpy(spill.get(), local, used);
+    bytes = spill.get();
+    capacity = max_bytes;
   }
 };
 

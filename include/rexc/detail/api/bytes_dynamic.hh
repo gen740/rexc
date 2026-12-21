@@ -177,7 +177,7 @@ class Regex {
                                size_t start) const;
   bool probe_general(detail::View text) const;
   Match window_match(detail::View text, detail::Mode mode, size_t start) const;
-  Match chain_match(detail::View text) const;
+  Match chain_match(detail::View text, bool full = false) const;
   enum class Output { span, captures };
   template <Output output>
   using ResultFor =
@@ -185,8 +185,8 @@ class Regex {
   template <Output output, class Trace = detail::IgnoreRoute>
   auto dispatch(std::string_view text, std::size_t start, Captures* caps,
                 Trace trace = {}) const -> ResultFor<output>;
-  template <class Trace = detail::IgnoreRoute>
-  Match run(std::string_view, detail::Mode, std::size_t, Captures* = nullptr,
+  template <detail::Mode entry, class Trace = detail::IgnoreRoute>
+  Match run(std::string_view, std::size_t start = 0, Captures* = nullptr,
             Trace trace = {}) const;
 };
 
@@ -240,11 +240,13 @@ inline detail::Capture Match::operator[](std::string_view name) const {
 }
 
 inline Match Regex::match(std::string_view text) const {
-  return run(text, detail::Mode::full, 0);
+  if (data->chain) return chain_match(text, true);
+  return run<detail::Mode::full>(text);
 }
 
 inline Match Regex::prefix(std::string_view text) const {
-  return run(text, detail::Mode::prefix, 0);
+  if (data->chain) return chain_match(text);
+  return run<detail::Mode::prefix>(text);
 }
 
 template <Regex::Output output, class Trace>
@@ -332,9 +334,9 @@ inline auto Regex::dispatch(std::string_view text, std::size_t start,
       return window_match(text, detail::Mode::search, start).whole();
   }
   if constexpr (output == Output::span)
-    return run(text, detail::Mode::search, start, caps, trace).whole();
+    return run<detail::Mode::search>(text, start, caps, trace).whole();
   else
-    return run(text, detail::Mode::search, start, caps, trace);
+    return run<detail::Mode::search>(text, start, caps, trace);
 }
 
 inline Match Regex::search(std::string_view text, std::size_t start) const {
@@ -519,8 +521,7 @@ inline std::optional<std::size_t> Regex::bulk_count(
       data->program.code[data->program.entry].op != detail::Op::begin &&
       data->large->counter.reused()) {
     if (auto n = data->large->counter.count(
-            data->program, text,
-            [&](int id, int c) { return data->program.sets[id].has(c); }))
+            data->program, text, detail::CountDfa::byte_sets(data->program)))
       return n;
   }
   // Bound repeated lookahead. An exhausted ordered search leaves no
@@ -1215,13 +1216,13 @@ inline std::size_t Regex::capture_count() const {
 }
 
 inline std::size_t Regex::code_size() const {
-  return (data->chain && data->chain->native ? data->chain->native->k.code.size()
+  return (data->chain && data->chain->native ? data->chain->native->k.bytes
                                              : 0) +
          data->native_size() + (data->hot ? data->hot->bytes.load() : 0) +
          (data->one_pass && data->one_pass->native
-              ? data->one_pass->native->k.code.size()
+              ? data->one_pass->native->k.bytes
               : 0) +
-         (data->tagged ? data->tagged->k.code.size() : 0);
+         (data->tagged ? data->tagged->k.bytes : 0);
 }
 
 inline JitStatus Regex::jit_status() const {
@@ -1230,6 +1231,9 @@ inline JitStatus Regex::jit_status() const {
 }
 
 inline bool Regex::test(std::string_view s) const {
+  if (data->chain)
+    return s.size() >= data->program.min_bytes &&
+           data->chain->match(s, 0, nullptr, true);
   if (!data->direct.length && data->direct.active && !data->direct.run)
     return s.empty();
   if (data->run_max) return bool(data->counted(s, detail::Mode::full, 0));
@@ -1256,12 +1260,6 @@ inline bool Regex::test(std::string_view s) const {
     return hit.has_value();
   }
   if (data->complete_scan()) return data->anchored_scan(s, true).has_value();
-  if (data->chain &&
-      data->routes.range_start == detail::EntryPlan::RangeStart::fixed_boundary)
-    return s.size() == data->program.min_bytes &&
-           data->chain->match(s, 0, nullptr);
-  if (data->chain && data->chain->native)
-    return data->chain->match(s, 0, nullptr, true);
   if (data->direct.active) return data->direct.test(s);
   if (data->one_pass && data->one_pass->anchored && !data->one_pass->speculative)
     return data->one_pass->match<false>(data->program, s, nullptr);
@@ -1281,7 +1279,7 @@ inline bool Regex::test(std::string_view s) const {
     return bool(data->alternatives().anchored(s, true));
   if (auto choice = data->engine.get<detail::ChoiceWindow>())
     return choice->anchored(s, true, nullptr);
-  if (data->large) return bool(run(s, detail::Mode::full, 0));
+  if (data->large) return bool(run<detail::Mode::full>(s));
   const auto& p = data->engine.full_program(data->program);
   if (p.rows.empty()) return detail::test_threads(data->program, s);
   return detail::test(p, s);
@@ -1310,17 +1308,20 @@ inline Match Regex::window_match(detail::View text, detail::Mode mode,
   return m;
 }
 
-inline Match Regex::chain_match(detail::View text) const {
+inline Match Regex::chain_match(detail::View text, bool full) const {
   Match m;
-  if (data->chain->match(text, data->program.names.size(), m.small.data()) &&
+  if (text.size() >= data->program.min_bytes &&
+      data->chain->match(text, data->program.names.size(), m.small.data(),
+                         full) &&
       !data->group_names.empty())
     m.owner = data;
   return m;
 }
 
-template <class Trace>
-inline Match Regex::run(std::string_view s, detail::Mode mode, std::size_t start,
-                        Captures* caps, Trace trace) const {
+template <detail::Mode entry, class Trace>
+inline Match Regex::run(std::string_view s, std::size_t start, Captures* caps,
+                        Trace trace) const {
+  auto mode = entry;
   Match m;
   const auto& p = data->program;
   if (data->run_max) {
@@ -1351,17 +1352,6 @@ inline Match Regex::run(std::string_view s, detail::Mode mode, std::size_t start
     trace("cycle captures");
     data->literal_cycle->tags.apply(s, n, m.small.data());
     if (!data->group_names.empty()) m.owner = data;
-    return m;
-  }
-  if (mode != detail::Mode::search && data->chain &&
-      data->routes.range_start == detail::EntryPlan::RangeStart::fixed_boundary)
-    return mode == detail::Mode::full && s.size() != p.min_bytes
-               ? Match{}
-               : chain_match(s);
-  if (mode != detail::Mode::search && data->chain && data->chain->native) {
-    if (data->chain->match(s, n, m.small.data(), mode == detail::Mode::full) &&
-        !data->group_names.empty())
-      m.owner = data;
     return m;
   }
   if (mode == detail::Mode::search) {

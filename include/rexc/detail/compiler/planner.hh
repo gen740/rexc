@@ -310,6 +310,11 @@ struct Planner {
       engine.set(std::make_unique<TokenDfa>(std::move(plan)));
   }
 
+  // Share one byte predicate type across all ordered planning sites.
+  void ordered(SearchEngine& engine, const Program& p) const {
+    ordered(engine, p, [&p](int id) { return p.sets[id]; });
+  }
+
   void ordered(SearchEngine& engine, const Program& p, auto ascii) const {
     OrderedScan plan;
     if (plan.build(p, ascii))

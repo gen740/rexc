@@ -8,13 +8,8 @@ namespace rexc::detail {
 // disjoint exit. Tags are written directly at the transition boundary.
 struct Tagged {
   Kernel k;
-
-  // Every referenced table is filled before its code is published.
-  // Leave unused slots untouched even under make_unique value initialization.
-  Tagged() {}
-
-  unsigned char tables[4096];
-  size_t tags[2 * Names::compact]{};
+  std::unique_ptr<unsigned char[]> storage;
+  const unsigned char* tables = nullptr;
 
   // Validate the chain before allocating the native code and class tables.
   static std::unique_ptr<Tagged> anchored(const Program& p, bool allow_prefix) {
@@ -61,37 +56,37 @@ struct Tagged {
   }
 
   bool build(const Program& p, bool prefix = false) {
-    if (!k.code.empty() || p.names.size() == 0 ||
-        p.names.size() > std::size(tags) / 2 || p.code.empty() ||
-        p.code.size() > limit)
+    if (k.image || p.names.size() == 0 || p.names.size() > inline_slots ||
+        p.code.empty() || p.code.size() > limit)
       return false;
     Sequence plan(p);
     return plan.valid && !plan.end_run.length && emit(p, prefix, false);
   }
 
-  bool match(View s) { return k(s, tables, tags); }
+  bool match(View s, size_t* tags) const { return k(s, tables, tags); }
 
  private:
   bool emit(const Program& p, bool prefix, bool anchored) {
-    // Literal and negated-literal predicates use immediate operands.
+    // Literals, negated literals and intervals use immediate operands.
     // Only more complex classes consume a table slot.
     int sets[16];
     int used = 0;
+    int packed = 0;
     // At most one input guard and one mismatch branch per byte.
     // Every patch offset is bounded by KernelCode::max_bytes.
     static_assert(KernelCode::max_bytes < UINT16_MAX);
     std::uint16_t failures[2 * limit];
     size_t count = 0;
-    k.code.reserve(32 * (p.code.size() + 1));
-    k.begin();
-    k.save(0);
+    TargetCode out;
+    out.begin();
+    out.save(0);
     unsigned checked = 0;
     for (int pc = p.entry; pc; pc = p.code[pc].b) {
       auto n = p.code[pc];
       if (anchored && (n.op == Op::begin || n.op == Op::end)) continue;
       if (n.op == Op::save) {
         if (!valid_tag(n.a, p.names.size())) return false;
-        k.save(n.a, anchored ? std::size(tags) : inline_tags);
+        out.save(n.a, anchored ? 2 * Names::compact : inline_tags);
         continue;
       }
       bool loop = n.op == Op::alt || n.op == Op::lazy;
@@ -101,60 +96,107 @@ struct Tagged {
       }
       if (n.op != Op::byte) return false;
       Interval set(p.sets[n.a]);
+      int table = 0, excluded = -1;
+      if (set.hi < 0) {
+        auto inverse = p.sets[n.a];
+        inverse.invert();
+        Interval complement(inverse);
+        if (complement.lo == complement.hi) {
+          excluded = complement.lo;
+        } else {
+          while (table < used && sets[table] != n.a) ++table;
+          if (table == used) {
+            if (size_t(used) >= std::size(sets)) return false;
+            sets[used++] = n.a;
+          }
+        }
+      }
+      // Only a back edge permits consuming a run. Vector blocks and
+      // their scalar tails stop before the same first non-member.
+      if (loop && n.b == pc) {
+        if (set.lo == set.hi) {
+          out.repeat_byte(static_cast<unsigned char>(set.lo), false);
+        } else if (set.hi > set.lo) {
+#if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_SSE2)
+          out.skip_range(set.lo, set.hi);
+#endif
+          out.repeat_range(set.lo, set.hi);
+        } else if (excluded >= 0) {
+          auto byte = static_cast<unsigned char>(excluded);
+#if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_AVX2)
+          out.skip_except(byte);
+#endif
+          out.repeat_byte(byte, true);
+        } else {
+#if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_AVX2)
+          packed = std::max(packed, table + 1);
+          out.skip_set(table);
+#endif
+          out.repeat_set(table);
+        }
+        continue;
+      }
       // Hoist the length check across consecutive mandatory bytes.
       size_t empty = 0;
       if (loop)
-        empty = k.end_check();
+        empty = out.end_check();
       else {
         if (!checked) {
           for (int i = pc; p.code[i].op == Op::byte; i = p.code[i].b) ++checked;
           failures[count++] = static_cast<std::uint16_t>(
-              checked == 1 ? k.end_check() : k.need(checked));
+              checked == 1 ? out.end_check() : out.need(checked));
         }
         --checked;
       }
-      auto top = k.code.size();
-      auto inverse = p.sets[n.a];
-      inverse.invert();
-      Interval excluded(inverse);
-      auto invert = excluded.lo == excluded.hi;
-      int table = 0;
-      int literal = invert ? excluded.lo : set.lo == set.hi ? set.lo : -1;
-      if (literal < 0) {
-        while (table < used && sets[table] != n.a) ++table;
-        if (table == used) {
-          if (size_t(used) >= std::size(sets)) return false;
-          sets[used++] = n.a;
-          p.sets[n.a].expand(tables + 256 * table);
-        }
-      }
-      auto condition = k.predicate(table, literal);
-      auto mismatch = k.branch(invert ? Kernel::equal : condition);
-      k.increment();
+      size_t mismatch;
+      if (set.lo == set.hi) {
+        mismatch = out.branch(out.predicate(0, set.lo));
+      } else if (set.hi > set.lo) {
+        mismatch = out.range_mismatch(set.lo, set.hi);
+      } else if (excluded >= 0) {
+        out.predicate(0, excluded);
+        mismatch = out.branch(TargetCode::equal);
+      } else
+        mismatch = out.branch(out.predicate(table));
+      out.increment();
       if (loop) {
-        if (n.b == pc) k.repeat(top);
-        k.patch(empty, k.code.size());
-        k.patch(mismatch, k.code.size());
+        out.patch(empty, out.size());
+        out.patch(mismatch, out.size());
       } else {
         failures[count++] = static_cast<std::uint16_t>(mismatch);
       }
     }
     if (prefix) {
-      k.save(1);
-      k.finish(1);
+      out.save(1);
+      out.finish(1);
     }
-    auto complete = prefix ? 0 : k.end_check();
-    for (size_t i = 0; i < count; ++i) k.patch(failures[i], k.code.size());
+    auto complete = prefix ? 0 : out.end_check();
+    for (size_t i = 0; i < count; ++i) out.patch(failures[i], out.size());
     // A failed search attempt reports how many bytes it consumed so the
     // caller can bound work across overlapping candidates.
-    if (prefix) k.save(1);
-    k.finish(0);
+    if (prefix) out.save(1);
+    out.finish(0);
     if (!prefix) {
-      k.patch(complete, k.code.size());
-      k.save(1);
-      k.finish(1);
+      out.patch(complete, out.size());
+      out.save(1);
+      out.finish(1);
     }
-    return k.publish();
+    // Only materialize the classes referenced by table loads. Kernels
+    // using immediate comparisons never dereference the table argument.
+    if (out.failed) return false;
+    if (used) {
+      // The table register points at scalar row zero. Vector lookups use
+      // negative offsets into the adjacent packed class bitsets.
+      static_assert(sizeof(Bits) == 32);
+      storage = std::make_unique_for_overwrite<unsigned char[]>(32 * packed +
+                                                                256 * used);
+      auto base = storage.get() + 32 * packed;
+      for (int i = 0; i < packed; ++i)
+        std::memcpy(base - 32 * (i + 1), p.sets[sets[i]].words, 32);
+      for (int i = 0; i < used; ++i) p.sets[sets[i]].expand(base + 256 * i);
+      tables = base;
+    }
+    return k.publish(out);
   }
 };
 

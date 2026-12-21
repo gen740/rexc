@@ -182,9 +182,8 @@ struct Compiled : Bounds {
       }
       return previous = plan.restart(program, text, start);
     };
-    return rows.count<query>(
-        program, text, [&](int id, int c) { return program.sets[id].has(c); },
-        pos, seek, plan.sparse(program));
+    return rows.count<query>(program, text, CountDfa::byte_sets(program), pos,
+                             seek, plan.sparse(program));
   }
 
   std::unique_ptr<OnePass> one_pass;
@@ -204,17 +203,21 @@ struct Compiled : Bounds {
       auto last = static_cast<unsigned char>(s[end - 1]);
       return members[last] != (end < s.size() &&
                                members[static_cast<unsigned char>(s[end])]) &&
-             fields.back().table[last];
+             fields.back().members.has(last);
     }
 
     // Tags belong to the invocation, so concurrent calls share only code.
     bool match(View s, size_t count, Capture* out, bool full = false) const {
-      if (!native) return CaptureChain::match(s, count, out);
+      if (!native) return CaptureChain::match(s, count, out, full);
       size_t tags[inline_tags];
-      if (!native->k(s, native->tables, tags) || (full && tags[1] != s.size()))
-        return false;
-      for (size_t i = 0; i < count; ++i)
-        out[i] = s.substr(tags[2 * i], tags[2 * i + 1] - tags[2 * i]);
+      if (!native->match(s, tags) || (full && tags[1] != s.size())) return false;
+      // Tagged::anchored proves that every capture lies on the main path.
+      // Its cursor only advances after a successful bounds check.
+      for (size_t i = 0; i < count; ++i) {
+        const auto begin = tags[2 * i], end = tags[2 * i + 1];
+        assert(begin <= end && end <= s.size());
+        out[i] = View(s.data() + begin, end - begin);
+      }
       return true;
     }
   };
@@ -547,7 +550,7 @@ struct Compiled : Bounds {
         start = sequence.locate(program, s, start);
         if (start == View::npos) return true;
       }
-      if (tagged->k(s.substr(start), tagged->tables, tags)) {
+      if (tagged->match(s.substr(start), tags)) {
         if (mode == Mode::full && tags[1] != s.size()) return true;
         for (size_t i = 0; i < (Groups ? program.names.size() : 1); ++i)
           out[i] = s.substr(start + tags[2 * i], tags[2 * i + 1] - tags[2 * i]);
@@ -853,12 +856,10 @@ struct Compiled : Bounds {
       defer_native(native_enabled);
       return;
     }
-#ifdef REXC_DETAIL_NATIVE
-    if (native_enabled && plan_anchored(parser.p)) {
+    if (parser.has_anchor && plan_anchored(parser.p, native_enabled)) {
       program = std::move(parser.p);
       return;
     }
-#endif
     // Wide anchored captures cannot use the inline chain. If lookahead
     // proves every choice, the one-pass machine is a complete verifier.
     // Avoid building a second, untagged automaton for the same language.
@@ -928,7 +929,7 @@ struct Compiled : Bounds {
         program = std::move(parser.p);
         separator = candidate;
         prefilter.build(program);
-        planner.ordered(engine, program, [&](int id) { return program.sets[id]; });
+        planner.ordered(engine, program);
         if (engine.empty()) engine.defer();
         defer_native(native_enabled);
         return;
@@ -942,14 +943,14 @@ struct Compiled : Bounds {
       return;
     }
     if (engine.empty() && planner.prefer_ordered(parser.has_boundary))
-      planner.ordered(engine, graph, [&](int id) { return graph.sets[id]; });
+      planner.ordered(engine, graph);
     // A captured run before a word assertion may be empty. Once the
     // mandatory word has been found, keep the registers of the ordered
     // walker instead of materializing the full Thompson frontier.
     if (engine.empty() && facts.compact && facts.captured &&
         parser.has_boundary && graph.min_bytes &&
         Delimited::star(graph, facts.entry) >= 0)
-      planner.ordered(engine, graph, [&](int id) { return graph.sets[id]; });
+      planner.ordered(engine, graph);
 #ifdef REXC_DETAIL_NATIVE
     // A bounded whole match can reject impossible widths immediately.
     // For lazy cycles, retain the DFA while all possible split paths
@@ -1056,15 +1057,6 @@ struct Compiled : Bounds {
       if (plan.build(program, true, native_enabled))
         one_pass = std::make_unique<OnePass>(std::move(plan));
     }
-    if ((!one_pass || !one_pass->native) && program.names.size() > 1 &&
-        program.names.size() <= inline_slots) {
-      auto first = program.code[program.entry];
-      if (first.op == Op::begin) {
-        AnchoredChain plan;
-        if (plan.build(program))
-          chain = std::make_unique<AnchoredChain>(std::move(plan));
-      }
-    }
     planner.select(
         engine, program, boundary, [&](int id) { return program.sets[id]; },
         [&]() -> const auto& { return program.sets; }, false);
@@ -1085,8 +1077,7 @@ struct Compiled : Bounds {
     }
     if (!engine.empty() || one_pass) return;
     auto order = planner.extraction(program, prefilter);
-    if (order == Planner::Ordered::first)
-      planner.ordered(engine, program, [&](int id) { return program.sets[id]; });
+    if (order == Planner::Ordered::first) planner.ordered(engine, program);
     if (!chunks && program.min_bytes && !program.straight && engine.empty() &&
         !prefilter.prefix && !universal &&
         (prefix_pair || planner.bidirectional(program))) {
@@ -1106,7 +1097,7 @@ struct Compiled : Bounds {
       }
     }
     if (engine.empty() && order == Planner::Ordered::fallback)
-      planner.ordered(engine, program, [&](int id) { return program.sets[id]; });
+      planner.ordered(engine, program);
   }
 
   void select_class(ScanKind kind, const Bits& set) {
@@ -1246,8 +1237,7 @@ struct Compiled : Bounds {
   }
 
   // A complete word delimited by two boundaries identifies its winning
-  // branch by length. An anchored chain can test the boundary at a fixed
-  // offset. Neither search needs to determinize the capture graph.
+  // branch by length without determinizing the capture graph.
   [[gnu::noinline]] bool plan_boundary(const Program& p) {
     auto head = p.code[p.entry];
     // A complete word scan proves both endpoints directly. Recognize it
@@ -1261,27 +1251,23 @@ struct Compiled : Bounds {
       word_choices = std::make_unique<WordChoices>(words);
       return true;
     }
-    if (head.op != Op::begin) return false;
-    AnchoredChain plan;
-    if (!plan.build(p) || !plan.boundary || plan.optional != View::npos ||
-        std::any_of(plan.fields.begin(), plan.fields.end(),
-                    [](const auto& f) { return f.loop; }))
-      return false;
-    chain = std::make_unique<AnchoredChain>(std::move(plan));
-    return true;
+    return false;
   }
 
-#ifdef REXC_DETAIL_NATIVE
-  // The tagged kernel handles both prefix and full matches, so we
-  // can omit the fallback DFA and field tables when it succeeds.
-  [[gnu::noinline]] bool plan_anchored(const Program& p) {
+  // An anchored chain answers every query at position zero. Build only
+  // one verifier and skip subset construction for both implementations.
+  [[gnu::noinline]] bool plan_anchored(const Program& p, bool native_enabled) {
     if (!p.min_bytes || p.names.size() <= 1 || p.names.size() > inline_slots ||
         p.code.size() > limit || p.code[p.entry].op != Op::begin)
       return false;
-    auto kernel = Tagged::anchored(p, true);
-    if (!kernel) return false;
-    chain = std::make_unique<AnchoredChain>();
-    chain->native = std::move(kernel);
+    AnchoredChain plan;
+#ifdef REXC_DETAIL_NATIVE
+    if (native_enabled) plan.native = Tagged::anchored(p, true);
+#else
+    (void)native_enabled;
+#endif
+    if (!plan.native && !plan.build(p)) return false;
+    chain = std::make_unique<AnchoredChain>(std::move(plan));
     anchored_width = p.min_bytes;
     auto head = p.code[p.code[p.entry].b];
     if (head.op == Op::byte) {
@@ -1290,7 +1276,6 @@ struct Compiled : Bounds {
     }
     return true;
   }
-#endif
 
   void plan_native() {
 #ifdef REXC_DETAIL_NATIVE

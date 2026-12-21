@@ -144,6 +144,52 @@ void check(View pattern, const auto& inputs) {
 
 int main() {
   using namespace std::literals;
+  // A chain may stop before the end only for prefix and search. Compare
+  // every capture with the ordered threads, including absent optional
+  // fields, empty spans and ambiguous exits that need the fallback.
+  for (auto pattern :
+       {R"(^(?<key>[a-z]+):(?<value>[0-9]*))", R"(^([a-z]+):([0-9]+)$)",
+        R"(^((a*)b+)(c*))", R"(^([a-z]+)(?::([0-9]+))?$)",
+        R"(^([a-z]+):([0-9]{2})\b)", R"(^([a-z]+)(bc))", R"(^([a-z]+?)(b+))",
+        R"(^([^:]+):([^\x00]*))"}) {
+    check(pattern, std::array{""sv, "a"sv, "a:"sv, "a:0"sv, "a:42"sv, "a:42."sv,
+                              "a:42b"sv, "a:42\n"sv, "a::"sv, "abc"sv,
+                              "aabbccc!"sv, "a:4\0b"sv, "a:42:7"sv});
+  }
+  for (auto pattern : {R"(^([a-z]+):([0-9]+)$)", R"(^([a-z]+):([0-9]*))"}) {
+    Compiled portable(pattern, false);
+    assert(portable.chain && !portable.chain->native);
+    assert(portable.program.rows.empty() && portable.program.edges.empty());
+    assert(!portable.one_pass && !portable.large);
+  }
+  // A fixed prefix may end exactly at the first capture cut. Nested
+  // captures and optional fields must keep their own offsets.
+  for (int width : {15, 16, 17, 23, 31, 32, 33}) {
+    auto pattern = "^(([A-Z]{" + std::to_string(width) +
+                   R"(})-[0-9]{2}):([a-z]+)(?:/([^\x00]+))?$)";
+    auto good = std::string(width, 'Q') + "-04:field";
+    std::vector<std::string> subjects = {good, good + "/value", good + "/",
+                                         good.substr(1), good + "/a\0b"s};
+    for (int i = 0; i < width; ++i) {
+      auto bad = good;
+      bad[i] = i % 2 ? '@' : '[';
+      subjects.push_back(bad);
+    }
+    check(pattern, subjects);
+  }
+  for (auto pattern : {R"(^([0-9]{4}-[A-Z]{8}:[\x80-\xff]{5})([a-z]+))",
+                       R"(^([0-9]{4}-[A-Z]{8}:[\x80-\xff]{5})([a-z]+)$)"}) {
+    auto token = "0102-ABCDEFGH:" + std::string(5, '\xff') + "abc";
+    check(pattern, std::array{token, token + "?", token.substr(1),
+                              token.substr(0, 15) + " " + token.substr(16)});
+  }
+  // x86 length guards switch from sign-extended imm8 to imm32 at 128.
+  for (auto width : {126, 127, 128, 129}) {
+    auto pattern = "^([a-z]{" + std::to_string(width) + "})([0-9]+)$";
+    auto field = std::string(width, 'a');
+    check(pattern, std::array{field.substr(1), field, field + "3", field + "a3",
+                              field + "31!"});
+  }
   // Unequal literal arms can skip lowering. Search keeps source order
   // while a full match must still consider a longer second alternative.
   for (auto pattern : {"ab|abcd", "abcd|ab", "(?:ab)|abcd", "a|abcd", "abc|def",
@@ -675,6 +721,33 @@ int main() {
     check(pattern,
           std::array{field, field + "!", gap + field + "\xc1",
                      gap + field + "\xff", field + "!" + gap + field + "!"});
+  }
+
+#ifdef REXC_DETAIL_AVX2
+  // Pair lookahead can cross the last aligned block. A later hit in a
+  // lower lane must not win when the eight masks are combined.
+  alignas(32) char storage[608];
+  for (size_t offset = 0; offset < 32; ++offset) {
+    auto p = storage + offset;
+    for (size_t pos : {0, 31, 32, 127, 255, 256, 511, 543}) {
+      std::fill_n(p, 576, '.');
+      for (size_t j = 2; j < pos; j += 32) p[j] = 'Z';
+      p[pos] = p[560] = 'Z';
+      p[pos + 1] = p[pos + 2] = p[561] = p[562] = 'Q';
+      auto verify = [&](auto scan, size_t gap) {
+        assert(scan({p, pos + gap}, 'Z', 'Q') == View::npos);
+        assert(scan({p, pos + gap + 1}, 'Z', 'Q') == pos);
+        assert(scan({p, 576}, 'Z', 'Q') == pos);
+      };
+      verify(Filter::sparse_pair<1>, 1);
+      verify(Filter::sparse_pair<2>, 2);
+    }
+  }
+#endif
+  {
+    std::string text(8192, '.');
+    for (size_t i = 1024; i < text.size(); i += 64) text[i] = 'Z';
+    check("ZQZQZQZQZQ", std::array{text, text + "ZQZQZQZQZQ"});
   }
 
   // A dense header can precede pages of sparse text. Search and

@@ -220,6 +220,18 @@ struct ScalarWords {
     }
     if (!skip && count >= minimum) emit(start, pos - start);
   }
+
+  detail::Capture next(View s, size_t pos, bool at_boundary = false) const {
+    detail::Capture hit;
+    each(
+        s, pos,
+        [&](size_t at, size_t len) {
+          hit = s.substr(at, len);
+          return true;
+        },
+        at_boundary);
+    return hit;
+  }
 };
 
 // With positive boundaries and a predicate contained in Word, only

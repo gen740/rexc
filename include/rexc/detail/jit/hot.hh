@@ -2,8 +2,8 @@
 #include <atomic>
 #include <memory>
 
-#include "jit_kernel.hh"
 #include "../engine/lazy.hh"
+#include "jit_kernel.hh"
 
 namespace rexc::detail {
 
@@ -17,26 +17,39 @@ struct HotLoops {
 
     void build(const Program& p, const unsigned char* classes, unsigned length) {
       if (!length || length > std::size(members)) return;
-      kernel.begin();
-      auto top = kernel.code.size();
-      size_t exits[5];
-      exits[0] = length == 1 ? kernel.end_check() : kernel.need(length);
-      auto first = kernel.code.size();
+      TargetCode out;
+      out.begin();
+      int literal[4];
       for (unsigned j = 0; j < length; ++j) {
-        int singleton = -1;
+        int lo = -1, count = 0;
+        [[maybe_unused]] int hi = -1;
         for (int i = 0; i < 256; ++i) {
           bool member = p.classes[i] == classes[j];
           members[j][i] = member;
-          if (member) singleton = singleton == -1 ? i : -2;
+          if (!member) continue;
+          if (!count) lo = i;
+          hi = i;
+          ++count;
         }
-        exits[1 + j] = kernel.branch(kernel.predicate(j, singleton));
-        kernel.increment();
+        literal[j] = count == 1 ? lo : -1;
+#if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_SSE2)
+        // Only a single-class cycle may skip a block of equal predicates.
+        if (length == 1 && count > 1 && hi - lo + 1 == count)
+          out.skip_range(lo, hi);
+#endif
       }
-      kernel.repeat(length == 1 ? first : top);
-      for (unsigned j = 0; j <= length; ++j)
-        kernel.patch(exits[j], kernel.code.size());
-      kernel.finish();
-      kernel.publish();
+      auto top = out.size();
+      size_t exits[5];
+      exits[0] = length == 1 ? out.end_check() : out.need(length);
+      auto first = out.size();
+      for (unsigned j = 0; j < length; ++j) {
+        exits[1 + j] = out.branch(out.predicate(j, literal[j]));
+        out.increment();
+      }
+      out.repeat(length == 1 ? first : top);
+      for (unsigned j = 0; j <= length; ++j) out.patch(exits[j], out.size());
+      out.finish();
+      kernel.publish(out);
     }
   };
 
@@ -65,7 +78,7 @@ struct HotLoops {
         // Publish a failed attempt too, to avoid retrying a denied mapping.
         if (slot.compare_exchange_strong(entry, fresh.get())) {
           entry = fresh.release();
-          if (entry->kernel.image) bytes.fetch_add(entry->kernel.code.size());
+          if (entry->kernel.image) bytes.fetch_add(entry->kernel.bytes);
         }
       } catch (const std::bad_alloc&) {
         return 0;

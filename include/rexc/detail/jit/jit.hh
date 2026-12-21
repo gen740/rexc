@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cstring>
 #include <memory>
 #include <type_traits>
@@ -84,35 +85,61 @@ struct Slab {
 
   size_t rounded(size_t bytes) const { return (bytes + unit - 1) / unit * unit; }
 
+  // Intersect [first, end) with the bitmap word containing first.
+  // Both shifts stay in [0,63], including a full 64-slot allocation.
+  static std::uint64_t mask(size_t first, size_t end) {
+    constexpr auto all = ~std::uint64_t{0};
+    auto last = std::min(end - first, 64 - first % 64);
+    return (all >> (64 - last)) << (first % 64);
+  }
+
+  void mark(size_t first, size_t end, bool taken) {
+    for (auto i = first; i < end; i = (i / 64 + 1) * 64) {
+      auto bits = mask(i, end);
+      if (taken)
+        occupied[i / 64] |= bits;
+      else
+        occupied[i / 64] &= ~bits;
+    }
+  }
+
   unsigned char* acquire(size_t bytes) {
+    if (!bytes || bytes > mapping_size) return nullptr;
     Guard lock(busy);
     if (!base && !open()) return nullptr;
     const auto count = rounded(bytes) / unit, end = slab_size / unit;
-    // Next fit with wraparound. Never span the end of the mapping.
-    size_t run = 0;
-    for (size_t k = 0; k < end + count - 1; ++k) {
-      auto i = (hint + k) % end;
-      if (!i) run = 0;
-      if (occupied[i / 64] & (std::uint64_t{1} << (i % 64))) {
-        run = 0;
-        continue;
-      }
-      if (++run == count) {
-        auto first = i + 1 - count;
-        for (auto j = first; j <= i; ++j)
-          occupied[j / 64] |= std::uint64_t{1} << (j % 64);
-        hint = (i + 1) % end;
+    // Most images occupy a fraction of one bitmap word. On a collision,
+    // every start through the last occupied bit in the window also fails.
+    auto find = [&](size_t first, size_t stop) -> unsigned char* {
+      while (first < stop) {
+        auto last = first + count;
+        auto i = first;
+        while (i < last) {
+          auto used = occupied[i / 64] & mask(i, last);
+          if (used) {
+            first = i / 64 * 64 + std::bit_width(used);
+            break;
+          }
+          i = (i / 64 + 1) * 64;
+        }
+        if (i < last) continue;
+        mark(first, last, true);
+        hint = last == end ? 0 : last;
         return base + first * unit;
       }
-    }
-    return nullptr;
+      return nullptr;
+    };
+    // Only the start wraps. A free region may straddle the hint but
+    // must never span the end of the mapping.
+    const auto stop = end - count + 1;
+    if (auto* image = find(hint, stop)) return image;
+    return find(0, std::min(hint, stop));
   }
 
   void recycle(void* ptr, size_t bytes) {
     Guard lock(busy);
     auto first = size_t(static_cast<unsigned char*>(ptr) - base) / unit;
-    for (auto i = first; i < first + rounded(bytes) / unit; ++i)
-      occupied[i / 64] &= ~(std::uint64_t{1} << (i % 64));
+    mark(first, first + rounded(bytes) / unit, false);
     hint = first;
   }
 };

@@ -253,10 +253,7 @@ class Regex {
     if (p.names.captures()) m.plan = plan;
     if (mode == Mode::search && plan->words.minimum) {
       trace("word runs");
-      plan->words.each(s, pos, [&](size_t at, size_t len) {
-        m.small[0] = s.substr(at, len);
-        return true;
-      });
+      m.small[0] = plan->words.next(s, pos);
       return m;
     }
     if (mode == Mode::search && plan->choices) {
@@ -366,12 +363,8 @@ class Regex {
     if (plan->byte_plan) return plan->byte_plan->contains(s);
     if (!plan->possible(s)) return false;
     if (plan->whole_run() || plan->gap) return test(s);
-    if (plan->words.minimum) {
-      if (!plan->words.possible_run(s)) return false;
-      bool found = false;
-      plan->words.each(s, 0, [&](size_t, size_t) { return found = true; });
-      return found;
-    }
+    if (plan->words.minimum)
+      return plan->words.possible_run(s) && plan->words.next(s, 0).has_value();
     auto pos = plan->start_offset(s, 0);
     if (pos > s.size() || (plan->anchored && pos)) return false;
     if (plan->lines.set >= 0) return bool(plan->search_line(s, pos));
@@ -509,14 +502,7 @@ inline void Regex::advance(View s, size_t pos, Match& current,
   if (p.words.minimum && p.words.minimum < 8) {
     // A previous whole word ended at a proven scalar and word boundary.
     // Keep the match and its plan alive across subsequent words.
-    current.small[0].reset();
-    p.words.each(
-        s, pos,
-        [&](size_t at, size_t length) {
-          current.small[0] = s.substr(at, length);
-          return true;
-        },
-        true);
+    current.small[0] = p.words.next(s, pos, true);
     return;
   }
   if (p.byte_plan) {
@@ -654,9 +640,8 @@ inline std::optional<size_t> Regex::bulk_count(View input) const {
       if (c < 0) return {};
       symbols[count++] = char(single.ids[c]);
     }
-    return single.counter.count(
-        p.program, View(symbols, count),
-        [&](int id, int c) { return single.classes[c].bits & (1u << id); });
+    return single.counter.count(p.program, View(symbols, count),
+                                single.accepts());
   }
   // On ASCII input scalar boundaries and word assertions coincide with
   // byte semantics. Never share these transitions with encoded scalar IDs.
@@ -679,8 +664,7 @@ inline std::optional<size_t> Regex::bulk_count(View input) const {
   if (singles->all_single(input)) return input.size();
 #endif
   return singles->counter.count_symbols(
-      p.program, input.size(),
-      [&](int id, int c) { return singles->classes[c].bits & (1u << id); },
+      p.program, input.size(), singles->accepts(),
       [&](size_t& at) {
         int c = utf8::impl::scalar(input, at);
         return c < 0 ? -1 : int(singles->ids[c]);
