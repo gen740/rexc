@@ -198,7 +198,7 @@ the four runtime CSVs and generate the interactive round details.
 The report always ranks all 310 workloads.
 The dynamic byte and Unicode adapters use `find_all(text).count()` for
 match counts. Span lengths and capture counts use ordinary `find_all`
-iteration. The December 20, 2026 (UTC) runtime results use the public API
+iteration. The December 21, 2026 (UTC) runtime results use the public API
 and split grep input into lines for all engines. They cover all 310
 searches and compilations on both CPUs. The extra combined regex-redux
 timing comes from the same schedule.

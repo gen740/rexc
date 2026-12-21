@@ -97,22 +97,22 @@ Select a row to see its pattern, expected counts and failures.
 | Runtime | [Warm search](benchmarks/full.html#scan) | [Pattern and JIT setup](benchmarks/full.html#compile) |
 | Static | [Precompiled search](benchmarks/full.html#search) | [Compiler CPU time](benchmarks/full.html#build) |
 
-On December 20, 2026 (UTC), rexc validated all 310 workloads on both CPUs.
-The runtime adapters used the public APIs. All engines split grep inputs
-into lines. We reran the full ARM64 suite under lower system load and kept
-the original Intel run. Both used the same schedule.
+On December 21, 2026 (UTC), rexc validated all 310 workloads on both CPUs.
+Both runs used the same headers, public APIs and schedule. All engines
+split grep inputs into lines.
 
 | CPU | Search wins | Compile wins |
 | --- | ---: | ---: |
 | Apple M3 Max | 310 / 310 | 309 / 310 |
-| Intel Core i9-9880H | 310 / 310 | 310 / 310 |
+| Intel Core i9-9880H | 307 / 310 | 310 / 310 |
 
-Every runtime result had at least one validated competitor. The only ARM64
-loss was `curated/11-unstructured-to-json/compile`. The median was 10.792 µs
-for rexc and 10.750 µs for PCRE2-JIT.
+PCRE2-JIT led on ARM64 when compiling `hyperscan/fixed-length-words-som`.
+On Intel, PCRE2-JIT led the `long-russian` and `compile-context` searches,
+and Rust regex led `the-upper`. Timing varied across rounds. The table
+keeps the original seven samples for every successful result.
 
-The [fast path review](benchmarks/paths.html) compares the measured build with
-the subsequent cleanup and includes 116 additional ARM64 workloads.
+The [fast path review](benchmarks/paths.html) covers an earlier revision
+and includes 116 additional ARM64 workloads.
 
 The [seven-round report](https://gen740.github.io/rexc/benchmarks/rounds.html)
 shows execution order and sample variation. Intel ran on logical CPU 2 with
