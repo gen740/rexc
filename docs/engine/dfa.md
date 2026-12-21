@@ -101,15 +101,19 @@ minimum width. Context-dependent assertions keep the original input and
 matcher. A plain start assertion reachable only after consuming a byte is
 a dead path.
 
-For eligible assertion-free programs with no user captures, the byte engine
-defers construction of the two search automata until the first search.
-A once flag publishes the plan to all readers. The cold search pays for
-this setup and for populating any previously unseen transitions.
+For eligible assertion-free programs, the first span search initializes
+the forward DFA. A once flag publishes it to all readers. Reverse traversal
+is initialized only when needed. Captures can use a separate one-pass
+extractor prepared at compile time, so a full match can skip the search
+tables entirely. The first search pays for setup and new transitions.
 
 For large graphs with boundary assertions and a reusable entry closure,
 [frontier filtering](../../include/rexc/detail/engine/frontier.hh) can accelerate
 iteration. Each iterator owns its transition cache. A state records
 the active program counters and the preceding word or newline context.
+The hot loop reads a 512-byte row of 256 transitions. Active instruction
+lists live separately. Row zero always leads to a cache miss, so an
+uncached state can use the same lookup without losing its active list.
 A transition that kills every older path advances the earliest possible
 start. On possible acceptance, the ordered verifier resumes at that start
 on the original input. At most 32,766 states and 1,048,576 frontier entries

@@ -52,11 +52,21 @@ struct Bits {
     for (auto& w : words) w = ~w;
   }
 
-  // Expand one word at a time so vectorization needs no indexed loads.
+  // Each byte selects eight consecutive membership flags.
+  static constexpr auto unpack = [] {
+    std::array<std::array<unsigned char, 8>, 256> rows{};
+    for (unsigned i = 0; i < rows.size(); ++i)
+      for (unsigned j = 0; j < 8; ++j) rows[i][j] = (i >> j) & 1;
+    return rows;
+  }();
+
   constexpr void expand(unsigned char* table) const {
     for (int i = 0; i < 4; ++i) {
       auto bits = words[i];
-      for (int j = 0; j < 64; ++j) table[64 * i + j] = (bits >> j) & 1;
+      for (int j = 0; j < 64; j += 8) {
+        auto& row = unpack[(bits >> j) & 255];
+        std::copy_n(row.data(), 8, table + 64 * i + j);
+      }
     }
   }
 

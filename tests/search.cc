@@ -542,16 +542,20 @@ void interval_search() {
 // failed captures, lazy splits, nullable loops and budget exhaustion.
 void short_subjects() {
   // Compare disjoint repeated fields, including failed records, against
-  // the unoptimized ordered closure. Vary the maximum and trailing field.
+  // the unoptimized ordered closure. Cover both contiguous and disjoint
+  // sets of leading bytes, including starts beyond the first SIMD packet.
   for (auto pattern :
-       {R"((?:[AX][a-z]+[ ]*){1,3})", R"((?:[AX][a-z]+[ ]*){2,4})"}) {
+       {R"((?:[AX][a-z]+[ ]*){1,3})", R"((?:[AX][a-z]+[ ]*){2,4})",
+        R"((?:[A-Z][a-z]+[ ]*){2,4})"}) {
     Compiler compiler{pattern, true};
     compiler.parse();
     auto& p = compiler.p;
     auto re = rexc::bytes::compile(pattern);
     std::vector<size_t> scratch;
     for (View text : {"", "A", "AAX", "AaBbXc", "Aaa Xbb XXcc Ad ",
-                      "AaXaAbXcAdAe", "AaaA Ax Xy A", "Aa\xffXb Ab"}) {
+                      "AaXaAbXcAdAe", "AaaA Ax Xy A", "Aa\xffXb Ab",
+                      "--------------------------------Aa Xb -- Aa Bd Xy",
+                      "A!A!A!A!A!A!A!A!A!A!A!A!A!A!A!A!Aa Xb "}) {
       size_t pos = 0, count = 0;
       auto range = re->find_all(text);
       auto it = range.begin();

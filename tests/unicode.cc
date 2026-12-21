@@ -144,6 +144,15 @@ void shared_predicates() {
 }
 
 int main() {
+  {
+    auto re = u::compile(R"(\b(?:([а-я]{2})|([а-я]{3})|([а-я]{2}))\b)");
+    assert(re && re->test("мир") && !re->test("мир!"));
+    assert(re->contains("!мы!") && !re->contains("1мы!"));
+    auto pair = re->match("мы");
+    assert(pair && pair[1] == "мы" && !pair[2] && !pair[3]);
+    assert(re->prefix("мир!")[2] == "мир");
+    check_range(*re, "мы мир, миры 1мы мы! мир");
+  }
   // Case-insensitive literal construction and the general class closure
   // must agree even for equivalence classes with several reverse mappings.
   for (auto pair : rexc::unicode::impl::folds) {
@@ -397,6 +406,16 @@ int main() {
     auto kana = u::compile("(?m)^[ぁ-ん]+$");
     assert(kana && kana->find_all("あ\nえz\nあい\n").count() == 2);
     assert(u::compile("(?m)^.*$")->find_all("\n猫\n\xff\n").count() == 3);
+    for (size_t n : {0, 1, 31, 32, 33, 63, 64, 65}) {
+      auto pad = std::string(n, 'a');
+      auto input = pad + "猫\n" + pad + "\xe2\x98\n" + pad +
+                   "\xed\xa0\x80\n\n🦊\n" + pad + "Z\n";
+      for (auto pattern : {"(?m)^.+$", "(?m)^[^\\n]+$"}) {
+        auto nonempty = u::compile(pattern);
+        assert(nonempty && nonempty->find_all(input).count() == 3);
+        check_range(*nonempty, input);
+      }
+    }
     assert(u::compile("(?ms)^.+$")->search(s.substr(7)).view() == s.substr(7));
   }
   check_capture_storage([](auto s) { return u::compile(s); }, u::Captures{});
@@ -599,11 +618,43 @@ int main() {
     for (int j = 0; j < n; ++j) wide += "猫";
     wide += 'x';
     assert(re->search(std::string(n * 2, 'x') + wide).view() == wide);
+    // Dense false tails followed by a real match at varying byte offsets.
+    // A tail may also be the first scalar of the successful match.
+    for (auto unit : {"x"sv, "ax"sv, "猫x"sv}) {
+      if (n == 1 && unit != "x") continue;  // xax and x猫x already match.
+      std::string prefix;
+      while (prefix.size() < 12 * size_t(n + 2)) prefix += unit;
+      for (size_t offset = 0; offset < 8; ++offset) {
+        auto input = prefix + std::string(offset, 'u') + wide;
+        auto m = re->search(input, offset);
+        assert(m && m.view() == wide);
+        assert(m.view().data() == input.data() + prefix.size() + offset);
+        assert(re->find_all(input).count() == 1);
+      }
+    }
+    // Repeated invalid ASCII neighbors can straddle a packet boundary.
+    // A multibyte predecessor at the next marker must still be checked.
+    for (int pad = 0; pad < 32; ++pad) {
+      std::string prefix = body + "ux" + std::string(pad, 'u');
+      for (int i = 0; i < 40; ++i) prefix += "猫ux";
+      auto input = prefix + wide;
+      auto match = re->search(input);
+      assert(match && match.view() == wide);
+      assert(match.view().data() == input.data() + prefix.size());
+      assert(re->find_all(input).count() == 1);
+    }
     check_range(*re, text + "\xff" + wide + hit);
     std::string block;
     for (size_t j = 1; j <= 17; ++j) {
       block += wide;
       assert(re->find_all(block).count() == j);
+    }
+    // A partial final batch may end inside a UTF-8 scalar. A failed copy
+    // must leave the next narrower match available for a fresh search.
+    for (size_t copies : {5, 7, 11, 15}) {
+      auto prefix = block.substr(0, copies * wide.size());
+      check_range(*re, prefix + wide.substr(0, wide.size() / 2));
+      check_range(*re, prefix + hit + wide);
     }
     // Break a repeated block, then resume at a different scalar width.
     auto broken = wide;
@@ -649,6 +700,21 @@ int main() {
     std::string text(4100, 'x');
     text += "\r\n猫犬ab!a\xcc\x81\xff🦊a";
     check_range(*re, text);
+  }
+
+  // An ASCII byte just before a packet boundary may start a longer
+  // match with the next scalar. Check both ASCII and multibyte tails.
+  {
+    auto pairs = u::compile(R"((\r\n)|(a\p{M})|\p{Any})");
+    assert(pairs);
+    for (size_t n : {31, 32, 33, 127, 128, 129, 4095, 4096, 4097}) {
+      std::string pad(n, 'x');
+      check_range(*pairs, pad);
+      check_range(*pairs, pad + "\r\n" + pad);
+      pad.back() = 'a';
+      check_range(*pairs, pad + "\xcc\x81" + pad);
+      check_range(*pairs, pad + "\xff");
+    }
   }
 
   // A universal fallback can also follow matches of arbitrary length.
@@ -798,6 +864,19 @@ int main() {
   assert(!rexc::unicode::impl::Plan(R"(^(\w+)(\w+))").chain);
   assert(rexc::unicode::impl::Plan(R"((\s*)\b(?:abc|ab|word|bb)\b(\s*))")
              .padded.words);
+  {
+    auto words = u::compile(R"(\b(if)\b|\b(else)\b|\b(_x)\b|\b(A1)\b)");
+    assert(words);
+    for (size_t offset = 0; offset <= 64; ++offset) {
+      auto text = std::string(offset, '.') +
+                  "xif 猫if else猫 _xβ αA1 🦊if! else" + std::string(40, '.');
+      auto match = words->search(text, offset + 1);
+      assert(match && match[1] == "if" &&
+             match.view().data() == text.data() + text.find("if!"));
+      assert(words->find_all(text).count() == 2);
+      check_range(*words, text);
+    }
+  }
   {
     auto keywords =
         u::compile(R"((?<left>\s*)\b(?:abc|ab|word|bb)\b(?<right>\s*))");
@@ -1039,6 +1118,25 @@ int main() {
       check_range(*re, text);
       for (auto end : {"!", "x", "é", "\xff"})
         check_range(*re, text + end + text + end);
+    }
+  }
+  // A compulsory raw byte can occur in any lane, including an overlap
+  // between the final full packet and the end of a nonzero substring.
+  for (bool low : {false, true}) {
+    auto re = u::compile(low ? R"(a{3,}(?-u:[\x00-\x29]))"
+                             : R"(a{3,}(?-u:[\x80-\xff]))");
+    assert(re);
+    for (size_t n : {63, 64, 65, 127, 128, 129}) {
+      std::string text(n + 5, 'a');
+      text[0] = low ? '!' : char(0x80);
+      assert(!re->search(text, 2));
+      for (size_t i = 5; i < text.size(); ++i) {
+        text[i] = low ? (i % 2 ? ')' : '\0') : char(i % 2 ? 0x80 : 0xff);
+        auto m = re->search(text, 2);
+        assert(m && m.view().data() == text.data() + 2 &&
+               m.view().size() == i - 1);
+        text[i] = 'a';
+      }
     }
   }
   auto raw_tail = u::compile(R"((?<head>猫{2,})(?-u:[!]))");

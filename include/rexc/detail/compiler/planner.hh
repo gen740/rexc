@@ -8,13 +8,16 @@
 #include "../engine/bidirectional.hh"
 #include "../engine/token_dfa.hh"
 #include "../scan/branch_filter.hh"
+#include "../scan/byte_witness.hh"
 #include "../scan/choice_window.hh"
 #include "../scan/delimited.hh"
+#include "../scan/edge_scan.hh"
 #include "../scan/fixed_mask.hh"
 #include "../scan/key_choices.hh"
 #include "../scan/keywords.hh"
 #include "../scan/ordered_scan.hh"
 #include "../scan/required.hh"
+#include "routes.hh"
 
 namespace rexc::detail {
 
@@ -368,6 +371,141 @@ struct Planner {
     if (!facts.captured) return false;
     return p.rows.empty() || (facts.cyclic && facts.lazy) ||
            facts.splits * facts.columns >= 64;
+  }
+
+  static WitnessFacts witness_facts(const auto& plan,
+                                    const ByteWitness& witness) {
+    return {.captures = plan.program.names.size() != 1,
+            .assertions = witness.assertions,
+            .unbounded = witness.unbounded,
+            .leading_run = witness.leading_run,
+            .hot_loop = bool(plan.hot),
+            .deterministic_delimiter =
+                plan.sequence.valid && plan.sequence.candidate.byte >= 0};
+  }
+
+  // Finish every byte plan here, including literal and other early exits
+  // that never require full graph analysis. Read only immutable facts.
+  static EntryPlan entries(const auto& plan) {
+    EntryPlan routes;
+    routes.probe = select_probe(plan);
+    routes.filter = select_filter(plan, routes.probe);
+    routes.range_start = select_range_start(plan, routes);
+    return routes;
+  }
+
+ private:
+  static EntryPlan::Filter select_filter(const auto& plan,
+                                         EntryPlan::Probe probe) {
+    using Filter = EntryPlan::Filter;
+    using Probe = EntryPlan::Probe;
+    const auto& p = plan.program;
+    // A shared prefix already advances ordered capture searches.
+    const bool seeks_prefix = plan.prefilter.prefix && p.names.size() > 1;
+    if (probe == Probe::general) {
+      if (!plan.engine.empty() && !plan.engine.template get<Keywords>())
+        return Filter::none;
+    } else if (probe != Probe::ordered || seeks_prefix)
+      return Filter::none;
+    if (p.straight || !p.min_bytes || p.code.empty() || p.code.size() > limit)
+      return Filter::none;
+    const auto head = p.code[p.entry];
+    const bool heads = head.op == Op::boundary || head.op == Op::save ||
+                       head.op == Op::alt ||
+                       (head.op == Op::byte && p.code[head.b].op == Op::byte);
+    return heads ? Filter::guarded : Filter::witness;
+  }
+
+  static EntryPlan::Probe select_probe(const auto& plan) {
+    using Probe = EntryPlan::Probe;
+    if (plan.separator.byte >= 0) return Probe::separator;
+    if (plan.scan != ScanKind::general) return Probe::simple;
+    // A native verifier checks a single window. Prefer the selective
+    // column for contains() and keep count() on the same sparse iterator.
+    if (plan.sparse.ascii >= 0) return Probe::sparse_column;
+    if (plan.direct.active || plan.verify_fixed) return Probe::direct;
+    if (plan.large && plan.large->dictionary) return Probe::dictionary;
+    if (plan.large && !plan.large->failure.empty()) return Probe::literal;
+    if (plan.sequence.end_run.length) return Probe::end_run;
+    if (plan.window.length) return Probe::window;
+    if (plan.lines.set >= 0) return Probe::lines;
+    if (plan.chain) return Probe::chain;
+    if (plan.one_pass && plan.one_pass->anchored) return Probe::one_pass;
+    if (plan.whole_search && !plan.large) return Probe::whole;
+    if (plan.engine.template get<ChoiceWindow>()) return Probe::choice;
+    if (plan.engine.template get<BranchFilter>()) return Probe::branch;
+    if (plan.engine.template get<OrderedScan>()) return Probe::ordered;
+    return Probe::general;
+  }
+
+  static EntryPlan::RangeStart select_range_start(const auto& plan,
+                                                  EntryPlan& routes) {
+    using RangeStart = EntryPlan::RangeStart;
+    using Probe = EntryPlan::Probe;
+    const auto probe = routes.probe;
+    const auto& program = plan.program;
+    if (plan.direct.active && (plan.direct.begin || plan.direct.end) &&
+        !plan.direct.run && plan.direct.length && program.names.size() == 1)
+      return RangeStart::fixed;
+    if (plan.scan == ScanKind::edge && (plan.edge.kind == EdgeScan::fixed ||
+                                        plan.edge.kind == EdgeScan::anchored))
+      return RangeStart::suffix;
+#if defined(REXC_DETAIL_AVX2) || defined(REXC_DETAIL_NEON)
+    if (plan.scan == ScanKind::context) return RangeStart::short_context;
+#endif
+    if (plan.whole_search) return RangeStart::whole;
+    if (plan.compact && plan.scan == ScanKind::general)
+      return RangeStart::compact;
+    if (program.names.size() == 1 && probe == Probe::simple) {
+#if defined(REXC_DETAIL_AVX2) || defined(REXC_DETAIL_NEON)
+      if (plan.scan == ScanKind::triple ||
+          plan.scan == ScanKind::folded_triple ||
+          plan.scan == ScanKind::frequent_triple)
+        return RangeStart::short_literal;
+#endif
+      if (plan.scan == ScanKind::byte_class) return RangeStart::short_class;
+      if (plan.scan == ScanKind::fixed_tail && plan.filter.offset == 1)
+        return RangeStart::short_tail;
+      if (plan.scan == ScanKind::plain && plan.direct.length)
+        return RangeStart::short_literal;
+    }
+    if (plan.chain && plan.chain->boundary &&
+        plan.chain->optional == View::npos &&
+        std::none_of(plan.chain->fields.begin(), plan.chain->fields.end(),
+                     [](const auto& field) { return field.loop; })) {
+      size_t width = 0;
+      for (const auto& field : plan.chain->fields) width += field.minimum;
+      if (width && width == program.min_bytes) return RangeStart::fixed_boundary;
+    }
+    if (probe == Probe::dictionary) return RangeStart::dictionary;
+    if (plan.fixed_pair && plan.fixed_pair->length == 1 &&
+        plan.scan == ScanKind::general)
+      return RangeStart::short_pair;
+    if (probe == Probe::branch) return RangeStart::branch;
+    if (routes.use_witness() || plan.chain) {
+      auto head = program.code[program.entry];
+      if (head.op == Op::begin && !head.a) {
+        auto split = program.code[head.b];
+        if (split.op == Op::alt) {
+          // Capture tags at the exit of a leading star consume no input.
+          auto body = program.code[split.a], next = program.code[split.b];
+          while (next.op == Op::save) next = program.code[next.b];
+          if (body.op == Op::byte && body.b == head.b && next.op == Op::byte) {
+            auto& skip = program.sets[body.a];
+            auto& need = program.sets[next.a];
+            if (body.a <= UINT16_MAX && next.a <= UINT16_MAX &&
+                Candidate::disjoint(skip, need)) {
+              routes.leading_skip = body.a;
+              routes.leading_need = next.a;
+              return RangeStart::leading_run;
+            }
+          }
+        }
+      }
+    }
+    if (probe == Probe::ordered && plan.prefilter.required.byte >= 0)
+      return RangeStart::required;
+    return RangeStart::normal;
   }
 };
 

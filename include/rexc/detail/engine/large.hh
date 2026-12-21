@@ -2,6 +2,7 @@
 #include <memory>
 #include <string>
 
+#include "../compiler/routes.hh"
 #include "../scan/dictionary.hh"
 #include "count_dfa.hh"
 #include "history.hh"
@@ -51,14 +52,17 @@ struct LargePlan : ThreadMachine {
     }
   }
 
+  template <class Trace = IgnoreRoute>
   void run(const Program& p, View text, Mode mode, size_t pos, Capture* out,
-           std::vector<size_t>& scratch) const {
+           std::vector<size_t>& scratch, Trace trace = {}) const {
     if (pos > text.size()) return;
     if (dictionary) {
+      trace("dictionary");
       out[0] = dictionary->run(text, mode, pos);
       return;
     }
     if (history) {
+      trace("history");
       if (mode == Mode::full) {
         if (history->full(text)) out[0] = text;
       } else {
@@ -68,6 +72,7 @@ struct LargePlan : ThreadMachine {
       return;
     }
     if (!failure.empty()) {
+      trace("literal KMP");
       if (mode != Mode::search) {
         if (text.starts_with(literal) &&
             (mode != Mode::full || text.size() == literal.size()))
@@ -85,12 +90,15 @@ struct LargePlan : ThreadMachine {
       return;
     }
     if (p.straight && p.names.size() <= Names::compact) {
+      trace("straight");
       straight_match(p, text, mode, pos, out, {});
       return;
     }
-    if (entry && mode == Mode::search && text.size() - pos <= 256 &&
-        entry->probe(p, text, pos, out))
-      return;
+    if (entry && mode == Mode::search && text.size() - pos <= 256) {
+      trace("entry probe");
+      if (entry->probe(p, text, pos, out)) return;
+    }
+    trace("Thompson NFA");
     threads(p, text, mode, pos, out, scratch, Bytes{p}, entry.get());
   }
 

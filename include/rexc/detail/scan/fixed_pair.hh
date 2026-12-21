@@ -62,26 +62,25 @@ struct FixedPair {
     return true;
   }
 
+  // The short plan stores the predicates directly. Test the preferred
+  // arm to completion before trying the second at the same position.
+  Capture short_search(View s) const {
+    for (size_t i = 0; i < s.size(); ++i) {
+      for (int j = 0; j < 2; ++j) {
+        const auto width = widths[j];
+        if (width > s.size() - i) continue;
+        unsigned k = 0;
+        while (short_sets[j][k].has(static_cast<unsigned char>(s[i + k]))) {
+          if (++k == width) return s.substr(i, width);
+        }
+      }
+    }
+    return {};
+  }
+
   Capture search(const Program& p, const unsigned char* table, View s) const {
     if (s.size() < length) return {};
-    if (length == 1) {
-      for (size_t i = 0; i < s.size();) {
-        size_t take = 0;
-        for (int j = 0; j < 2; ++j) {
-          if (widths[j] > s.size() - i) continue;
-          unsigned k = 0;
-          while (k < widths[j] && short_sets[j][k].has((unsigned char)s[i + k]))
-            ++k;
-          if (k == widths[j]) {
-            take = k;
-            break;
-          }
-        }
-        if (take) return s.substr(i, take);
-        ++i;
-      }
-      return {};
-    }
+    if (length == 1) return short_search(s);
     size_t pos = 0, last = s.size() - length;
     if (length == 2) {
       while (pos <= last) {

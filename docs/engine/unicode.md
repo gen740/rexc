@@ -112,7 +112,12 @@ need no case expansion. Consecutive identical subtraction or intersection
 operands can be skipped after verifying the complete operator and operand.
 Scalar and byte matching share an ordered closure. Mixed expressions keep a
 scalar thread in place in priority order while raw threads consume its
-continuation bytes. A [homogeneous repeat](../../include/rexc/detail/unicode/scalar_run.hh) counts
+continuation bytes. If every match needs a raw byte in a range such as
+`[\x80-\xff]`, the engine can reject an input that lacks such a byte.
+On ARM64, a 64-byte block maximum answers that question for ranges
+ending at `ff`. A block minimum works for ranges starting at zero.
+
+A [homogeneous repeat](../../include/rexc/detail/unicode/scalar_run.hh) counts
 scalars using ASCII masks and lazily initialized 256-codepoint bitmaps.
 For a single scalar, AVX2 tests 64 bytes and NEON tests 32. A block
 can be skipped only if every byte is ASCII and outside the class.

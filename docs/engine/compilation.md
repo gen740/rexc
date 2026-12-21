@@ -109,6 +109,12 @@ reusable buffer fits. Larger worklists use heap storage.
   optional outer anchors and up to eight captures. It also handles a single
   contiguous class with `+` or `*`. The source limit for this optimization
   is 120 bytes. Other patterns use the general compiler.
+- **Deferred construction.** For eligible captured byte patterns with
+  a mandatory separator, the compiler keeps the lowered graph and a
+  [separator check](search.md#dynamic-search-results). When possible,
+  an ordered scan extracts captures directly. Otherwise the first span
+  search builds the DFA. Calling only `contains()` builds neither that
+  DFA nor a native full-match verifier.
 - **Shared predicates.** Repeated Unicode atoms can reuse normalized ranges
   within one parse. The cache checks both the spelling and active flags.
   A branch that merges classes copies a shared set before changing it.
@@ -159,4 +165,6 @@ The [planner](../../include/rexc/detail/compiler/planner.hh) separates three dec
 Direct predicates and literal lists can finish before lowering. Compact
 literal lists and the dictionary trie share a strict syntax check.
 A compact list can verify the whole input directly, trying later branches
-if a shorter prefix wins the search. Pairs retain a separate batch scan.
+if a shorter prefix wins the search. Two unequal literals of at least two
+bytes take this path directly. Equal widths and single-byte branches
+remain eligible for a separate batch scan.

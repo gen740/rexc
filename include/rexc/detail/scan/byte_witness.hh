@@ -343,25 +343,12 @@ struct ByteWitness {
     }
   }
 
-  static size_t run_start(View text, size_t i, size_t lo, const Bits& set) {
-    while (i > lo && set.has(static_cast<unsigned char>(text[i - 1]))) {
-      if (i - lo < 32) {
-        --i;
-      } else {
-        auto bits = ByteMask{set}.mask(text.data() + i - 32);
-        i -= std::countl_one(bits);
-        if (bits != ~0u) break;
-      }
-    }
-    return i;
-  }
-
   // A surviving marker may precede the one used by the true match.
   // Walk back only to the first byte that cannot occur in its prefix.
   size_t rewind(View text, size_t i, bool existence) const {
     if (!width || (existence && optional)) return i;
     size_t lo = !unbounded && i > width ? i - width : 0;
-    return run_start(text, i, lo, alphabet);
+    return ByteMask{alphabet}.run_start(text, i, lo);
   }
 
   size_t candidate(const Program& p, View text, bool existence) const {
@@ -407,21 +394,14 @@ struct ByteWitness {
     auto tail = text.substr(start);
     size_t i = 0;
 #if defined(REXC_DETAIL_AVX2) || defined(REXC_DETAIL_NEON)
-    for (; tail.size() - i >= 32; i += 32 - spacing) {
-#ifdef REXC_DETAIL_AVX2
-      auto p = reinterpret_cast<const __m256i*>(tail.data() + i);
-      unsigned hits = _mm256_movemask_epi8(
-          _mm256_cmpeq_epi8(_mm256_loadu_si256(p), _mm256_set1_epi8(byte)));
-#else
-      auto p = reinterpret_cast<const std::uint8_t*>(tail.data() + i);
-      auto key = vdupq_n_u8(byte);
-      auto lo = vceqq_u8(vld1q_u8(p), key);
-      auto hi = vceqq_u8(vld1q_u8(p + 16), key);
-      if (!vmaxvq_u8(vorrq_u8(lo, hi))) continue;
-      unsigned hits = ByteMask::pack(lo, hi);
-#endif
+    // Two adjacent masks keep pairs across the 32-byte seam. Only the
+    // overlap between successive 64-byte packets needs to be reloaded.
+    for (; tail.size() - i >= 64; i += 64 - spacing) {
+      const char* p = tail.data() + i;
+      std::uint64_t hits = ByteMask::equal(p, byte) |
+                           (std::uint64_t{ByteMask::equal(p + 32, byte)} << 32);
       if (!(hits & (hits - 1))) continue;
-      unsigned ends = 0;
+      std::uint64_t ends = 0;
       for (auto d = nearest; d <= spacing; ++d) ends |= hits << d;
       if (auto pairs = hits & ends)
         return start + rewind(tail, i + std::countr_zero(pairs), false);

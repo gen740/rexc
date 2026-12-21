@@ -30,13 +30,16 @@ struct EdgeScan {
 
   Kind kind = none;
   int head = -1, tail = -1, fallback = -1, stop = -1;
+  int escape_tail = -1;
   size_t length = 0;
   char marker[64]{};
   Filter filter;
 
   // Repeated records with disjoint fields. Only the leading byte can
   // start a record, so an incomplete chain never needs to be replayed.
-  size_t lower = 0, upper = 0;
+  // As for word runs, length and upper bound the number of repetitions.
+  Interval record_leads{Bits{}};
+  size_t upper = 0;
 
   bool chunks(const Compiler& c) {
     const auto& t = c.tree;
@@ -61,7 +64,8 @@ struct EdgeScan {
     head = a;
     tail = b;
     fallback = d;
-    lower = root.b;
+    record_leads = Interval(sets[a]);
+    length = root.b;
     upper = root.c;
     kind = records;
     return true;
@@ -77,9 +81,7 @@ struct EdgeScan {
                                            : outside;
   }
 
-  Capture record_search(const Program& p, View s, size_t pos,
-                        const unsigned char* table) const {
-    Interval leads(p.sets[head]);
+  Capture record_search(View s, size_t pos, const unsigned char* table) const {
     auto field = [&](size_t i) {
       return i < s.size() ? table[static_cast<unsigned char>(s[i])]
                           : static_cast<unsigned char>(outside);
@@ -87,8 +89,8 @@ struct EdgeScan {
     while (pos < s.size()) {
       // Keep the vector skip for sparse records. The lookup table is
       // faster once a candidate starts or the lead set has gaps.
-      if (leads.hi >= 0) {
-        pos = next_in(s, pos, leads);
+      if (record_leads.hi >= 0) {
+        pos = next_in(s, pos, record_leads);
         if (pos == View::npos) break;
       } else {
         while (pos < s.size() && field(pos) != lead) ++pos;
@@ -105,7 +107,7 @@ struct EdgeScan {
         while (field(pos) == separator) ++pos;
         end = pos;
       } while (++count < upper && field(pos) == lead);
-      if (count >= lower) return s.substr(start, end - start);
+      if (count >= length) return s.substr(start, end - start);
     }
     return {};
   }
@@ -229,7 +231,7 @@ struct EdgeScan {
     head = quote.lo;
     tail = plain.a;
     fallback = escape.a;
-    lower = next.a;
+    escape_tail = next.a;
     kind = escaped;
     return true;
   }
@@ -410,6 +412,28 @@ struct EdgeScan {
            kind == escaped || kind == fallback_run;
   }
 
+  // In H* T | F, if H excludes just one byte and T accepts it, each
+  // complete segment through that delimiter is exactly one greedy match.
+  // In the final open segment only the last T and subsequent F bytes count.
+  size_t count_segments(const auto& p, View text) const {
+    size_t hits = 0;
+    const auto first = sparse_byte(text, 0, char(stop));
+    if (first != View::npos) {
+      const auto end = text.rfind(char(stop)) + 1;
+      hits = end - count_bytes(text.substr(0, end), p.sets[head]);
+      text.remove_prefix(end);
+    }
+    const auto& exits = p.sets[tail];
+    size_t end = text.size();
+    while (end && !exits.has(static_cast<unsigned char>(text[end - 1]))) {
+      if (end < 32)
+        --end;
+      else
+        end -= std::countl_zero(ByteMask{exits}.mask(text.data() + end - 32));
+    }
+    return hits + (end != 0) + count_bytes(text.substr(end), p.sets[fallback]);
+  }
+
   Capture greedy(const auto& p, View s, size_t start, size_t& resume) const {
     auto in = [&](int id, size_t i) {
       return p.sets[id].has(static_cast<unsigned char>(s[i]));
@@ -449,6 +473,22 @@ struct EdgeScan {
     return {};
   }
 
+  // The end assertion fixes the marker position. Recover the earliest
+  // start directly, without entering the unanchored candidate loop.
+  Capture suffix(const auto& p, View s, size_t start) const {
+    if (kind == fixed) {
+      if (s.size() - start < p.length) return {};
+      size_t i = s.size() - p.length;
+      for (int pc = p.entry; p.code[pc].op == Op::byte; pc = p.code[pc].b)
+        if (!p.sets[p.code[pc].a].has((unsigned char)s[i++])) return {};
+      return s.substr(s.size() - p.length);
+    }
+    if (s.size() - start < length || !s.ends_with(View(marker, length)))
+      return {};
+    return s.substr(
+        ByteMask{p.sets[head]}.run_start(s, s.size() - length, start));
+  }
+
   Capture search(const auto& p, View s, size_t start) const {
     if (kind == field_chain) return chain_search(p, s, start);
     if (kind == escaped) {
@@ -460,7 +500,7 @@ struct EdgeScan {
           if (p.sets[tail].has(c))
             ++i;
           else if (p.sets[fallback].has(c) && i + 1 < s.size() &&
-                   p.sets[lower].has(static_cast<unsigned char>(s[i + 1])))
+                   p.sets[escape_tail].has(static_cast<unsigned char>(s[i + 1])))
             i += 2;
           else
             break;
@@ -523,28 +563,28 @@ struct EdgeScan {
       }
       return {};
     }
-    if (kind == fixed) {
-      if (s.size() - start < p.length) return {};
-      size_t i = s.size() - p.length;
-      for (int pc = p.entry; p.code[pc].op == Op::byte; pc = p.code[pc].b)
-        if (!p.sets[p.code[pc].a].has((unsigned char)s[i++])) return {};
-      return s.substr(s.size() - p.length);
-    }
+    if (kind == fixed || kind == anchored) return suffix(p, s, start);
     if (s.size() - start < length) return {};
     auto in = [&](int id, size_t i) {
       return p.sets[id].has((unsigned char)s[i]);
     };
     size_t last = s.size() - length;
     View key(marker, length);
-    for (size_t at = kind == anchored ? last : start; at <= last; ++at) {
-      if (kind != anchored) {
-        if ((kind == between_words || kind == word_suffix) && length >= 2)
-          at = scan_pair<false>(s, at, last, (unsigned char)marker[0],
-                                (unsigned char)marker[length - 1], length - 1);
-        else
-          at = filter.next(s, at, last);
-        if (at == View::npos) break;
-      }
+    for (size_t at = start; at <= last; ++at) {
+#ifdef REXC_DETAIL_AVX2
+      // A sparse marker often needs only one memchr and one comparison.
+      // After a false start use both filter bytes for the remaining run.
+      if (kind == inner && at == start) {
+        at = s.find(marker[0], start);
+        if (at > last) break;
+      } else
+#endif
+          if ((kind == between_words || kind == word_suffix) && length >= 2)
+        at = scan_pair<false>(s, at, last, (unsigned char)marker[0],
+                              (unsigned char)marker[length - 1], length - 1);
+      else
+        at = filter.next(s, at, last);
+      if (at == View::npos) break;
       if (s.substr(at, length) != key) continue;
       size_t a = at, b = at + length;
       if (kind == between_words) {
@@ -558,7 +598,7 @@ struct EdgeScan {
       if (kind == word_suffix || kind == between_words) {
         if (a == start || !in(head, a - 1)) continue;
       }
-      while (a > start && in(head, a - 1)) --a;
+      a = ByteMask{p.sets[head]}.run_start(s, a, start);
       if ((kind == word_suffix || kind == between_words) && a && in(head, a - 1))
         continue;
       if (kind == word_suffix && fallback >= 0 && !in(fallback, a)) continue;

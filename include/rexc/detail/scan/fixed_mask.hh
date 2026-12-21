@@ -1,4 +1,7 @@
 #pragma once
+#include <cstdint>
+#include <cstring>
+
 #include "../engine/run.hh"
 #include "scan.hh"
 
@@ -21,6 +24,85 @@ inline bool all_in_class(const char* first, size_t length, const Bits& set) {
   return mask.mask(first + length - 32) == UINT32_MAX;
 }
 
+// Advance only through confirmed rejections. A partial group leaves
+// the cursor at the last proven position for the ordinary verifier.
+// Keep the four probe addresses out of the ordinary one-byte seek.
+[[gnu::noinline]] inline size_t skip_rejected(View s, size_t pos, size_t stride,
+                                              auto rejected) {
+  while (s.size() - pos > 4 * stride) {
+    const auto* p = s.data() + pos;
+    if (!(rejected(p + stride) & rejected(p + 2 * stride) &
+          rejected(p + 3 * stride) & rejected(p + 4 * stride)))
+      break;
+    pos += 4 * stride;
+  }
+  return pos;
+}
+
+inline std::uint16_t pair_at(const char* p) {
+  std::uint16_t pair;
+  std::memcpy(&pair, p, sizeof(pair));
+  return pair;
+}
+
+// A tail and its invalid predecessor recur at the exclusion distance.
+// The preceding rejection rules out every position between probes.
+inline size_t skip_bad_pair(View s, size_t pos, size_t step) {
+  auto bad = pair_at(s.data() + pos - 1);
+  return skip_rejected(s, pos, step, [bad](const char* p) -> unsigned {
+    return pair_at(p - 1) == bad;
+  });
+}
+
+// Each two-byte window contains the tail, so consecutive occurrences
+// are at most step-1 bytes apart. The first byte of the last window is
+// a conservative bound for the next skip.
+inline size_t skip_tail_cluster(View s, size_t pos, char tail, size_t step) {
+  // Short gaps fit in a single packet. Bit i represents an endpoint
+  // at pos + step + i with no other tail in the preceding step-1 bytes.
+  if (step < 8) {
+    while (s.size() - pos > 32) {
+      auto hits = ByteMask::equal(s.data() + pos + 1, tail);
+      auto ends = hits >> (step - 1);
+      for (size_t j = 0; j < step - 1; ++j) ends &= ~(hits >> j);
+      if (ends) return pos + std::countr_zero(ends);
+      pos += 33 - step;
+    }
+    return pos;
+  }
+  const auto repeated = static_cast<unsigned char>(tail) * 0x0101u;
+  auto end = skip_rejected(s.substr(0, s.size() - 1), pos, step - 2,
+                           [repeated](const char* p) -> unsigned {
+                             const auto x = pair_at(p) ^ repeated;
+                             return ((x - 0x0101u) & ~x & 0x8080u) != 0;
+                           });
+  if (s.size() - end <= step) return end;
+  // When a two-byte probe misses, widen the window and shorten the
+  // stride by the same amount. Adjacent hits remain less than step apart.
+  auto has = [pattern = repeated * 0x10001u](const char* p) -> unsigned {
+    std::uint32_t word;
+    std::memcpy(&word, p, sizeof(word));
+    auto x = word ^ pattern;
+    return ((x - 0x01010101u) & ~x & 0x80808080u) != 0;
+  };
+  const auto stride = step - 4;
+  if (!has(s.data() + end + stride)) return end;
+  return skip_rejected(s.substr(0, s.size() - 3), end + stride, stride, has);
+}
+
+// A tail immediately before the next search position is too early to
+// match, but still excludes the next step-2 endpoints. Only set up the
+// batch loop when a second tail confirms the same gap.
+[[gnu::noinline]] inline size_t skip_short_gap(View s, size_t pos, char tail,
+                                               size_t step) {
+  auto stride = step - 1;
+  if (s.size() - pos > stride && s[pos + stride] == tail)
+    pos =
+        skip_rejected(s, pos + stride, stride,
+                      [tail](const char* p) -> unsigned { return *p == tail; });
+  return pos + step;
+}
+
 // The tail is excluded from the preceding step-1 predicates. A nearby
 // duplicate rules out this endpoint without verifying the whole window.
 template <bool Sparse = true>
@@ -30,17 +112,19 @@ inline size_t next_tail(View s, size_t pos, char tail, size_t step) {
       if (pos + 1 < s.size() && s[pos + 1] == tail)
         ++pos;
       else if (step > 1 && s[pos - 1] == tail) {
-        // The previous byte is too early to match and excludes the
-        // next step-2 endpoints even when the current byte is absent.
-        pos += step - 1;
+        pos = skip_short_gap(s, pos - 1, tail, step);
         continue;
       } else {
+        const auto from = pos;
         pos = Sparse ? sparse_byte(s, pos, tail) : s.find(tail, pos);
-        if (pos == View::npos) break;
+        // A long seek has already checked the whole exclusion window.
+        if (pos == View::npos || pos - from >= step - 1) return pos;
       }
     }
-    if (step < 3 ||
-        (s[pos - 1] != tail && s[pos - 2] != tail && s[pos + 1 - step] != tail))
+    if (step < 3) return pos;
+    if (s[pos - 1] == tail || s[pos - 2] == tail) [[unlikely]] {
+      pos = skip_tail_cluster(s, pos, tail, step);
+    } else if (s[pos + 1 - step] != tail)
       return pos;
     pos += step;
   }

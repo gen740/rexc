@@ -10,6 +10,18 @@ namespace rexc::detail {
 // Direct literals share their byte storage with the context and folded
 // triple scanners. Only a plain, unanchored literal needs the full search.
 struct DirectLiteral {
+#ifdef REXC_DETAIL_AVX2
+  // The end offset indicates an inconclusive first probe.
+  [[gnu::noinline]] size_t first_start(View text, size_t n) const {
+    if (text.size() < n) return View::npos;
+    auto at = text.substr(0, text.size() - n + 1).find(bytes[0]);
+    if (at == View::npos) return at;
+    if (text.size() - at < n * 2 && text.substr(at, n) == View(bytes, n))
+      return at;
+    return text.size();
+  }
+#endif
+
   char bytes[Direct::capacity]{};
   bool periodic = false, rare = false;
 #ifdef REXC_DETAIL_NEON
@@ -50,7 +62,8 @@ struct DirectLiteral {
         auto v = vld1q_u8(reinterpret_cast<const std::uint8_t*>(base + j));
         return vceqq_u8(vorrq_u8(v, vdupq_n_u8(fold)), vdupq_n_u8(needle[j]));
       };
-      auto bits = vandq_u8(eq(0), eq(1));
+      auto bits = eq(0);
+      if (n > 1) bits = vandq_u8(bits, eq(1));
       for (size_t i = 2; i < n; ++i) bits = vandq_u8(bits, eq(i));
       return bits;
     };
@@ -61,10 +74,42 @@ struct DirectLiteral {
       return _mm256_cmpeq_epi8(_mm256_or_si256(v, _mm256_set1_epi8(fold)),
                                _mm256_set1_epi8(needle[j]));
     };
-    auto bits = _mm256_and_si256(eq(0), eq(1));
+    auto bits = eq(0);
+    if (n > 1) bits = _mm256_and_si256(bits, eq(1));
     for (size_t i = 2; i < n; ++i) bits = _mm256_and_si256(bits, eq(i));
     return unsigned(_mm256_movemask_epi8(bits));
 #endif
+  }
+
+  template <size_t Width>
+  std::optional<size_t> unique(View text, unsigned char fold = 0) const {
+    const auto count = text.size() - Width + 1;
+#ifdef REXC_DETAIL_AVX2
+    if constexpr (Width == 3) {
+      if (count < 32) {
+        // Two overlapping 16-lane probes cover 16..31 starts. Shifting
+        // into the same coordinate space coalesces duplicate hits.
+        auto mask = [&](size_t i) {
+          auto eq = [&](size_t j) {
+            auto v = _mm_loadu_si128(
+                reinterpret_cast<const __m128i*>(text.data() + i + j));
+            return _mm_cmpeq_epi8(_mm_or_si128(v, _mm_set1_epi8(fold)),
+                                  _mm_set1_epi8(bytes[j]));
+          };
+          auto hits = _mm_and_si128(eq(0), _mm_and_si128(eq(1), eq(2)));
+          return unsigned(_mm_movemask_epi8(hits));
+        };
+        const auto tail = count - 16;
+        const auto hits = mask(0) | (mask(tail) << tail);
+        if (!hits) return View::npos;
+        if (hits & (hits - 1)) return {};
+        return std::countr_zero(hits);
+      }
+    }
+#endif
+    return unique_lane(count, [&](size_t i) {
+      return candidates(text.data() + i, bytes, Width, fold);
+    });
   }
 
   // Once false hits cluster, move the fingerprint over the first

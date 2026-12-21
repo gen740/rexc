@@ -213,7 +213,8 @@ struct TokenDfa {
     for (; pos < s.size(); ++pos) {
       auto prev = pos ? static_cast<unsigned char>(s[pos - 1]) : 0;
       if (ascii && prev >= 128) return false;
-      auto id = start[word(prev)];
+      // Without a boundary assertion both start rows are identical.
+      auto id = start[0] == start[1] ? start[0] : start[word(prev)];
       unsigned row = id * width;
       size_t i = pos, end = pos;
       for (;; ++i) {

@@ -4,6 +4,7 @@
 
 #include "../engine/run.hh"
 #include "scan.hh"
+#include "word_runs.hh"
 
 namespace rexc::detail {
 
@@ -125,6 +126,58 @@ class Keywords {
   }
 
   Capture search(View s, size_t pos, size_t& group, auto boundary) const {
+    if (s.size() < 32)
+      return scan(*this, s, skip_partial(s, pos), group, boundary);
+
+    struct Packet {
+      size_t resume = 0;
+      std::uint64_t bits = 0;
+    } packet;
+
+    return next(s, skip_partial(s, pos), group, packet, boundary);
+  }
+
+  // A dictionary entry equal to the entire input has both boundaries
+  // by construction. Otherwise a shorter token may still occur inside.
+  bool contains(View s, auto boundary) const {
+    if (!s.empty() && s.size() <= sizeof(Path::bytes) && lookup(*this, s))
+      return true;
+    size_t group;
+    return bool(search(s, 0, group, boundary));
+  }
+
+  // A previous keyword ends at a word boundary. Cache the word bytes of
+  // the remaining packet across increments of a byte-mode iterator.
+  Capture next(View s, size_t pos, size_t& group, [[maybe_unused]] auto& cursor,
+               auto boundary) const {
+#if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_AVX2)
+    if (!suffix[0] && pos < s.size()) {
+      for (;;) {
+        if (!cursor.bits) {
+          pos = std::max(pos, cursor.resume);
+          if (s.size() - pos < 32) break;
+          cursor.bits = WordRuns::mask(s.data() + pos);
+          cursor.resume = pos + 32;
+          if (!cursor.bits) continue;
+        }
+        auto lane = std::countr_zero(cursor.bits);
+        auto start = cursor.resume - 32 + lane;
+        pos = start + std::countr_one(cursor.bits >> lane);
+        // Adding the lowest set bit clears this whole run on intersection.
+        // A run touching the right edge may continue beyond the packet.
+        cursor.bits &= cursor.bits + (std::uint64_t{1} << lane);
+        if (pos == cursor.resume)
+          while (pos < s.size() && table[static_cast<unsigned char>(s[pos])])
+            ++pos;
+        auto token = s.substr(start, pos - start);
+        if (auto i = lookup(*this, token)) {
+          if (!valid_edges(s, start, pos, boundary)) continue;
+          group = items[i - 1].group ? items[i - 1].group : View::npos;
+          return token;
+        }
+      }
+    }
+#endif
     return scan(*this, s, pos, group, boundary);
   }
 
@@ -168,19 +221,37 @@ class Keywords {
 
     constexpr Capture search(View s, size_t pos, size_t& group,
                              auto boundary) const {
-      return scan(*this, s, pos, group, boundary);
+      return scan(*this, s, skip_partial(s, pos), group, boundary);
     }
   };
 
  private:
+  // A search offset may fall inside a token. An iterator already resumes
+  // at the end of a complete token.
+  static constexpr size_t skip_partial(View s, size_t pos) {
+    if (pos && pos < s.size() && table[static_cast<unsigned char>(s[pos - 1])])
+      while (pos < s.size() && table[static_cast<unsigned char>(s[pos])]) ++pos;
+    return pos;
+  }
+
+  static constexpr bool valid_edges(View s, size_t start, size_t end,
+                                    auto boundary) {
+    return (!start || !(s[start - 1] & 128) || boundary(start)) &&
+           (end == s.size() || !(s[end] & 128) || boundary(end));
+  }
+
+  static constexpr int lookup(const auto& plan, View token) {
+    for (int i = plan.buckets[hash(token)]; i; i = plan.items[i - 1].next)
+      if (plan.items[i - 1].view() == token) return i;
+    return 0;
+  }
+
   static constexpr Capture scan(const auto& plan, View s, size_t pos,
                                 size_t& group, auto boundary) {
     group = View::npos;
     auto ascii = [&](size_t i) {
       return table[static_cast<unsigned char>(s[i])];
     };
-    if (pos && pos < s.size() && ascii(pos - 1))
-      while (pos < s.size() && ascii(pos)) ++pos;
     while (pos < s.size()) {
       if constexpr (requires { plan.suffix; }) {
         // A complete keyword must finish at a word boundary. Rewind at
@@ -202,12 +273,9 @@ class Keywords {
       size_t start = pos++;
       while (pos < s.size() && ascii(pos)) ++pos;
       auto text = s.substr(start, pos - start);
-      for (int i = plan.buckets[hash(text)]; i; i = plan.items[i - 1].next) {
+      if (auto i = lookup(plan, text)) {
         auto& item = plan.items[i - 1];
-        if (item.view() != text) continue;
-        if ((start && (s[start - 1] & 128) && !boundary(start)) ||
-            (pos < s.size() && (s[pos] & 128) && !boundary(pos)))
-          break;
+        if (!valid_edges(s, start, pos, boundary)) continue;
         group = item.group ? item.group : View::npos;
         return text;
       }

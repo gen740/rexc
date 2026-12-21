@@ -60,8 +60,14 @@ inline size_t count_fixed(View text, size_t minimum, auto search) {
     ++total;
     const size_t width = hit->size();
     size_t bytes = width, copies = 1;
-    while (text.size() - pos >= bytes &&
-           !std::memcmp(hit->data(), text.data() + pos, bytes)) {
+    while (text.size() - pos >= width) {
+      // A final partial batch can still consist of whole copies. Compare
+      // only complete matches against the already verified prefix.
+      if (text.size() - pos < bytes) {
+        copies = (text.size() - pos) / width;
+        bytes = copies * width;
+      }
+      if (std::memcmp(hit->data(), text.data() + pos, bytes)) break;
       total += copies;
       pos += bytes;
       copies *= 2;
@@ -80,15 +86,15 @@ struct Range {
   friend Regex;
   constexpr Range() = default;
 
-  constexpr Range(const Regex& re, View s) : regex(re), text(s) {}
+  constexpr Range(const Regex& re, View s) : text(s), regex(re) {}
 
   // A resolved nonempty singleton needs no expression lifetime. With
   // no regex, an empty view always means there are no matches.
   constexpr explicit Range(View single) : text(single) {}
 
   static constexpr bool resolved = requires { Regex::singleton(View{}); };
-  std::optional<Regex> regex;
   View text;
+  std::optional<Regex> regex;
 
  public:
   struct Iterator {
@@ -165,6 +171,17 @@ struct Range {
     if (!regex) return resolved && !text.empty();
     if constexpr (requires { regex->bulk_count(text); })
       if (auto n = regex->bulk_count(text)) return *n;
+    return count_remaining();
+  }
+
+ private:
+  // Keep iterator and capture scratch out of the resolved and bulk paths.
+#if defined(__GNUC__) && !defined(__clang__)
+  [[gnu::noinline]]
+#else
+  [[gnu::always_inline]]
+#endif
+  constexpr size_t count_remaining() const {
     size_t total = 0;
     for (auto it = begin(); it != end(); ++it) {
       if constexpr (requires { it.cursor.remaining; })
@@ -174,6 +191,7 @@ struct Range {
     return total;
   }
 
+ public:
   constexpr std::default_sentinel_t end() const { return {}; }
 };
 

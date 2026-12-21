@@ -21,11 +21,8 @@ struct Direct {
   bool begin = false, end = false, active = false, run = false;
 
   // A miss means "use the general compiler", including for syntax errors.
-  // Limit the source length so even two syntax nodes per character fit
-  // the same tree budget as the general compiler.
   bool parse(Compiler& c, Filter& filter,
              std::array<size_t, inline_tags>& offsets) {
-    if (c.pattern.size() > 120 || c.pattern.starts_with("(?i)")) return false;
     int stack[63];
     size_t depth = 0;
     begin = c.take('^');
@@ -91,15 +88,45 @@ struct Direct {
         filter.add_range(r.lo, r.hi, length, repeat);
       for (size_t i = 0; i < repeat; ++i) ranges[length++] = byte;
     }
+    finish_filter(filter);
+    active = depth == 0;
+    return active;
+  }
+
+  void finish_filter(Filter& filter) const {
     // Prefer a distinct last byte to a long uniform prefix.
     if (length >= 4 && filter.offset == 0 && filter.byte >= 0 &&
         ranges[1].lo == filter.byte && ranges[1].hi == filter.byte &&
         ranges[length - 1].lo == ranges[length - 1].hi &&
         ranges[length - 1].lo != filter.byte)
       filter = {ranges[length - 1].lo, length - 1};
-    active = depth == 0;
-    return active;
   }
+
+#ifdef REXC_DETAIL_AVX2
+  // Each packed pair is a lower and upper bound. Widen the input to
+  // unsigned bytes in signed 16-bit lanes before comparing both bounds.
+  bool matches_packet(const char* s) const {
+    static_assert(sizeof(Range) == 2);
+    auto outside = [&](size_t i) {
+      auto pairs =
+          _mm256_loadu_si256(reinterpret_cast<const __m256i*>(ranges + i));
+      auto lo = _mm256_and_si256(pairs, _mm256_set1_epi16(255));
+      auto hi = _mm256_srli_epi16(pairs, 8);
+      auto bytes = _mm256_cvtepu8_epi16(
+          _mm_loadu_si128(reinterpret_cast<const __m128i*>(s + i)));
+      return _mm256_or_si256(_mm256_cmpgt_epi16(lo, bytes),
+                             _mm256_cmpgt_epi16(bytes, hi));
+    };
+    // The overlapping last packet avoids a separate scalar tail.
+    return !_mm256_movemask_epi8(
+        _mm256_or_si256(outside(0), outside(length - 16)));
+  }
+
+  [[gnu::noinline]] bool verify(View hit, auto fn) const {
+    if (length >= 16 && length <= 32) return matches_packet(hit.data());
+    return fn ? fn(hit.data(), hit.size()) : test(hit);
+  }
+#endif
 
   bool test(View s) const {
     if (run) {

@@ -5,25 +5,66 @@ order for alternatives and greedy repetition within a match.
 The [SIMD configuration](../../include/rexc/detail/scan/simd.hh) selects the
 available intrinsics for all scanners.
 
+## How a byte search chooses a path
+
+The [planner](../../include/rexc/detail/compiler/planner.hh) selects byte
+entry points once. The [search policy](../../include/rexc/detail/compiler/routes.hh)
+then uses the input length and start offset to choose among legal steps.
+For example, a whole-input filter can start at offset zero. A resumed
+search needs a restartable filter. [Trace a search](../api.md#inspect-a-search)
+to see the path taken for a particular input.
+
+Three rules make these decisions testable independently of speed.
+
+1. **Keep the earliest match.** If the reference search from `i` finds a
+   match at `m`, the [candidate](../../include/rexc/detail/engine/candidate.hh)
+   must return a position in `[i, m]`. A candidate still needs verification.
+2. **Resume safely.** After a failed trial at `q`, advance strictly past
+   `q` without crossing `m`. In `a+b+H!`, every start inside the same run
+   of `a` reaches the same delimiter. If the suffix fails, all those starts
+   can be skipped. The sequence walker and tagged JIT share this rule.
+3. **Preserve the result.** The selected path must agree with ordered
+   Thompson threads on the match and every capture offset. An absent group
+   differs from a group that matched zero bytes. A span-only witness path
+   excludes captures and assertions before considering its size threshold.
+
+[Route tests](../../tests/routes.cc) check the skip rules over a bounded
+alphabet and compare traced and ordinary calls. The
+[byte differential tests](../../tests/byte_edges.cc) compare optimized
+matches with ordered threads. These checks do not establish a general proof.
+
 ## Dynamic search results
 
 - **Existence.** The byte compiler selects a `contains()` kernel once.
   A forward DFA can stop at the first accepting row. The general byte
   and Unicode worklists skip capture writes and carry no tag banks.
+  For a pattern such as `([a-z]+)://([^ /]+)(/[^ ]*)?`, a separator
+  and its required neighbors can prove a match exists. The optional
+  trailer can be empty. Only the ordered matcher decides which bytes
+  belong to each capture.
 - **Ranges.** A required byte or a common branch prefix can reject a
   subject before `find_all()` creates an iterator. For anchored one-pass
   matches with 9–32 groups and fewer than 255 input bytes, the iterator
   stores byte offsets and constructs views on access. Longer subjects
   retain full-width positions. Both representations borrow the subject.
   For an anchored, fixed-width byte sequence ending in `\b`, the engine
-  can check the final word boundary before filling any capture slots.
+  checks the boundary and the last field's final byte before filling
+  capture slots.
   A capture-free fixed suffix such as `\w$` has at most one match.
   The range can store that span directly, without retaining the regex.
+  On short inputs, SIMD masks can prove a unique match for a single
+  byte or three literal bytes. For a longer literal, a unique final byte
+  identifies one window to check in full. Overlapping loads share one bit
+  per start. Multiple candidates go through the ordered scanner.
   A nonempty window fixed at the start or a run fixed at the end also
   ends iteration after the first hit, even with captures.
 - **Counts.** An anchored one-pass pattern can match at most once.
   Fixed Unicode sequences and bounded ordered scans advance by the
-  previous match end without constructing a public `Match`. For a greedy
+  previous match end without constructing a public `Match`. For fixed
+  sequences without assertions, the [counter](../../include/rexc/detail/api/range.hh)
+  can verify adjacent copies in batches of 1, 2, 4 and so on. A shorter
+  final batch includes only whole copies. If any byte differs, the scanner
+  resumes at the start of that batch. For a greedy
   alternative such as `a*b|a`, the counter remembers how far it looked
   for `b` and reuses that work across consecutive single-byte hits.
 
@@ -120,8 +161,13 @@ available intrinsics for all scanners.
   count each position once.
   No named group lookup needs the compiled pattern
   in these results. A proven anchored miss skips the expression copy.
+  For a long literal, the first possible start can also prove a single
+  match. If the bytes there match and there is room for less than two
+  copies, no later non-overlapping match can fit. A failed comparison
+  leaves the full input available to the normal scanner.
   The [literal cursor](../../include/rexc/detail/scan/scan_cursor.hh) retains
-  exact three-byte match masks across iterator increments.
+  exact three-byte match masks across iterator increments. On NEON,
+  each 64-bit mask covers 64 possible starts.
   When an unconditional empty alternative wins because the preferred
   branch no longer fits, the dynamic iterator counts down the remaining
   offsets, including EOF. It updates the view inline without calling the
@@ -133,6 +179,12 @@ available intrinsics for all scanners.
   For two disjoint runs before a literal and an optional mirror pair of runs
   after it, a 256-byte table distinguishes the classes during verification.
   The table shares storage with the dynamic suffix plan.
+- [Whole-word alternatives](../../include/rexc/detail/scan/keywords.hh)
+  reuse the byte iterator's cursor on NEON and AVX2. A 32-bit mask identifies
+  runs of word bytes. If a word crosses the block boundary, the iterator
+  reads to its end before looking it up in the dictionary. In Unicode mode,
+  a non-ASCII neighbor requires a boundary check. For example, `\bif\b`
+  matches in `🦊if` but fails in `猫if`.
 - [Fixed windows](../../include/rexc/detail/scan/window.hh) can also handle
   alternatives with identical widths and capture locations. A shared
   literal filter skips candidates and the DFA verifies the complete window.
@@ -173,6 +225,13 @@ available intrinsics for all scanners.
 
 ## Suffixes and anchors
 
+- [Fixed-width scans](../../include/rexc/detail/scan/fixed_mask.hh) skip
+  rejected tails only as far as the preceding predicates allow. In
+  `[ax][a-c]{3}x`, a rejected `x` can become the next head, so the scanner
+  advances four positions. With `[ab]` as the head it can advance five.
+  The scanner checks four gaps together. A partial batch resumes at the last
+  proven rejection. In UTF-8 text, only a known invalid ASCII predecessor
+  rules out another copy of the same pair.
 - [Suffix scanning](../../include/rexc/detail/scan/suffix.hh) handles a class repeated
   one or more times followed by a literal from that class. It finds the
   earliest eligible run and uses its last matching suffix. For eligible
@@ -190,6 +249,11 @@ available intrinsics for all scanners.
   holds the last iteration and remains unmatched after zero iterations.
 
 ## Repeated classes and fixed choices
+
+After a greedy match such as `[a-z]+`, the next byte must be outside the
+class. The dynamic byte iterator skips that separator and reuses the
+remaining membership bits on NEON and AVX2. A run that reaches the end
+of a block stays open until the first nonmember or the end of the input.
 
 A dynamic repetition of one byte predicate with positive finite bounds
 stores the bounds and a membership table directly. The compiler checks

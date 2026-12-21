@@ -94,6 +94,33 @@ struct ScalarSingle {
       }
   }
 
+#ifdef REXC_DETAIL_AVX2
+  // In an all-ASCII subject with no exceptional heads, every scalar
+  // consumes one byte. Any uncertainty falls back to ordered matching.
+  [[gnu::noinline]] bool all_single(View s) const {
+    const auto tag = _mm256_set1_epi8(char(exception));
+    auto mask = [&](size_t i) {
+      auto bytes =
+          _mm256_loadu_si256(reinterpret_cast<const __m256i*>(s.data() + i));
+      return _mm256_or_si256(bytes, _mm256_cmpeq_epi8(bytes, tag));
+    };
+    if (exception >= 128 || s.size() < 32 || _mm256_movemask_epi8(mask(0)))
+      return false;
+    size_t i = 32;
+    while (s.size() - i >= 128) {
+      auto a = _mm256_or_si256(mask(i), mask(i + 32));
+      auto b = _mm256_or_si256(mask(i + 64), mask(i + 96));
+      if (_mm256_movemask_epi8(_mm256_or_si256(a, b))) return false;
+      i += 128;
+    }
+    while (s.size() - i >= 32) {
+      if (_mm256_movemask_epi8(mask(i))) return false;
+      i += 32;
+    }
+    return i == s.size() || !_mm256_movemask_epi8(mask(s.size() - 32));
+  }
+#endif
+
   size_t next(View s, size_t pos, size_t& remaining) const {
     if (exception < 128 && s.size() - pos >= 32 &&
         detail::FixedMask::ascii_block(s.data() + pos) &&

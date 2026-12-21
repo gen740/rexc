@@ -10,7 +10,7 @@ Compile with C++20. Pick the narrowest header that provides the APIs you use.
 | [`<rexc/bytes.hh>`](../include/rexc/bytes.hh) | Both byte APIs without Unicode tables |
 
 **Optional headers** — [diagnostics.hh](../include/rexc/diagnostics.hh)
-reports emitted code size. [experimental/engines.hh](../include/rexc/experimental/engines.hh)
+reports search paths and emitted code size. [experimental/engines.hh](../include/rexc/experimental/engines.hh)
 contains research engines with separate stability guarantees.
 
 **Unicode 16.0 is the default.** Supply UTF-8 in ordinary `char` strings.
@@ -67,6 +67,34 @@ int main(int argc, char** argv) {
   for (auto m : re->find_all(argv[2])) std::cout << m.view() << '\n';
 }
 ```
+
+### Inspect a search
+
+`rexc::diagnostics::plan(*re)` reads the runtime byte plan. Its `scan`,
+`filter`, `contains` and `find_all` fields name the selected entry points.
+`trace_search(*re, text, pos = 0)` runs a byte or Unicode search and returns
+the usual borrowed match plus an owned path string.
+
+```cpp
+#include <iostream>
+#include <string>
+#include <rexc/diagnostics.hh>
+
+int main() {
+  auto re = rexc::bytes::compile("[a-z]+[ ]+H", rexc::no_jit);
+  if (!re) return 1;
+  std::cout << rexc::diagnostics::plan(*re).filter << '\n';
+  for (auto n : {0, 512}) {
+    auto text = std::string(n, '.') + " singing H";
+    auto [match, path] = rexc::diagnostics::trace_search(*re, text);
+    std::cout << path << "  " << match.view() << '\n';
+  }
+}
+```
+
+Both searches find `singing H`. The longer input can add a `byte witness`
+step before verification. Labels describe major stages and may change.
+Tracing can warm caches and allocate memory. Use ordinary calls for timing.
 
 ## Matching
 

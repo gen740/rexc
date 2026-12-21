@@ -153,7 +153,9 @@ struct ParsingAlphabet : Alphabet {
     auto bit = std::uint64_t{1} << slot;
     auto& e = entries[slot];
     if ((used & bit) && e.flags == flags &&
-        c.pattern.substr(at).starts_with(c.pattern.substr(e.at, e.length))) {
+        (e.length == 1 ? c.pattern[at] == c.pattern[e.at]
+                       : c.pattern.substr(at).starts_with(
+                             c.pattern.substr(e.at, e.length)))) {
       c.pos += e.length;
       return e.id;
     }
@@ -185,6 +187,32 @@ struct Plan {
     return bytes >= program.min_bytes && bytes <= max_width;
   }
 
+#ifdef REXC_DETAIL_NEON
+  // A mandatory raw interval only needs a witness, not a byte offset.
+  // At an alphabet edge, a block minimum or maximum is an exact test.
+  template <bool Low>
+  static bool contains_extreme(View text, unsigned char bound) {
+    auto reduce = [](uint8x16_t a, uint8x16_t b) {
+      if constexpr (Low) return vminq_u8(a, b);
+      return vmaxq_u8(a, b);
+    };
+    auto present = [&](uint8x16_t v) {
+      if constexpr (Low) return vminvq_u8(v) <= bound;
+      return vmaxvq_u8(v) >= bound;
+    };
+    const auto* bytes = reinterpret_cast<const std::uint8_t*>(text.data());
+    auto block = [&](size_t at) {
+      auto lo = reduce(vld1q_u8(bytes + at), vld1q_u8(bytes + at + 16));
+      auto hi = reduce(vld1q_u8(bytes + at + 32), vld1q_u8(bytes + at + 48));
+      return present(reduce(lo, hi));
+    };
+    const auto last = text.size() - 64;
+    for (size_t at = 0; at < last; at += 64)
+      if (block(at)) return true;
+    return block(last);
+  }
+#endif
+
   // A mandatory scalar consumes at least one byte. Raw bytes before
   // that lower bound cannot satisfy a later predicate, even inside a
   // multibyte sequence. Leave alternatives to the ordered threads.
@@ -200,6 +228,14 @@ struct Plan {
       const auto& set = alphabet.sets[n.a];
       if (set.raw) {
         detail::Interval range(set.ascii);
+#ifdef REXC_DETAIL_NEON
+        if (offset < text.size() && text.size() - offset >= 64) {
+          if (!range.lo && range.hi >= 0)
+            return contains_extreme<true>(text.substr(offset), range.hi);
+          if (range.hi == 255)
+            return contains_extreme<false>(text.substr(offset), range.lo);
+        }
+#endif
         return range.hi < 0 ||
                (offset < text.size() &&
                 detail::next_in(text, offset, range) != View::npos);
@@ -233,6 +269,7 @@ struct Plan {
   std::unique_ptr<ScalarChoices> choices;
   std::unique_ptr<detail::AsciiTags> tags;
   bool anchored = false;
+  bool any_line_scalar = false;
   std::unique_ptr<ScalarChain> chain;
   std::unique_ptr<const ScalarGap> gap;
   int pairs = -1;
@@ -267,6 +304,9 @@ struct Plan {
   }
 
   bool accepts_line(View line) const {
+    // LineRun has already checked the minimum byte length. For zero
+    // or one required scalar, validity is the only remaining test.
+    if (any_line_scalar) return valid_text(line);
     const auto& set = alphabet.sets[lines.set];
     size_t count = 0;
     for (size_t i = 0; i < line.size(); ++count)
@@ -429,25 +469,31 @@ struct Plan {
         if (i == View::npos) break;
         auto prev = static_cast<unsigned char>(s[i - 1]);
         if (prev < 128 && !alphabet.sets[program.code[2].a].ascii.has(prev)) {
-          // A common delimiter with an invalid neighbour makes a wide
-          // sparse scan expensive. Seek the next possible end locally.
-          constexpr auto width = detail::ByteBlock::width;
-          if (suffix_step > 2 * width) continue;
+          // This ASCII predecessor always rules out the same tail.
+          // Skip every such pair in one pass, including packet seams.
           size_t next = i + suffix_step;
-          for (int block = 0; block < 4 && s.size() >= next + width; ++block) {
-            auto skip =
-                detail::ByteBlock::skip<false>(s.data() + next, last_ascii);
-            next += skip;
-            if (skip < width) break;
+          while (s.size() >= next + 32) {
+            auto ptr = s.data() + next;
+            auto hits = detail::ByteMask::equal(ptr, last_ascii) &
+                        ~detail::ByteMask::equal(ptr - 1, prev);
+            if (hits) {
+              next += std::countr_zero(hits);
+              break;
+            }
+            next += 32;
           }
           i = next - suffix_step;
           continue;
         }
       } else if (static_cast<unsigned char>(s[i]) < 128 && s[i] != last_ascii)
         continue;
-      size_t end = i;
-      if (!alphabet.sets[program.code[1].a].has(utf8::impl::scalar(s, end)))
-        continue;
+      // A singleton ASCII tail was already proved by next_tail.
+      size_t end = i + 1;
+      if (non_ascii_tail) {
+        end = i;
+        if (!alphabet.sets[program.code[1].a].has(utf8::impl::scalar(s, end)))
+          continue;
+      }
       size_t start = i, pc = 2;
       while (pc <= program.length && start > pos) {
         // Scalar and byte alignments agree within ASCII blocks. Never
@@ -517,6 +563,12 @@ struct Plan {
     if (try_byte_plan(pattern)) return;
     Compiler c{pattern, true};
     ParsingAlphabet parsed;
+    // Large alternations usually have many branches but reuse a small
+    // alphabet. Reserve their common working sets once, with a cap.
+    if (pattern.size() > 512) {
+      c.pending.reserve(64);
+      parsed.sets.reserve(32);
+    }
     c.parse_tree(&parsed);
     alphabet = std::move(parsed);
     for (size_t i = 1; i < c.p.names.size(); ++i) {
@@ -551,9 +603,21 @@ struct Plan {
       analyze(c);
       if (fixed_width()) return;
     }
-    if (c.line_anchors && !alphabet.mixed)
+    if (c.line_anchors && !alphabet.mixed) {
       lines = detail::LineRun::detect(
           program, [&](int id) { return alphabet.sets[id].has(10); });
+      if (lines.set >= 0 && lines.minimum <= 1) {
+        const auto& ranges = alphabet.sets[lines.set].spans;
+        any_line_scalar = ranges.size() == 2 && ranges[0].lo == 0 &&
+                          ranges[0].hi == 9 && ranges[1].lo == 11 &&
+                          ranges[1].hi == 0x10ffff;
+      }
+    }
+    // A whole word has a complete scanner without graph analysis.
+    if (c.has_boundary) {
+      words.build(program, alphabet);
+      if (words.minimum) return;
+    }
     const detail::Analysis facts(program, alphabet.sets.size());
     const detail::Planner planner{facts};
     auto& required = prefilter.required;
@@ -598,11 +662,14 @@ struct Plan {
         return;
       }
     }
-    if (c.has_boundary) words.build(program, alphabet);
-    if (words.minimum) return;
     if (c.has_boundary && program.names.size() > 1) {
       auto alt = std::make_unique<WordAlternatives>();
-      if (alt->build(program, alphabet)) word_alts = std::move(alt);
+      if (alt->build(program, alphabet)) {
+        // Each disjoint word width selects its capture directly. No
+        // secondary prefix or tag plan is needed for iteration.
+        word_alts = std::move(alt);
+        return;
+      }
     }
     if (!alphabet.mixed && !program.straight && !facts.captured &&
         program.run_set < 0 && facts.compact) {

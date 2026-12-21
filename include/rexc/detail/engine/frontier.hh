@@ -22,14 +22,16 @@ class Frontier {
   };
 
   struct Row {
-    const Key* key;
     Id edges[256]{};
   };
 
   const Program& p;
   const Entry& entry;
   std::unordered_map<Key, Id, Hash> index;
-  std::vector<Row> rows{{nullptr}};
+  // Keep the hot transition table at a power-of-two stride. Only a
+  // cache miss or the final EOF check needs the active instruction list.
+  std::vector<Row> rows{1};
+  std::vector<const Key*> keys{nullptr};
   std::vector<unsigned> seen;
   unsigned epoch = 0;
   Key stack, next, transient;
@@ -43,7 +45,8 @@ class Frontier {
     }
     stored += key.size();
     auto it = index.emplace(key, Id(rows.size())).first;
-    rows.push_back({&it->first});
+    rows.emplace_back();
+    keys.push_back(&it->first);
     return it->second;
   }
 
@@ -108,9 +111,10 @@ class Frontier {
     Id id = intern(next);
     for (; pos < s.size(); ++pos) {
       auto c = static_cast<unsigned char>(s[pos]);
-      Id e = id ? rows[id].edges[c] : 0;
+      // Row zero is permanently cold for uncached states.
+      Id e = rows[id].edges[c];
       if (!e) {
-        e = step(id ? *rows[id].key : transient, c);
+        e = step(id ? *keys[id] : transient, c);
         if (id && (e & ~reset)) rows[id].edges[c] = e;
         if (!e || e == reset) {
           id = 0;
@@ -123,7 +127,7 @@ class Frontier {
       id = e & ~reset;
     }
     // Only live threads could accept at EOF. Preserve end assertions.
-    return (id ? *rows[id].key : transient).size() > 1 ? from : View::npos;
+    return (id ? *keys[id] : transient).size() > 1 ? from : View::npos;
   }
 };
 

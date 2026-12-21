@@ -7,9 +7,15 @@ namespace rexc::detail {
 
 // Approximate English letter frequency, rarest first. Used only to
 // select necessary conditions. It never decides whether a string matches.
-constexpr int letter_rank(int c) {
+inline constexpr auto letter_ranks = [] {
   constexpr View order = "zqxjkvbpgyfwmucldrhsnioate";
-  return c >= 'a' && c <= 'z' ? int(order.find(char(c))) : -1;
+  std::array<unsigned char, 26> ranks{};
+  for (unsigned i = 0; i < order.size(); ++i) ranks[order[i] - 'a'] = i;
+  return ranks;
+}();
+
+constexpr int letter_rank(int c) {
+  return c >= 'a' && c <= 'z' ? int(letter_ranks[c - 'a']) : -1;
 }
 
 // A prefix of period two and at least seven bytes contains an aligned
@@ -323,11 +329,30 @@ struct Filter {
           close = nearby;
         }
       }
-      if (s[first + gap] == char(second)) return first - offset;
+      // The scalar probe must enforce the same adjacent byte as the
+      // vector path, or dense false pairs repeatedly enter the verifier.
+      if (s[first + gap] == char(second) &&
+          (gap <= 2 || middle < 0 || s[first + 1] == char(middle)))
+        return first - offset;
       start = first - offset + 1;
 #endif
       auto hit =
           scan_pair<false>(s, start + offset, last + offset, byte, second, gap);
+      // Keep the far pair for isolated misses. If two nearby pairs
+      // fail on the same byte, skip to its next occurrence before
+      // resuming the original pair search.
+      while (gap > 2 && middle >= 0 && hit != View::npos &&
+             s[hit + 1] != char(middle)) {
+        auto prior = hit;
+        hit = scan_pair<false>(s, hit + 1, last + offset, byte, second, gap);
+        if (hit != View::npos && hit - prior < 32 &&
+            s[hit + 1] != char(middle)) {
+          auto rest = s.substr(1, last + offset + 1);
+          auto next = sparse_byte(rest, hit + 1, char(middle));
+          if (next == View::npos) return next;
+          hit = scan_pair<false>(s, next, last + offset, byte, second, gap);
+        }
+      }
       // Pay for a third stream only after a rejected pair.
       if (gap == 2 && middle >= 0 && hit != View::npos &&
           hit - (start + offset) < 512 && s[hit + 1] != char(middle)) {

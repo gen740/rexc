@@ -231,6 +231,22 @@ struct ByteMask {
   }
 #endif
 
+  size_t run_start(View text, size_t i, size_t lo) const {
+    while (i > lo && set.has(static_cast<unsigned char>(text[i - 1]))) {
+      if (i - lo < 32) {
+        --i;
+      } else {
+        // A one-byte run needs no mask. Keep the whole packet available
+        // for longer runs, including one that begins exactly at lo.
+        if (!set.has(static_cast<unsigned char>(text[i - 2]))) return i - 1;
+        auto bits = mask(text.data() + i - 32);
+        i -= std::countl_one(bits);
+        if (bits != ~0u) break;
+      }
+    }
+    return i;
+  }
+
   static unsigned equal(const char* p, int key) {
 #ifdef REXC_DETAIL_NEON
     auto cmp = [&](const char* q) {
@@ -640,6 +656,29 @@ inline size_t scan_pair(View s, size_t i, size_t last, int a, int b,
   return View::npos;
 }
 
+#if defined(REXC_DETAIL_AVX2) || defined(REXC_DETAIL_NEON)
+// Reduce exact masks for 32..96 candidate positions. Overlap the
+// final load and merge duplicate lanes before testing uniqueness.
+// npos denotes a miss. Multiple hits require normal iteration.
+inline std::optional<size_t> unique_lane(size_t count, auto mask) {
+  const auto last = count - 32;
+  std::uint64_t hits = mask(0);
+  if (last <= 32) {
+    hits |= std::uint64_t(mask(last)) << last;
+  } else {
+    hits |= std::uint64_t(mask(32)) << 32;
+    unsigned tail = mask(last) >> (64 - last);
+    if (tail) {
+      if (hits || (tail & (tail - 1))) return {};
+      return 64 + std::countr_zero(tail);
+    }
+  }
+  if (!hits) return View::npos;
+  if (hits & (hits - 1)) return {};
+  return std::countr_zero(hits);
+}
+#endif
+
 struct Starts {
   int a = -1, b = -1;
 
@@ -710,21 +749,7 @@ struct Starts {
       auto y = _mm256_cmpeq_epi8(v, _mm256_set1_epi8(char(b)));
       return unsigned(_mm256_movemask_epi8(_mm256_or_si256(x, y)));
     };
-    const auto last = s.size() - 32;
-    std::uint64_t hits = mask(0);
-    if (last <= 32) {
-      hits |= std::uint64_t(mask(last)) << last;
-    } else {
-      hits |= std::uint64_t(mask(32)) << 32;
-      unsigned tail = mask(last) >> (64 - last);
-      if (tail) {
-        if (hits || (tail & (tail - 1))) return {};
-        return 64 + std::countr_zero(tail);
-      }
-    }
-    if (!hits) return View::npos;
-    if (hits & (hits - 1)) return {};
-    return std::countr_zero(hits);
+    return unique_lane(s.size(), mask);
   }
 #endif
 };
@@ -776,33 +801,65 @@ struct Starts {
 template <bool Outside = false>
 inline size_t next_in(View s, size_t pos, Interval r) {
   unsigned span = r.hi - r.lo;
-  for (; s.size() - pos >= 16; pos += 16) {
+#ifdef REXC_DETAIL_AVX2
+  if (s.size() - pos >= 32) {
+    const auto low = _mm256_set1_epi8(char(r.lo));
+    const auto width = _mm256_set1_epi8(char(span));
+    auto lanes = [&](size_t at) {
+      auto v =
+          _mm256_loadu_si256(reinterpret_cast<const __m256i*>(s.data() + at));
+      auto excess = _mm256_subs_epu8(_mm256_sub_epi8(v, low), width);
+      unsigned mask = _mm256_movemask_epi8(
+          _mm256_cmpeq_epi8(excess, _mm256_setzero_si256()));
+      return Outside ? ~mask : mask;
+    };
+    const size_t last = s.size() - 32;
+    for (; pos < last; pos += 32)
+      if (auto mask = lanes(pos)) return pos + std::countr_zero(mask);
+    if (auto mask = lanes(last)) return last + std::countr_zero(mask);
+    return View::npos;
+  }
+#endif
+#if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_SSSE3) || \
+    defined(REXC_DETAIL_WASM)
+  auto packet = [&](size_t at) {
 #ifdef REXC_DETAIL_NEON
-    auto v = vld1q_u8(reinterpret_cast<const std::uint8_t*>(s.data() + pos));
+    auto v = vld1q_u8(reinterpret_cast<const std::uint8_t*>(s.data() + at));
     auto match = vcleq_u8(vsubq_u8(v, vdupq_n_u8(r.lo)), vdupq_n_u8(span));
     auto mask = vget_lane_u64(
         vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(match), 4)), 0);
     if constexpr (Outside) mask = ~mask;
-    if (mask) return pos + std::countr_zero(mask) / 4;
 #elif defined(REXC_DETAIL_SSSE3)
-    auto v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(s.data() + pos));
+    auto v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(s.data() + at));
     auto delta = _mm_sub_epi8(v, _mm_set1_epi8(char(r.lo)));
     auto excess = _mm_subs_epu8(delta, _mm_set1_epi8(char(span)));
     unsigned mask =
         _mm_movemask_epi8(_mm_cmpeq_epi8(excess, _mm_setzero_si128()));
     if constexpr (Outside) mask ^= 0xffffu;
-    if (mask) return pos + std::countr_zero(mask);
 #elif defined(REXC_DETAIL_WASM)
-    auto v = wasm_v128_load(s.data() + pos);
+    auto v = wasm_v128_load(s.data() + at);
     auto delta = wasm_i8x16_sub(v, wasm_i8x16_splat(r.lo));
     unsigned mask =
         wasm_i8x16_bitmask(wasm_u8x16_le(delta, wasm_i8x16_splat(span)));
     if constexpr (Outside) mask ^= 0xffffu;
-    if (mask) return pos + std::countr_zero(mask);
-#else
-    break;
 #endif
+    return mask;
+  };
+  // Keep the main loop at a constant stride. Only a positive packet
+  // needs lane extraction. Any overlapping lanes already missed.
+#ifdef REXC_DETAIL_NEON
+  constexpr int stride = 4;
+#else
+  constexpr int stride = 1;
+#endif
+  if (s.size() - pos >= 16) {
+    const size_t last = s.size() - 16;
+    for (; pos < last; pos += 16)
+      if (auto mask = packet(pos)) return pos + std::countr_zero(mask) / stride;
+    if (auto mask = packet(last)) return last + std::countr_zero(mask) / stride;
+    return View::npos;
   }
+#endif
   for (; pos < s.size(); ++pos)
     if ((unsigned(static_cast<unsigned char>(s[pos]) - r.lo) <= span) != Outside)
       return pos;

@@ -106,20 +106,28 @@ class Regex {
     return run(s, mode, 0, scratch);
   }
 
-  Match search_at(View s, size_t pos, Scratch& scratch) const {
+  template <class Trace = detail::IgnoreRoute>
+  Match search_at(View s, size_t pos, Scratch& scratch, Trace trace = {}) const {
     if (plan->word_literal) {
       Match m;
+      trace("word literal");
       m.small[0] = plan->word_literal->search(s, pos, impl::word);
       return m;
     }
     if (!pos) {
       if (auto table = plan->rows.loaded()) {
         Match m;
-        if (table->hot.search(s, m.small[0], *table)) return m;
+        if (table->hot.search(s, m.small[0], *table)) {
+          trace("hot rows");
+          return m;
+        }
       }
     }
-    if (!plan->possible(s)) return {};
-    return run(s, Mode::search, plan->start_offset(s, pos), scratch);
+    if (!plan->possible(s)) {
+      trace("reject filter");
+      return {};
+    }
+    return run(s, Mode::search, plan->start_offset(s, pos), scratch, trace);
   }
 
   bool padded_search(View s, size_t pos, Match& m) const {
@@ -128,16 +136,23 @@ class Regex {
         [&](size_t i) { return plan->boundary_at(s, i); });
   }
 
-  Match run(View s, Mode mode, std::size_t pos, Scratch& scratch) const {
+  template <class Trace = detail::IgnoreRoute>
+  Match run(View s, Mode mode, std::size_t pos, Scratch& scratch,
+            Trace trace = {}) const {
     Match m;
     if (pos > s.size() || s.size() > plan->max_width ||
-        s.size() - pos < plan->program.min_bytes)
+        s.size() - pos < plan->program.min_bytes) {
+      trace("reject bounds");
       return m;
+    }
     if (plan->byte_plan) {
+      trace("byte lowering");
       auto& re = *plan->byte_plan;
-      auto hit = mode == Mode::full     ? re.match(s)
-                 : mode == Mode::prefix ? re.prefix(s)
-                                        : re.search(s, pos);
+      auto hit = mode == Mode::full ? re.match(s)
+                 : mode == Mode::prefix
+                     ? re.prefix(s)
+                     : re.dispatch<bytes::Regex::Output::captures>(
+                           s, pos, nullptr, trace);
       if (hit) {
         m.plan = plan;
         m.small[0] = hit.view();
@@ -147,14 +162,17 @@ class Regex {
     const auto& p = plan->program;
     if (mode == Mode::search && plan->lines.set >= 0) {
       m.plan = plan;
+      trace("lines");
       m.small[0] = plan->search_line(s, pos);
       return m;
     }
     if (plan->whole_run()) {
+      trace("whole run");
       if (pos) return m;
       mode = Mode::full;
     }
     if (p.code.size() == 1 && plan->run.set >= 0 && mode != Mode::search) {
+      trace("anchored run");
       auto& r = plan->run;
       size_t end = 0, count = 0;
       while (count < r.maximum && end < s.size()) {
@@ -169,8 +187,12 @@ class Regex {
       }
       return m;
     }
-    if (mode == Mode::search && plan->anchored && pos) return m;
+    if (mode == Mode::search && plan->anchored && pos) {
+      trace("reject anchor");
+      return m;
+    }
     if (plan->gap) {
+      trace("gap");
       if (plan->gap->match(s, m.small.data(), [&](int id, int cp) {
             return plan->alphabet.sets[id].has(cp);
           }))
@@ -178,6 +200,7 @@ class Regex {
       return m;
     }
     if (plan->chain) {
+      trace("anchored chain");
       if (plan->chain->match(plan->alphabet, s, mode == Mode::full,
                              m.small.data()) &&
           plan->chain->named)
@@ -185,10 +208,12 @@ class Regex {
       return m;
     }
     if (mode == Mode::search && plan->padded.words) {
+      trace("padded words");
       if (padded_search(s, pos, m)) m.plan = plan;
       return m;
     }
     if (mode == Mode::search && plan->prefix) {
+      trace("prefix");
       size_t end = 0;
       auto initial = pos;
       pos =
@@ -205,15 +230,19 @@ class Regex {
     const bool use_pairs =
         mode == Mode::search && plan->pairs >= 0 && s.size() - pos >= 256;
     if (mode == Mode::search && !use_pairs &&
-        !plan->prefilter.required.possible(s, pos))
+        !plan->prefilter.required.possible(s, pos)) {
+      trace("reject required byte");
       return m;
+    }
     if (auto ordered = plan->engine.get<detail::OrderedScan>();
         mode == Mode::search && ordered && !use_pairs) {
       auto out = m.prepare(p.names.size());
-      if ((!ordered->skip_run && !plan->alphabet.mixed &&
-           s.size() - pos >= 512 &&
-           plan->rows.run(p, s, mode, pos, out, plan->alphabet)) ||
-          ordered->search<true>(p, s, pos, out)) {
+      const bool used_rows =
+          !ordered->skip_run && !plan->alphabet.mixed &&
+          s.size() - pos >= detail::SearchPolicy::rows_min &&
+          plan->rows.run(p, s, mode, pos, out, plan->alphabet);
+      trace(used_rows ? "scalar rows" : "ordered scan");
+      if (used_rows || ordered->search<true>(p, s, pos, out)) {
         if (out[0]) m.plan = plan;
         return m;
       }
@@ -223,6 +252,7 @@ class Regex {
     // delayed capture to resolve through the compiled expression.
     if (p.names.captures()) m.plan = plan;
     if (mode == Mode::search && plan->words.minimum) {
+      trace("word runs");
       plan->words.each(s, pos, [&](size_t at, size_t len) {
         m.small[0] = s.substr(at, len);
         return true;
@@ -230,38 +260,49 @@ class Regex {
       return m;
     }
     if (mode == Mode::search && plan->choices) {
+      trace("choices");
       m.small[0] = plan->choices->search(p, plan->alphabet, s, pos);
       return m;
     }
     if (auto tokens = plan->engine.get<detail::TokenDfa>();
         mode == Mode::search && tokens) {
+      trace("token DFA");
       if (tokens->search(p, s, pos, m.small[0], m.single)) return m;
       m.single = 0;
     }
     if (mode == Mode::search && plan->interior) {
+      trace("interior");
       m.small[0] = plan->interior->search(
           plan->alphabet.sets[plan->interior->body], s, pos);
       return m;
     }
     if (auto keywords = plan->engine.get<detail::Keywords>();
         mode == Mode::search && keywords) {
+      trace("keywords");
       m.small[0] = keywords->search(
           s, pos, m.single, [&](size_t i) { return plan->boundary_at(s, i); });
       return m;
     }
     if (mode == Mode::search && plan->fixed_width()) {
+      trace("fixed span");
       m.small[0] = plan->fixed_span(s, pos);
       return m;
     }
     if (mode == Mode::search && plan->run.set >= 0) {
+      trace("class run");
       m.small[0] =
           plan->run.search(plan->alphabet.sets[plan->run.set], s, pos, m.single);
       return m;
     }
     auto out = m.prepare(p.names.size());
     if (!plan->alphabet.mixed &&
-        plan->rows.run(p, s, mode, pos, out, plan->alphabet))
+        plan->rows.run(p, s, mode, pos, out, plan->alphabet)) {
+      trace("scalar rows");
       return m;
+    }
+    trace(plan->alphabet.mixed ? "mixed NFA"
+          : use_pairs          ? "digit NFA"
+                               : "scalar NFA");
     if (plan->alphabet.mixed)
       plan->mixed_threads<true>(s, mode, pos, out, scratch);
     else if (use_pairs)
@@ -550,11 +591,9 @@ inline std::optional<size_t> Regex::bulk_count(View input) const {
   if (p.byte_plan) return p.byte_plan->find_all(input).count();
   if (p.whole_run()) return test(input);
   if (p.program.min_bytes > input.size() / 2)
-    if (auto keywords = p.engine.get<detail::Keywords>()) {
-      size_t group;
-      return bool(keywords->search(
-          input, 0, group, [&](size_t i) { return p.boundary_at(input, i); }));
-    }
+    if (auto keywords = p.engine.get<detail::Keywords>())
+      return keywords->contains(
+          input, [&](size_t i) { return p.boundary_at(input, i); });
 
   if (input.size() <= 512 && p.columns) {
     return p.columns->count(input);
@@ -636,6 +675,9 @@ inline std::optional<size_t> Regex::bulk_count(View input) const {
       return p.rows.count(p.program, input, p.alphabet);
     return {};
   }
+#ifdef REXC_DETAIL_AVX2
+  if (singles->all_single(input)) return input.size();
+#endif
   return singles->counter.count_symbols(
       p.program, input.size(),
       [&](int id, int c) { return singles->classes[c].bits & (1u << id); },

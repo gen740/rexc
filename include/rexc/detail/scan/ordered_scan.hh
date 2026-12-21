@@ -92,12 +92,23 @@ struct OrderedScan {
         if (first[n.b].bytes.has(i)) starts[i] |= 64;
       }
     }
-    word_start = head.op == Op::boundary;
-    for (int i = 0; i < 256; ++i) {
-      if (first[p.entry].bytes.has(i) && !word(i)) word_start = false;
-      if (word(i)) starts[i] |= 4;
-      if (first[p.entry].bytes.has(i)) starts[i] |= 1;
-      if (n.op != Op::byte || first[n.b].bytes.has(i)) starts[i] |= 2;
+    // Expand the first two predicates by machine word. Only a leading
+    // boundary needs the word flag on the preceding byte.
+    const auto& entry = first[p.entry].bytes;
+    for (unsigned i = 0; i < 4; ++i) {
+      auto a = entry.words[i];
+      auto b = n.op == Op::byte ? first[n.b].bytes.words[i] : ~std::uint64_t{};
+      for (unsigned j = 0; j < 64; ++j)
+        starts[64 * i + j] |= ((a >> j) & 1) | (((b >> j) & 1) << 1);
+    }
+    if (head.op == Op::boundary) {
+      word_start = true;
+      for (int i = 0; i < 256; ++i) {
+        if (word(i))
+          starts[i] |= 4;
+        else if (starts[i] & 1)
+          word_start = false;
+      }
     }
     return !first[p.entry].empty;
   }

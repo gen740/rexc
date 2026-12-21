@@ -63,7 +63,7 @@ struct LiteralCursor {
     return s.find(char(a), start);
   }
 
-#if defined(REXC_DETAIL_AVX2)
+#if defined(REXC_DETAIL_AVX2) || defined(REXC_DETAIL_NEON)
   // After a nonempty greedy run, the byte at its end is a separator.
   // Keep membership bits for the unconsumed lanes in the current block.
   View run(View s, size_t pos, const auto& set) {
@@ -75,6 +75,9 @@ struct LiteralCursor {
     for (;;) {
       if (pos >= resume) {
         if (s.size() - pos < 32) break;
+#ifdef REXC_DETAIL_NEON
+        bits = ByteMask{set.members}.mask(s.data() + pos);
+#else
         auto v =
             _mm256_loadu_si256(reinterpret_cast<const __m256i*>(s.data() + pos));
         auto nibble = _mm256_set1_epi8(15);
@@ -88,6 +91,7 @@ struct LiteralCursor {
                                         _mm256_shuffle_epi8(flags, hi));
         bits = unsigned(~_mm256_movemask_epi8(
             _mm256_cmpeq_epi8(members, _mm256_setzero_si256())));
+#endif
         resume = pos + 32;
       }
       auto lanes = unsigned(bits) >> (pos - (resume - 32));
@@ -112,7 +116,9 @@ struct LiteralCursor {
     while (pos < s.size() && set.has(static_cast<unsigned char>(s[pos]))) ++pos;
     return s.substr(start, pos - start);
   }
+#endif
 
+#ifdef REXC_DETAIL_AVX2
   // Test two mandatory bytes, retaining later candidates for find_all.
   size_t pair(View s, size_t start, View word, size_t gap) {
     if (s.size() - start < word.size()) return View::npos;
@@ -198,23 +204,27 @@ struct LiteralCursor {
 #endif
 
   template <bool Fold = false>
+#ifdef REXC_DETAIL_NEON
+  // Keep cached hits and short tails inline even with the 64-lane refill.
+  [[gnu::always_inline]]
+#endif
   size_t next(View s, size_t start, const char* word) {
 #if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_AVX2)
 #ifdef REXC_DETAIL_NEON
-    constexpr unsigned width = 32, stride = 2;
+    constexpr unsigned width = 64;
 #else
-    constexpr unsigned width = 32, stride = 1;
+    constexpr unsigned width = 32;
 #endif
     for (;;) {
       if (bits) {
-        auto lane = std::countr_zero(bits) / stride;
+        auto lane = std::countr_zero(bits);
         bits &= bits - 1;
-        auto hit = resume - width + lane;
+        auto hit = resume - (width - lane);
         if (hit >= start) return hit;
         continue;
       }
       start = std::max(start, resume);
-      if (s.size() - start < width + 2) break;
+      if (s.size() - start < 34) break;
 #ifdef REXC_DETAIL_NEON
       auto ptr = reinterpret_cast<const std::uint8_t*>(s.data() + start);
       auto block = [&](int at) {
@@ -225,11 +235,19 @@ struct LiteralCursor {
         };
         return vandq_u8(vandq_u8(eq(0), eq(1)), eq(2));
       };
-      auto a = block(0), b = block(16);
-      // Two bits per lane fit the two vectors into one register.
-      constexpr uint8x16_t weights = {1, 4, 16, 64, 1, 4, 16, 64,
-                                      1, 4, 16, 64, 1, 4, 16, 64};
-      auto packed = vpaddq_u8(vandq_u8(a, weights), vandq_u8(b, weights));
+      // Pack four vectors into one bit per candidate start.
+      constexpr uint8x16_t weights = {1, 2, 4, 8, 16, 32, 64, 128,
+                                      1, 2, 4, 8, 16, 32, 64, 128};
+      auto pair = [&](int at) {
+        return vpaddq_u8(vandq_u8(block(at), weights),
+                         vandq_u8(block(at + 16), weights));
+      };
+      // A half packet uses the upper 32 bits. Both masks count back
+      // from resume, so an increment never has to remember the width.
+      auto half = s.size() - start < width + 2;
+      auto packed = half ? vpaddq_u8(vdupq_n_u8(0), pair(0))
+                         : vpaddq_u8(pair(0), pair(32));
+      resume = start + (half ? 32 : width);
       bits = vgetq_lane_u64(vreinterpretq_u64_u8(vpaddq_u8(packed, packed)), 0);
 #else
       auto eq = [&](int j) {
@@ -240,8 +258,8 @@ struct LiteralCursor {
       };
       auto matches = _mm256_and_si256(_mm256_and_si256(eq(0), eq(1)), eq(2));
       bits = unsigned(_mm256_movemask_epi8(matches));
-#endif
       resume = start + width;
+#endif
     }
 #endif
     if constexpr (Fold) {

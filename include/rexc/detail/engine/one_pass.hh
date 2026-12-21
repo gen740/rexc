@@ -1,5 +1,6 @@
 #pragma once
 #include "../jit/tagged.hh"
+#include "../scan/scan.hh"
 
 namespace rexc::detail {
 
@@ -169,12 +170,27 @@ struct OnePass {
               bounded = pc;
               auto prefix = s.substr(0, s.size() - r.after);
 #ifdef REXC_DETAIL_NEON
-              while (prefix.size() >= 16) {
+              auto key = vdupq_n_u8(r.suffix);
+              while (prefix.size() >= 32) {
                 auto ptr = reinterpret_cast<const std::uint8_t*>(
-                    prefix.data() + prefix.size() - 16);
-                if (vmaxvq_u8(vceqq_u8(vld1q_u8(ptr), vdupq_n_u8(r.suffix))))
-                  break;
-                prefix.remove_suffix(16);
+                    prefix.data() + prefix.size() - 32);
+                auto hi = vceqq_u8(vld1q_u8(ptr + 16), key);
+                auto lo = vceqq_u8(vld1q_u8(ptr), key);
+                if (vmaxvq_u8(vorrq_u8(lo, hi))) break;
+                prefix.remove_suffix(32);
+              }
+              if (prefix.size() >= 16)
+                prefix.remove_suffix(ByteBlock::skip<true>(
+                    prefix.data() + prefix.size() - 16, r.suffix));
+#elif defined(REXC_DETAIL_AVX2)
+              constexpr auto width = ByteBlock::width;
+              // rfind examines the full remaining prefix. Leave it less
+              // than one packet, even when the loop starts late in s.
+              while (prefix.size() >= width) {
+                auto block = prefix.data() + prefix.size() - width;
+                auto skip = ByteBlock::skip<true>(block, r.suffix);
+                prefix.remove_suffix(skip);
+                if (skip != width) break;
               }
 #endif
               auto last = prefix.rfind(char(r.suffix));
