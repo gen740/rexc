@@ -46,14 +46,7 @@ struct LiteralCursor {
         if constexpr (Pair) eq = vorrq_u8(eq, vceqq_u8(v, vdupq_n_u8(b)));
         return eq;
       };
-      constexpr uint8x16_t weights = {1, 2, 4, 8, 16, 32, 64, 128,
-                                      1, 2, 4, 8, 16, 32, 64, 128};
-      auto lo =
-          vpaddq_u8(vandq_u8(mask(0), weights), vandq_u8(mask(16), weights));
-      auto hi =
-          vpaddq_u8(vandq_u8(mask(32), weights), vandq_u8(mask(48), weights));
-      auto packed = vpaddq_u8(lo, hi);
-      bits = vgetq_lane_u64(vreinterpretq_u64_u8(vpaddq_u8(packed, packed)), 0);
+      bits = ByteMask::pack(mask(0), mask(16), mask(32), mask(48));
 #endif
       resume = start + width;
     }
@@ -228,27 +221,25 @@ struct LiteralCursor {
 #ifdef REXC_DETAIL_NEON
       auto ptr = reinterpret_cast<const std::uint8_t*>(s.data() + start);
       auto block = [&](int at) {
-        auto eq = [&](int j) {
-          auto v = vld1q_u8(ptr + at + j);
-          if constexpr (Fold) v = vorrq_u8(v, vdupq_n_u8(32));
-          return vceqq_u8(v, vdupq_n_u8(word[j]));
+        auto compare = [&](int j) {
+          auto input = vld1q_u8(ptr + at + j);
+          auto expected = vdupq_n_u8(word[j]);
+          if constexpr (Fold) return veorq_u8(input, expected);
+          return vceqq_u8(input, expected);
         };
-        return vandq_u8(vandq_u8(eq(0), eq(1)), eq(2));
-      };
-      // Pack four vectors into one bit per candidate start.
-      constexpr uint8x16_t weights = {1, 2, 4, 8, 16, 32, 64, 128,
-                                      1, 2, 4, 8, 16, 32, 64, 128};
-      auto pair = [&](int at) {
-        return vpaddq_u8(vandq_u8(block(at), weights),
-                         vandq_u8(block(at + 16), weights));
+        auto a = compare(0), b = compare(1), c = compare(2);
+        if constexpr (!Fold) return vandq_u8(vandq_u8(a, b), c);
+        // A folded triple consists entirely of ASCII letter pairs.
+        // Ignore the case bit once, after combining the mismatches.
+        auto diff = vorrq_u8(vorrq_u8(a, b), c);
+        return vceqzq_u8(vbicq_u8(diff, vdupq_n_u8(32)));
       };
       // A half packet uses the upper 32 bits. Both masks count back
       // from resume, so an increment never has to remember the width.
       auto half = s.size() - start < width + 2;
-      auto packed = half ? vpaddq_u8(vdupq_n_u8(0), pair(0))
-                         : vpaddq_u8(pair(0), pair(32));
+      bits = half ? std::uint64_t(ByteMask::pack(block(0), block(16))) << 32
+                  : ByteMask::pack(block(0), block(16), block(32), block(48));
       resume = start + (half ? 32 : width);
-      bits = vgetq_lane_u64(vreinterpretq_u64_u8(vpaddq_u8(packed, packed)), 0);
 #else
       auto eq = [&](int j) {
         auto v = _mm256_loadu_si256(
@@ -262,14 +253,18 @@ struct LiteralCursor {
 #endif
     }
 #endif
-    if constexpr (Fold) {
-      for (; s.size() - start >= 3; ++start)
-        if ((s[start] | 32) == word[0] && (s[start + 1] | 32) == word[1] &&
-            (s[start + 2] | 32) == word[2])
-          return start;
-      return View::npos;
-    }
-    return s.find(View(word, 3), start);
+#ifndef REXC_DETAIL_NEON
+    if constexpr (!Fold) return s.find(View(word, 3), start);
+#endif
+    // At most 31 starts remain on NEON. A library call for this tail
+    // forces register saves even when a full packet supplies the hit.
+    constexpr int mask = Fold ? 32 : 0;
+    for (; s.size() - start >= 3; ++start)
+      if ((s.data()[start] | mask) == word[0] &&
+          (s.data()[start + 1] | mask) == word[1] &&
+          (s.data()[start + 2] | mask) == word[2])
+        return start;
+    return View::npos;
   }
 };
 

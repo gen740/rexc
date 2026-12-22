@@ -7,21 +7,40 @@
 
 namespace rexc::detail {
 
+#ifdef REXC_DETAIL_NEON
+inline constexpr size_t class_packet_size = 16;
+#else
+inline constexpr size_t class_packet_size = 32;
+#endif
+
 // Verify an interior run in whole packets. The final packet may overlap
 // the preceding one, but never the boundary predicates.
 inline bool all_in_class(const char* first, size_t length, const Bits& set) {
-  if (length < 32) {
+  if (length < class_packet_size) {
     for (size_t i = 0; i < length; ++i)
       if (!set.has(static_cast<unsigned char>(first[i]))) return false;
     return true;
   }
   ByteMask mask{set};
+#ifdef REXC_DETAIL_NEON
+  // A single rejected byte is enough. Reduce the vector directly.
+  auto end = first + length;
+  while (end - first > 32) {
+    if (!vminvq_u8(vandq_u8(mask.lanes(first), mask.lanes(first + 16))))
+      return false;
+    first += 32;
+  }
+  auto last = mask.lanes(end - 16);
+  if (end - first > 16) last &= mask.lanes(first);
+  return vminvq_u8(last);
+#else
   while (length > 32) {
     if (~mask.mask(first)) return false;
     first += 32;
     length -= 32;
   }
   return mask.mask(first + length - 32) == UINT32_MAX;
+#endif
 }
 
 // Advance only through confirmed rejections. A partial group leaves
@@ -116,7 +135,12 @@ inline size_t next_tail(View s, size_t pos, char tail, size_t step) {
         continue;
       } else {
         const auto from = pos;
-        pos = Sparse ? sparse_byte(s, pos, tail) : s.find(tail, pos);
+#ifdef REXC_DETAIL_NEON
+        if constexpr (Sparse)
+          pos = scan_byte_blocks<true>(s, pos, vdupq_n_u8(tail));
+        else
+#endif
+          pos = s.find(tail, pos);
         // A long seek has already checked the whole exclusion window.
         if (pos == View::npos || pos - from >= step - 1) return pos;
       }

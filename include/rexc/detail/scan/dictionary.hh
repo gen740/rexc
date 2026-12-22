@@ -99,6 +99,12 @@ class Dictionary {
     return root[c];
   }
 
+  // In a short, uniform trie this is the node immediately before
+  // the first fork. Compare its entire path with one prefix check.
+  int stem = 0;
+  char prefix[32]{};
+  Bits endings;
+
   struct Prefix {
     std::uint32_t key = 0;
     int node = 0;
@@ -194,6 +200,36 @@ class Dictionary {
     }
   }
 
+  void prepare_uniform(int node) {
+    // Only follow exact, unbranched edges. The final byte is checked
+    // separately, so even duplicate words stop before the terminal.
+    while (nodes[node].depth < int(maximum)) {
+      stem = node;
+      prefix[nodes[node].depth - 1] = char(nodes[node].byte);
+      node = nodes[node].child;
+      if (nodes[node].sibling) break;
+    }
+    for (const auto& n : nodes)
+      if (n.priority) endings.set(n.byte);
+  }
+
+  // Keep this bounded verifier out of the general trie scan loop.
+  [[gnu::noinline]] Capture search_uniform(View text, size_t pos) const {
+    View head(prefix, nodes[stem].depth);
+    auto hit = search_fixed_words(
+        text, pos, maximum, char(single_lead), endings, [&](View word) {
+          if (!word.starts_with(head)) return false;
+          if (head.size() + 1 == maximum) return true;
+          int node = stem;
+          for (unsigned char byte : word.substr(head.size())) {
+            node = edge(node, byte);
+            if (!node) return false;
+          }
+          return nodes[node].priority != 0;
+        });
+    return hit.empty() ? Capture{} : Capture(hit);
+  }
+
  public:
   size_t min_width() const { return minimum; }
 
@@ -207,28 +243,6 @@ class Dictionary {
         std::count(pattern.begin(), pattern.end(), '|') < 8)
       return false;
     return true;
-  }
-
-  // Both compact alternatives and the trie accept the same strict
-  // language. Consumers must discard partial output on failure.
-  static bool literals(View pattern, auto append) {
-    static constexpr auto special = [] {
-      std::array<bool, 256> mask{};
-      for (unsigned char c : View(R"(\.[]()^$*+?{})")) mask[c] = true;
-      return mask;
-    }();
-    for (;;) {
-      auto end = pattern.find('|');
-      auto part = pattern.substr(0, end);
-      if (part.starts_with("(?:") && part.ends_with(')'))
-        part = part.substr(3, part.size() - 4);
-      if (part.empty()) return false;
-      for (unsigned char c : part)
-        if (special[c]) return false;
-      if (!append(part)) return false;
-      if (end == View::npos) return true;
-      pattern.remove_prefix(end + 1);
-    }
   }
 
   static std::unique_ptr<Dictionary> parse(View pattern) {
@@ -276,7 +290,7 @@ class Dictionary {
       result->insert(part, rank, cache.get(), shift);
       return true;
     };
-    if (!literals(pattern, append)) return {};
+    if (!for_each_literal(pattern, append)) return {};
     // Two folded heads can share a more selective interior fingerprint.
     // Keep the exact trie as the authority for both bytes and priority.
     if (result->keys.count == 2 && result->minimum >= 4 && second && !distinct) {
@@ -290,6 +304,14 @@ class Dictionary {
       int child = result->nodes[0].child;
       if (!result->nodes[child].sibling)
         result->single_lead = result->nodes[child].byte;
+      // A short uniform dictionary needs no failure links. Restarting
+      // after a rejected candidate costs at most 32 trie transitions.
+      if (result->single_lead >= 0 && result->minimum == result->maximum &&
+          result->maximum <= std::size(result->prefix) &&
+          result->nodes.size() < 1024) {
+        result->prepare_uniform(child);
+        return result;
+      }
       result->gap = common.size() - 1;
       result->anchor = static_cast<unsigned char>(common.back()) | 32;
     }
@@ -402,12 +424,12 @@ class Dictionary {
     while (pos <= last) {
       if constexpr (Filter) {
 #if defined(REXC_DETAIL_AVX2) || defined(REXC_DETAIL_NEON)
+        constexpr size_t block = sizeof(starts(data)) * 8;
         if (minimum >= 8 && pos >= known) {
 #ifdef REXC_DETAIL_NEON
-          constexpr size_t block = 64;
           size_t required = minimum >= 12 ? 12 : 8;
 #else
-          constexpr size_t block = 32, required = 8;
+          constexpr size_t required = 8;
 #endif
           while (text.size() - pos >= block) {
             auto candidates = starts(data + pos);
@@ -426,6 +448,11 @@ class Dictionary {
         while (i > known && alphabet[data[i - 1]]) --i;
         if (i > known) {
           pos = known = i;
+#ifdef REXC_DETAIL_NEON
+          // Reuse the checked suffix only in the scalar tail. Otherwise
+          // keep pos == known so the next iteration can resume SIMD.
+          if (text.size() - i < block) known = end;
+#endif
           continue;
         }
         known = end;
@@ -466,8 +493,9 @@ class Dictionary {
                  ? indexed<true>(text, pos)
                  : indexed<false>(text, pos);
     if (single_lead >= 0 && mode == Mode::search) {
-      pos = sparse_byte(text, pos, char(single_lead));
+      pos = word_initial(text, pos, char(single_lead));
       if (pos == View::npos) return {};
+      if (stem) return search_uniform(text, pos);
     }
     int q = 0, best = 0;
     unsigned budget = 4;

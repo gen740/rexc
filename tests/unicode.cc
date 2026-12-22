@@ -31,6 +31,37 @@ static_assert(u::regex<"(?i)σка">.test("ςКА"));
 static_assert(u::regex<R"(\p{L}{256})">.capture_count() == 0);
 static_assert(u::regex<R"([\w&&\p{Greek}]+)">.test("Ωβ"));
 
+// Lower every program explicitly. The optimized planner can represent a
+// counted repeat without emitting the instructions required by threads().
+struct ScalarOracle {
+  rexc::unicode::impl::Alphabet alphabet;
+  rexc::detail::Program program;
+
+  explicit ScalarOracle(std::string_view pattern) {
+    rexc::detail::Compiler compiler{pattern, true};
+    compiler.parse_tree(&alphabet);
+    compiler.lower_tree();
+    program = std::move(compiler.p);
+  }
+};
+
+// Compare optimized search with the ordered scalar machine, including
+// offsets inside an encoding and equal strings at different addresses.
+void check_search(const u::Regex& re, const ScalarOracle& plan,
+                  std::string_view input, size_t offset = 0) {
+  auto pos = rexc::utf8::impl::boundary(input, offset);
+  std::vector<rexc::detail::Capture> expected(plan.program.names.size());
+  std::vector<size_t> scratch;
+  rexc::detail::LargePlan::threads(
+      plan.program, input, rexc::detail::Mode::search, pos, expected.data(),
+      scratch, rexc::unicode::impl::Cursor{plan.alphabet});
+  auto got = re.search(input, offset);
+  for (size_t k = 0; k < expected.size(); ++k) {
+    assert(got[k] == expected[k]);
+    if (got[k]) assert(got[k]->data() == expected[k]->data());
+  }
+}
+
 void check_range(const u::Regex& re, std::string_view text) {
   size_t pos = 0, hits = 0;
   for (const auto& m : re.find_all(text)) {
@@ -343,6 +374,54 @@ int main() {
         assert(m.view().data() ==
                text.data() + (i < 8 ? text.size() - mixed.size() : 0));
         check_range(*bounded, text);
+      }
+    }
+    // A direct two-byte run must stop at the winning capture's width.
+    // Exercise both the four-scalar batches and the scalar tail.
+    constexpr auto ordered = R"((\pL{9})|(\pL{8})|(\pL{7})|(\pL{6})|(\pL{5}))";
+    auto widths = u::compile(ordered);
+    assert(widths);
+    ScalarOracle ordered_plan(ordered);
+    for (size_t n = 0; n <= 10; ++n) {
+      for (auto gap : {"a", "猫", "𠀀", "©", "!", "\xc0\x81", "\xd0!"}) {
+        auto text = mixed.substr(0, 2 * n) + gap + mixed;
+        for (size_t offset = 0; offset <= 2 * n + 1; ++offset)
+          check_search(*widths, ordered_plan, text, offset);
+        check_range(*widths, text);
+      }
+    }
+    // Seven two-byte letters followed by an ASCII letter can still match.
+    // Only a rejected ASCII byte may discard the preceding short run.
+    for (size_t i = 0; i <= 9; ++i) {
+      for (auto letter : {""sv, "a"sv, "猫"sv, "𠀀"sv}) {
+        auto head = mixed.substr(0, 2 * i);
+        head += letter;
+        auto text = head + "!" + mixed;
+        auto hit = bounded->search(text);
+        bool enough = i + !letter.empty() >= 8;
+        assert(hit && hit.view() == (enough ? head : mixed));
+        assert(hit.view().data() ==
+               text.data() + (enough ? 0 : head.size() + 1));
+        check_range(*bounded, text);
+      }
+    }
+    // Move the last byte of the minimum window through each encoding.
+    // A malformed lead must leave the next possible start intact.
+    for (auto pattern : {R"(\pL{17,23})", R"(\pL{32})"}) {
+      auto re = u::compile(pattern);
+      assert(re);
+      ScalarOracle plan(pattern);
+      for (auto edge :
+           {"α"sv, "猫"sv, "𠀀"sv, "©"sv, "☃"sv, "🦊"sv, "\xff"sv, "\xc1\x80"sv,
+            "\xf0\x90\x80"sv, "\x80\x80\x80\x80"sv, "α\x80\x80"sv}) {
+        for (size_t prefix : {13, 16, 28, 31}) {
+          std::string text(prefix, 'a');
+          text += edge;
+          text.append(70, 'b');
+          for (size_t offset = 0; offset <= 3; ++offset)
+            check_search(*re, plan, text, offset);
+          check_range(*re, text);
+        }
       }
     }
     // U+20000..U+2003F share a full membership word. Check both lanes of
@@ -766,6 +845,24 @@ int main() {
     assert((*it)[1] == "ab" && (*it).view().data() == input.data() + seam);
     assert(std::ranges::distance(range) == std::ptrdiff_t(input.size() - 1));
   }
+  // An ASCII head may extend only before a non-ASCII scalar. The
+  // rejected lane is lookahead for its predecessor, even many blocks
+  // into a count. Also cover a real ASCII exception and malformed UTF-8.
+  for (auto pattern : {R"((x猫)|\p{Any})", R"((x猫)|(xy)|\p{Any})",
+                       R"((x猫)|(xy)|(za)|\p{Any})"}) {
+    auto re = u::compile(pattern);
+    assert(re);
+    for (size_t seam : {15, 16, 31, 32, 63, 64, 127, 128, 255, 256, 511, 512}) {
+      for (auto tail : {"猫"sv, "y"sv, "za"sv, "\xe7\x8c"sv, "\xff"sv, ""sv}) {
+        std::string text(seam, 'x');
+        text += tail;
+        text.append(270, 'x');
+        text += "猫";
+        check_range(*re, text);
+        check_range(*re, std::string_view(text).substr(0, seam + tail.size()));
+      }
+    }
+  }
   check_range(*u::compile("^"), "猫");
   check_range(*u::compile(R"(^ *(\w+) +(\w+) +(\w+))"), "  один два три");
   check_range(*u::compile(R"(\p{L}*?)"), "猫☀β");
@@ -800,7 +897,7 @@ int main() {
         R"(\w+\s+猫猫!? )", R"([^,\s](\s*)[-+]+(\s*))", R"(^(\w*)\b)",
         R"(^(\s*)#!(.*))", R"((\s*)\b(?:abc|ab|word|bb)\b(\s*))",
         R"(([! ]*)\b(?:abc|ab|word|bb)\b([? ]*))"}) {
-    rexc::unicode::impl::Plan plan(pattern);
+    ScalarOracle plan(pattern);
     auto re = u::compile(pattern);
     assert(re);
     for (std::string_view s : {"абвгдежзий мир !",
@@ -904,6 +1001,24 @@ int main() {
     assert(it != range.end() && (*it)[15] == "y");
   }
   {
+    // A full ASCII block can include NUL and newlines. Test every exit
+    // lane with a class that accepts all ASCII and a narrower one.
+    for (auto pattern : {R"((?s).*)", R"([^\n]+)", R"(\pL+)"}) {
+      auto re = u::compile(pattern);
+      assert(re);
+      ScalarOracle oracle(pattern);
+      for (size_t lane = 0; lane <= 64; ++lane) {
+        for (auto gap : {"\0"sv, "\n"sv, "π"sv, "\xf4\x90\x80\x80"sv}) {
+          std::string text(64 + lane, 'a');
+          text += gap;
+          text.append(65, 'b');
+          check_search(*re, oracle, text);
+          check_range(*re, text);
+        }
+      }
+    }
+  }
+  {
     auto any = u::compile(R"((?s:.)+)");
     auto plane = u::compile(R"([\x{10000}-\x{10ffff}]+)");
     auto pair = "\xf0\x90\x80\x80\xf4\x8f\xbf\xbf"sv;
@@ -916,6 +1031,30 @@ int main() {
         assert(re->search(text).view().size() == 12);
         check_range(*re, text);
       }
+    }
+
+    // Every supplementary scalar is accepted. The count and the run
+    // scanner must both stop bulk validation at overlong or invalid input.
+    auto single = u::compile(R"([\x{10000}-\x{10ffff}])");
+    assert(single);
+    ScalarOracle oracle(R"([\x{10000}-\x{10ffff}]+)");
+    std::string block;
+    for (int i = 0; i < 12; ++i) block += pair;
+    for (size_t lane = 0; lane <= 16; ++lane) {
+      for (auto bytes :
+           {"\xf0\x8f\xbf\xbf"sv, "\xf4\x90\x80\x80"sv, "\xf5\x80\x80\x80"sv,
+            "\xf2\x80!\x80"sv, "\xf3\x80\xbf!"sv, "\xf1\x7f\x80\x80"sv,
+            "\xf1\x80\x80\x80"sv, "猫"sv, "!"sv}) {
+        auto text = block;
+        text.replace(lane * 4, 4, bytes);
+        check_search(*plane, oracle, text);
+        check_range(*single, text);
+      }
+    }
+    for (size_t n = 0; n <= block.size(); ++n) {
+      auto tail = std::string_view(block).substr(0, n);
+      check_search(*plane, oracle, tail);
+      assert(single->find_all(tail).count() == n / 4);
     }
   }
 
@@ -973,20 +1112,13 @@ int main() {
   for (auto pattern : {"(?i)Шерлок Холмс", "(?i)ABK", "(?i)фАa", "(?i)βΓΘ",
                        "(?i:аБв)[^!]", "[xy]ab[猫犬]", "(?i)faß", "(?i)K."}) {
     auto re = u::compile(pattern);
-    rexc::unicode::impl::Plan plan(pattern);
+    ScalarOracle plan(pattern);
     for (auto input :
          {"..шЕРЛОК хОЛМС", "abKABk", "!βγθ", "xxФаA", "абв猫", "yab犬", "FAẞ",
           "\xff"
           "faß",
           "Kx", "Шерлок Хо"}) {
-      rexc::detail::Capture expected;
-      std::vector<size_t> scratch;
-      rexc::detail::LargePlan::threads(
-          plan.program, input, rexc::detail::Mode::search, 0, &expected, scratch,
-          rexc::unicode::impl::Cursor{plan.alphabet});
-      auto actual = re->search(input);
-      assert(actual[0] == expected);
-      if (expected) assert(actual.view().data() == expected->data());
+      check_search(*re, plan, input);
     }
   }
   for (auto pattern : {R"(\b\w+\b)",
@@ -1011,26 +1143,14 @@ int main() {
                        R"((?:\p{Lowercase}|\p{Uppercase}){4})"}) {
     auto re = u::compile(pattern);
     assert(re);
-    rexc::unicode::impl::Plan plan(pattern);
+    ScalarOracle plan(pattern);
     for (size_t i = 0; i < 68; ++i) {
       auto input = std::string(i, '!') + "ab 猫界a ᲁжон Ирен zzabc éabc猫 " +
                    std::string(288, ' ') +
                    " foo bar 123 a bb 漢Kaba \xff"
                    "bb a";
-      std::vector<size_t> scratch;
-      for (auto offset : {size_t(0), i, i + 4, i + 17, input.size()}) {
-        auto pos = rexc::utf8::impl::boundary(input, offset);
-        std::vector<rexc::detail::Capture> expected(plan.program.names.size());
-        rexc::detail::LargePlan::threads(
-            plan.program, input, rexc::detail::Mode::search, pos,
-            expected.data(), scratch,
-            rexc::unicode::impl::Cursor{plan.alphabet});
-        auto got = re->search(input, offset);
-        for (size_t k = 0; k < expected.size(); ++k) {
-          assert(got[k] == expected[k]);
-          if (got[k]) assert(got[k]->data() == expected[k]->data());
-        }
-      }
+      for (auto offset : {size_t(0), i, i + 4, i + 17, input.size()})
+        check_search(*re, plan, input, offset);
     }
   }
   for (auto pattern :

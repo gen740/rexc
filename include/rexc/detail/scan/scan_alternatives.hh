@@ -3,11 +3,65 @@
 
 #include "byte_heads.hh"
 #include "scan_class.hh"
+#include "scan_literal.hh"
 
 namespace rexc::detail {
 
-// Collect literal alternatives in source order. Each byte and each branch
-// uses at least one instruction, so their storage is bounded by the program.
+// Both compact alternatives and the trie accept the same strict
+// language. Consumers must discard partial output on failure.
+inline bool for_each_literal(View pattern, auto append) {
+  for (;;) {
+    auto end = pattern.find('|');
+    auto part = pattern.substr(0, end);
+    if (part.starts_with("(?:") && part.ends_with(')'))
+      part = part.substr(3, part.size() - 4);
+    if (part.empty()) return false;
+    for (unsigned char c : part)
+      if (!ordinary_byte[c]) return false;
+    if (!append(part)) return false;
+    if (end == View::npos) return true;
+    pattern.remove_prefix(end + 1);
+  }
+}
+
+// Probe adjacent tokens before entering a block scan. Keep its first
+// load aligned with the original buffer, including after a one-byte miss.
+[[gnu::always_inline]] constexpr size_t word_initial(View text, size_t start,
+                                                     char first) {
+  if (start >= text.size()) return View::npos;
+  if (text[start] == first) return start;
+  if (start + 1 < text.size() && text[start + 1] == first) return start + 1;
+  return sparse_byte(text, start, first);
+}
+
+// Start at the offset found by word_initial. The two endpoints are
+// necessary but need not identify a word. Only the verifier decides.
+// The caller bounds width, hence the work per surviving start is bounded.
+[[gnu::always_inline]] constexpr View search_fixed_words(View text, size_t start,
+                                                         size_t width,
+                                                         char first,
+                                                         const Bits& endings,
+                                                         auto verify) {
+  if (text.size() < width || start > text.size() - width) return {};
+  const size_t end = text.size() - width + 1;
+  const size_t gap = width - 1;
+  Starts marker;
+  marker.a = static_cast<unsigned char>(first);
+  size_t i = start;
+  while (i < end) {
+    if (endings.has(static_cast<unsigned char>(text[i + gap])) &&
+        verify(text.substr(i, width)))
+      return text.substr(i, width);
+    if (std::is_constant_evaluated())
+      i = text.find(first, i + 1);
+    else
+      i = marker.next_with(text, i + 1, end, endings, int(gap));
+  }
+  return {};
+}
+
+// Collect nonempty alternatives in source order. A shared prefix may
+// occur in several words, but the total storage is always bounded.
 struct Alternatives {
   static constexpr size_t buckets = 8;
   char bytes[limit]{};
@@ -18,21 +72,37 @@ struct Alternatives {
   bool common = true;
   Bits first_bytes;
   ClassRun rejected;
-  // All branches may share a greedy, non-empty trailing class.
+  // The final class is either a greedy run after each word, or a single
+  // byte after one common prefix. These two forms are mutually exclusive.
   Bits trailing{};
-  bool extended = false;
+  bool extended = false, shared_prefix = false;
 
-  constexpr bool collect(const auto& p, int pc, bool captured) {
-    auto n = p.code[pc];
-    // A backward edge in the lowered graph is a repetition. Following it
-    // here could revisit this split without consuming a byte.
-    if (n.op == Op::alt)
-      return n.a < pc && n.b < pc && collect(p, n.a, captured) &&
-             collect(p, n.b, captured);
-    auto first = used;
+  constexpr bool collect(const auto& p, int pc, bool captured, size_t first,
+                         size_t pending, size_t& capacity) {
     bool has_tail = false;
     while (pc) {
-      n = p.code[pc];
+      auto n = p.code[pc];
+      if (n.op == Op::alt) {
+        // A split must lead strictly toward acceptance. Emit its preferred
+        // arm first, then copy the shared prefix for the remaining arm.
+        // Each pending arm needs at least one slot. Limit products to a
+        // single filter, even for an exponentially branching input.
+        if (n.a >= pc || n.b >= pc) return false;
+        size_t prefix = used - first;
+        if (prefix) {
+          if (captured) return false;
+          capacity = buckets;
+        }
+        if (count + pending + 1 >= capacity ||
+            !collect(p, n.a, captured, first, pending + 1, capacity))
+          return false;
+        if (prefix > std::size(bytes) - used) return false;
+        if (prefix) std::copy_n(bytes + first, prefix, bytes + used);
+        first = used;
+        used += prefix;
+        pc = n.b;
+        continue;
+      }
       if (captured && n.op == Op::save && n.a == 3 && !n.b) break;
       if (n.op != Op::byte || used >= std::size(bytes)) return false;
       auto branch = p.code[n.b];
@@ -68,7 +138,7 @@ struct Alternatives {
   }
 
   // Each bit represents one branch, in source order. Intersecting all
-  // four tables identifies exact two-byte prefixes, including binary data.
+  // four tables identifies exact pairs of bytes, including binary data.
   struct PrefixFilter {
     std::uint8_t low[2][16]{}, high[2][16]{}, offsets[buckets]{};
 #ifdef REXC_DETAIL_NEON
@@ -81,6 +151,21 @@ struct Alternatives {
     int base = -1;
     bool ready = false, capitals = false;
     size_t offset = 0, gap = 1;
+
+#ifdef REXC_DETAIL_NEON
+    // Pick the less frequent of the next two columns. Every arm must
+    // cover both keys, even when its trailing class is present.
+    static constexpr size_t ascii_gap(const Alternatives& a) {
+      int score = 0;
+      size_t at = 0;
+      for (int i = 0; i < a.count; ++i) {
+        if (a.lengths[i] < 3) return 1;
+        score += letter_rank(a.bytes[at + 1]) - letter_rank(a.bytes[at + 2]);
+        at += a.lengths[i];
+      }
+      return score > 0 ? 2 : 1;
+    }
+#endif
 
     constexpr void build(const Alternatives& a) {
       if (size_t(a.count) > std::size(offsets)) return;
@@ -100,20 +185,23 @@ struct Alternatives {
         gap = w;
         step += a.lengths[i];
       }
-      this->offset = gap - 1;
+      offset = gap - 1;
+#ifdef REXC_DETAIL_NEON
+      if (!offset) gap = ascii_gap(a);
+#endif
       capitals = true;
-      int offset = 0;
+      size_t cursor = 0;
       for (int i = 0; i < a.count; ++i) {
         if (a.lengths[i] < 2) return;
-        capitals &= a.bytes[offset] >= 'A' && a.bytes[offset] <= 'Z';
-        offsets[i] = offset;
+        capitals &= a.bytes[cursor] >= 'A' && a.bytes[cursor] <= 'Z';
+        offsets[i] = cursor;
         for (int j = 0; j < 2; ++j) {
-          auto b = static_cast<unsigned char>(
-              a.bytes[offset + this->offset + j * gap]);
+          auto b =
+              static_cast<unsigned char>(a.bytes[cursor + offset + j * gap]);
           low[j][b & 15] |= 1u << i;
           high[j][b >> 4] |= 1u << i;
         }
-        offset += a.lengths[i];
+        cursor += a.lengths[i];
       }
       if (capitals) {
         int first = 255, last = 0;
@@ -137,10 +225,9 @@ struct Alternatives {
       // The first must be a continuation byte for the 64-entry table.
       // The following bytes use only their low nibbles. A positive
       // block still goes through candidates() and full verification.
-      if (gap > 1) {
+      if (offset) {
         for (int i = 0; i < a.count; ++i) {
-          auto c =
-              static_cast<unsigned char>(a.bytes[offsets[i] + this->offset]);
+          auto c = static_cast<unsigned char>(a.bytes[offsets[i] + offset]);
           if ((c & 192) != 128) return;
           initial[c & 63] |= 1u << i;
           if (gap == 2) {
@@ -190,7 +277,7 @@ struct Alternatives {
       auto possible = [&](const std::uint8_t* p) {
         auto x = vsubq_u8(vld1q_u8(p), vdupq_n_u8(base));
 
-        auto next = vld1q_u8(p + (Multi ? gap : 1));
+        auto next = vld1q_u8(p + gap);
         auto y = vandq_u8(next, vdupq_n_u8(15));
         if constexpr (Multi) {
           auto hits = vandq_u8(vqtbl4q_u8(vld1q_u8_x4(initial), x),
@@ -209,7 +296,7 @@ struct Alternatives {
                           : vqtbl1q_u8(vld1q_u8(initial), x);
         return vandq_u8(heads, vqtbl1q_u8(vld1q_u8(low[1]), y));
       };
-      auto lookahead = Multi ? std::max(size_t(5), offset + gap) : 1;
+      auto lookahead = Multi ? std::max(size_t(5), offset + gap) : gap;
       for (; text.size() - start >= 32 + lookahead; start += 32) {
         auto p = reinterpret_cast<const std::uint8_t*>(text.data() + start +
                                                        (Multi ? offset : 0));
@@ -241,7 +328,7 @@ struct Alternatives {
       return start;
     }
 
-    // Both loads are in bounds when there are at least width + 1 bytes.
+    // Both loads are in bounds when there are at least width + gap bytes.
     auto candidates(const char* p, std::uint8_t* bits, size_t gap = 1) const {
 #ifdef REXC_DETAIL_NEON
       auto lookup = [&](int j) {
@@ -324,6 +411,11 @@ struct Alternatives {
     return s.substr(0, end);
   }
 
+  // Two distinct initial bytes identify a single possible branch.
+  constexpr View verify_distinct(View s) const {
+    return s.front() == bytes[0] ? verify(s, 0, 0) : verify(s, 1, lengths[0]);
+  }
+
   constexpr View verify_all(View s) const {
     size_t offset = 0;
     for (int i = 0; i < count; ++i) {
@@ -333,9 +425,29 @@ struct Alternatives {
     return {};
   }
 
+  // Equal-length words differing only in their final byte form one
+  // literal and an exact byte class. No branch can outrank another.
+  constexpr bool factor_prefix() {
+    if (extended || common || longest < 2 || used != longest * count)
+      return false;
+    View prefix(bytes, longest - 1);
+    for (size_t i = longest; i < used; i += longest)
+      if (View(bytes + i, prefix.size()) != prefix) return false;
+    for (size_t i = longest - 1; i < used; i += longest)
+      trailing.set(static_cast<unsigned char>(bytes[i]));
+    return true;
+  }
+
   // The first prefix need not be a full match. Keep source priority
   // among branches that satisfy the requested end constraint.
   constexpr Capture anchored(View text, bool full) const {
+    if (shared_prefix) {
+      if (text.size() < longest || (full && text.size() != longest) ||
+          !trailing.has(static_cast<unsigned char>(text[longest - 1])) ||
+          !text.starts_with(View(bytes, longest - 1)))
+        return {};
+      return text.substr(0, longest);
+    }
     size_t offset = 0;
     for (int i = 0; i < count; ++i) {
       auto hit = verify(text, i, offset);
@@ -350,16 +462,110 @@ struct Alternatives {
   HeadPairs projected;
   Alternatives() = default;
 
+  static bool candidate(View s) {
+    return s.size() >= 5 && s.size() <= limit &&
+           (ordinary_byte[static_cast<unsigned char>(s.front())] ||
+            s.front() == '(') &&
+           s.find('|') != View::npos;
+  }
+
+  // Bypass the graph for compact literal lists. Zero declines the
+  // entire plan, including any words collected before a syntax error.
+  size_t parse(View s) {
+    size_t minimum = View::npos;
+    if (!for_each_literal(s, [&](View part) {
+          size_t first = used;
+          if (part.size() > std::size(bytes) - used) return false;
+          std::copy(part.begin(), part.end(), bytes + used);
+          used += part.size();
+          minimum = std::min(minimum, part.size());
+          return append(first, false);
+        }))
+      return 0;
+    // Give other uniform pairs and single-byte arms to the fixed
+    // verifiers. Larger lists normally enter the dictionary first.
+    if (factor_prefix()) {
+      shared_prefix = true;
+    } else {
+      if (size_t(count) > buckets ||
+          (count == 2 && (minimum == 1 || minimum == longest)))
+        return 0;
+      prepare_filter();
+    }
+    return minimum;
+  }
+
   constexpr explicit Alternatives(const auto& p) {
     if (p.names.size() == 1) build(p, p.entry, false);
   }
 
-  constexpr void build(const auto& p, int entry, bool captured) {
-    if (p.code[entry].op != Op::alt || !collect(p, entry, captured)) count = 0;
-    prepare();
+  static constexpr bool can_expand(const auto& p) {
+    return !p.straight && p.min_bytes && p.code.size() <= limit &&
+           p.code[p.entry].op == Op::byte && p.min_bytes <= limit / 2;
   }
 
-  constexpr void prepare() {
+  constexpr void build(const auto& p, int entry, bool captured) {
+    if (p.code[entry].op != Op::alt && (captured || !can_expand(p))) return;
+    size_t capacity = std::size(lengths);
+    if (!collect(p, entry, captured, 0, 0, capacity) || count < 2) {
+      count = 0;
+      return;
+    }
+    shared_prefix = factor_prefix();
+    if (!shared_prefix) prepare_filter();
+  }
+
+  constexpr void prepare_projection() {
+    // For equal-width words sharing an initial, compare both endpoints
+    // and the first interior byte that distinguishes two arms.
+    const bool uniform = starts.a >= 0 && starts.b < 0 &&
+                         used == longest * count && size_t(count) <= buckets;
+    unsigned width = common || uniform ? unsigned(longest) : 8;
+    for (int i = 0; i < count; ++i)
+      width = std::min(width, unsigned(lengths[i]));
+    if (width < 2) return;
+    projected.gap = width - 1;
+    projected.extra = width > 2 ? width / 2 : 0;
+    if (common || uniform) {
+      unsigned diff = width - 1;
+      size_t pos = lengths[0];
+      for (int i = 1; i < count && diff > 1; ++i) {
+        unsigned j = 1;
+        while (j < diff && bytes[j] == bytes[pos + j]) ++j;
+        diff = j;
+        pos += lengths[i];
+      }
+      if (common) {
+        // Delimiters are the same in every arm. Prefer a discriminating
+        // interior byte to a second lookup of the closing delimiter.
+        projected.gap = diff;
+        projected.extra = 0;
+      } else if (diff < width - 1)
+        projected.extra = diff;
+    }
+    size_t base = 0;
+    for (int i = 0; i < count; ++i) {
+      if (size_t(i) < buckets) filter.offsets[i] = base;
+      projected.add(i, 0, bytes[base]);
+      projected.add(i, 1, bytes[base + projected.gap]);
+      if (projected.extra) projected.add(i, 2, bytes[base + projected.extra]);
+      base += lengths[i];
+    }
+  }
+
+  constexpr void prepare_filter() {
+    // When both delimiters are shared, the closing byte alone admits
+    // every record. Look inside each word before checking the whole arm.
+    if (common && count >= 3 && size_t(count) <= buckets) {
+      starts = Starts(first_bytes);
+      if (starts.a >= 0 && starts.b < 0) {
+        prepare_projection();
+        if (projected.gap) {
+          common = false;
+          return;
+        }
+      }
+    }
     if (common && count == 2)
       for (size_t i = 0; i < std::min(lengths[0], lengths[1]); ++i)
         distant.observe(i, bytes[i], bytes[i + lengths[0]]);
@@ -375,21 +581,7 @@ struct Alternatives {
       if (count > 8 || lower ||
           (count >= 3 && starts.a >= 0 &&
            static_cast<unsigned char>(bytes[0]) < 128)) {
-        unsigned width = 8;
-        for (int i = 0; i < count; ++i)
-          width = std::min(width, unsigned(lengths[i]));
-        if (width >= 2) {
-          projected.gap = width - 1;
-          projected.extra = width > 2 ? width / 2 : 0;
-          size_t base = 0;
-          for (int i = 0; i < count; ++i) {
-            projected.add(i, 0, bytes[base]);
-            projected.add(i, 1, bytes[base + projected.gap]);
-            if (projected.extra)
-              projected.add(i, 2, bytes[base + projected.extra]);
-            base += lengths[i];
-          }
-        }
+        prepare_projection();
       }
       if (static_cast<unsigned char>(bytes[0]) >= 194 && count >= 3 &&
           count <= 8)
@@ -400,6 +592,28 @@ struct Alternatives {
       for (int i = 0; i < 128; ++i)
         if (!first_bytes.has(i)) rejected.masks[i & 15] |= 1u << (i >> 4);
     }
+  }
+
+  [[gnu::always_inline]] View verify_selected(View text, size_t pos,
+                                              unsigned arms) const {
+    for (; arms; arms &= arms - 1) {
+      auto i = std::countr_zero(arms);
+      auto hit = verify(text.substr(pos), i, filter.offsets[i]);
+      if (!hit.empty()) return hit;
+    }
+    return {};
+  }
+
+  // With one bit per arm we need only verify the branches selected by
+  // this lane. Larger lists share bits and keep the ordered verifier.
+  // Keep verification outside the SIMD loop so its lookup tables
+  // can stay in registers across blocks with no candidates.
+  [[gnu::noinline]] View verify_projected(View text) const {
+    if (size_t(count) > buckets) return verify_all(text);
+    unsigned arms = projected.mask[0][text[0] & 31] &
+                    projected.mask[1][text[projected.gap] & 31];
+    if (projected.extra) arms &= projected.mask[2][text[projected.extra] & 31];
+    return verify_selected(text, 0, arms);
   }
 
   // If no suffix is shared, skip entire blocks with no possible first
@@ -450,8 +664,7 @@ struct Alternatives {
       auto mask = lanes(e0, o0) | (std::uint64_t(lanes(e1, o1)) << 32);
       while (mask) {
         auto pos = start + std::countr_zero(mask);
-        int rank = text[pos] != bytes[0];
-        auto hit = verify(text.substr(pos), rank, rank ? lengths[0] : 0);
+        auto hit = verify_distinct(text.substr(pos));
         if (!hit.empty()) return hit;
         mask &= mask - 1;
       }
@@ -462,39 +675,62 @@ struct Alternatives {
 
 #ifdef REXC_DETAIL_NEON
   View two_prefixes(View text, size_t start) const {
-    auto pair = [](const char* p) {
-      std::uint16_t x;
-      std::memcpy(&x, p, 2);
-      return vdupq_n_u16(x);
+    const auto gap = unsigned(std::min(lengths[0], lengths[1])) - 1;
+    // Lowercase initials are frequent in prose. Check a third byte
+    // when possible to avoid repeatedly verifying partial hits.
+    auto lower = [](char c) { return c >= 'a' && c <= 'z'; };
+    const bool triple =
+        gap >= 2 && (lower(bytes[0]) || lower(bytes[lengths[0]]));
+    auto key = [&](int arm, int col) {
+      return bytes[(arm ? lengths[0] : 0) + col];
     };
-    auto a = pair(bytes), b = pair(bytes + lengths[0]);
-    auto candidates = [&](const std::uint8_t* p) {
-      auto x = vreinterpretq_u16_u8(vld1q_u8(p));
-      return vorrq_u16(vceqq_u16(x, a), vceqq_u16(x, b));
-    };
-    for (; text.size() - start > 32; start += 32) {
-      auto p = reinterpret_cast<const std::uint8_t*>(text.data() + start);
-      auto e = candidates(p), o = candidates(p + 1), u = candidates(p + 16),
-           v = candidates(p + 17);
-      if (!vmaxvq_u16(vorrq_u16(vorrq_u16(e, o), vorrq_u16(u, v)))) continue;
-      auto lanes = [](uint16x8_t x, uint16x8_t y) {
-        auto z = vbslq_u16(vdupq_n_u16(255), x, y);
-        return vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(z, 4)), 0);
-      };
-      for (int half = 0; half < 2; ++half) {
-        auto bits = (half ? lanes(u, v) : lanes(e, o)) & 0x1111111111111111ULL;
-        for (; bits; bits &= bits - 1) {
-          size_t pos = start + half * 16 + std::countr_zero(bits) / 4;
-          int rank = text[pos] != bytes[0];
-          auto hit = verify(text.substr(pos), rank, rank ? lengths[0] : 0);
-          if (!hit.empty()) return hit;
-        }
+    while (start < text.size()) {
+      auto pos = triple ? scan_two_keys<2, true, false>(text, start, key)
+                        : scan_two_keys<0, false, false>(text, start, key, gap);
+      if (pos == View::npos) break;
+      auto hit = verify_distinct(text.substr(pos));
+      if (!hit.empty()) return hit;
+      start = pos + 1;
+    }
+    return by_first(text, start);
+  }
+#endif
+#if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_SSSE3) || \
+    defined(REXC_DETAIL_WASM)
+  // Keep the projection tables in the scan loop. A set bit only selects
+  // a candidate. The original arm still verifies the complete token.
+  template <bool Multi>
+  [[gnu::noinline]] View filtered(View text, size_t start) const {
+    constexpr auto width = PrefixFilter::width;
+    if (filter.capitals) start = filter.skip_lower(text, start);
+    for (; text.size() - start >= width + filter.offset + filter.gap;
+         start += width) {
+      if (filter.base >= 0) {
+        start = filter.skip_pairs<Multi>(text, start);
+        if (text.size() - start < width + filter.offset + filter.gap) break;
+      }
+      std::uint8_t bits[width]{};
+      auto mask = filter.candidates(text.data() + start + filter.offset, bits,
+                                    filter.gap);
+      while (mask) {
+        auto lane = std::countr_zero(mask);
+#ifdef REXC_DETAIL_NEON
+        lane /= 4;
+#endif
+        auto hit = verify_selected(text, start + lane, bits[lane]);
+        if (!hit.empty()) return hit;
+        mask &= mask - 1;
       }
     }
     return by_first(text, start);
   }
 #endif
+
   constexpr View search(View text, size_t start) const {
+    if (shared_prefix)
+      return search_fixed_words(
+          text, word_initial(text, start, bytes[0]), longest, bytes[0], trailing,
+          [&](View word) { return word.starts_with(View(bytes, longest - 1)); });
     if (!std::is_constant_evaluated() && distant.gap) {
       for (auto pos = distant.next(text, start); pos != View::npos;
            pos = distant.next(text, pos + 1))
@@ -509,10 +745,13 @@ struct Alternatives {
       if (!std::is_constant_evaluated() && projected.gap &&
           (!start || !filter.ready)) {
         View result;
-        projected.next(text, start, [&](size_t i) {
-          result = verify_all(text.substr(i));
-          return !result.empty();
-        });
+        projected.next(
+            text, start,
+            [&](size_t i) {
+              result = verify_projected(text.substr(i));
+              return !result.empty();
+            },
+            starts.b < 0 ? starts.a : -1);
         return result;
       }
       if (!std::is_constant_evaluated() && starts.a >= 0) {
@@ -525,8 +764,7 @@ struct Alternatives {
              pos = starts.next(text, pos + 1)) {
           // With exactly two distinct initials only one branch can win.
           if (starts.b >= 0) {
-            int rank = text[pos] != bytes[0];
-            auto hit = verify(text.substr(pos), rank, rank ? lengths[0] : 0);
+            auto hit = verify_distinct(text.substr(pos));
             if (!hit.empty()) return hit;
           } else if (auto hit = verify_all(text.substr(pos)); !hit.empty())
             return hit;
@@ -536,38 +774,10 @@ struct Alternatives {
 #if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_SSSE3) || \
     defined(REXC_DETAIL_WASM)
       if (!std::is_constant_evaluated() && filter.ready) {
-        constexpr auto width = PrefixFilter::width;
-        if (filter.capitals) start = filter.skip_lower(text, start);
-        for (; text.size() - start >= width + filter.offset + filter.gap;
-             start += width) {
-          if (filter.base >= 0) {
 #ifdef REXC_DETAIL_NEON
-            if (filter.gap > 1)
-              start = filter.skip_pairs<true>(text, start);
-            else
+        if (filter.offset) return filtered<true>(text, start);
 #endif
-              start = filter.skip_pairs(text, start);
-            if (text.size() - start < width + filter.offset + filter.gap) break;
-          }
-          std::uint8_t bits[width]{};
-          auto mask = filter.candidates(text.data() + start + filter.offset,
-                                        bits, filter.gap);
-          while (mask) {
-            auto lane = std::countr_zero(mask);
-#ifdef REXC_DETAIL_NEON
-            lane /= 4;
-#endif
-            for (unsigned branches = bits[lane]; branches;
-                 branches &= branches - 1) {
-              auto i = std::countr_zero(branches);
-              if (auto hit =
-                      verify(text.substr(start + lane), i, filter.offsets[i]);
-                  !hit.empty())
-                return hit;
-            }
-            mask &= mask - 1;
-          }
-        }
+        return filtered<false>(text, start);
       }
 #endif
       return by_first(text, start);

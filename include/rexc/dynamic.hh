@@ -43,7 +43,7 @@ class Match : private detail::CaptureSlots {
       if (b == detail::AsciiTags::absent || a > b) return {};
       return std::string_view(subject.data() + a, b - a);
     }
-    if (single) return i ? alternative(i) : small[0];
+    if (single) return alternative(i);
     // Anonymous anchored chains own all of their inline slots. A failed
     // chain can have partial captures, but never a complete span.
     if (!plan)
@@ -660,9 +660,6 @@ inline std::optional<size_t> Regex::bulk_count(View input) const {
       return p.rows.count(p.program, input, p.alphabet);
     return {};
   }
-#ifdef REXC_DETAIL_AVX2
-  if (singles->all_single(input)) return input.size();
-#endif
   return singles->counter.count_symbols(
       p.program, input.size(), singles->accepts(),
       [&](size_t& at) {
@@ -671,7 +668,7 @@ inline std::optional<size_t> Regex::bulk_count(View input) const {
       },
       [&](size_t& pos, size_t& hits) {
         size_t extra = 0;
-        auto end = singles->next(input, pos, extra);
+        auto end = singles->next<true>(input, pos, extra);
         if (end == pos) return false;
         hits += 1 + extra;
         pos = end + extra;

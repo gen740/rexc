@@ -98,49 +98,62 @@ struct ScalarSingle {
       }
   }
 
+  // For an ASCII head with no longer ASCII continuation, the next
+  // ASCII byte proves the match is one scalar long. Leave one byte
+  // unconsumed at the edge of a run for the full lookahead below.
+  template <bool Count>
+  size_t ascii_prefix(View s) const {
+    size_t limit = Count ? s.size() : std::min<size_t>(s.size(), 128);
+    size_t n = 0;
 #ifdef REXC_DETAIL_AVX2
-  // In an all-ASCII subject with no exceptional heads, every scalar
-  // consumes one byte. Any uncertainty falls back to ordered matching.
-  [[gnu::noinline]] bool all_single(View s) const {
     const auto tag = _mm256_set1_epi8(char(exception));
     auto mask = [&](size_t i) {
       auto bytes =
           _mm256_loadu_si256(reinterpret_cast<const __m256i*>(s.data() + i));
       return _mm256_or_si256(bytes, _mm256_cmpeq_epi8(bytes, tag));
     };
-    if (exception >= 128 || s.size() < 32 || _mm256_movemask_epi8(mask(0)))
-      return false;
-    size_t i = 32;
-    while (s.size() - i >= 128) {
-      auto a = _mm256_or_si256(mask(i), mask(i + 32));
-      auto b = _mm256_or_si256(mask(i + 64), mask(i + 96));
-      if (_mm256_movemask_epi8(_mm256_or_si256(a, b))) return false;
-      i += 128;
+    for (; limit - n >= 128; n += 128) {
+      auto a = _mm256_or_si256(mask(n), mask(n + 32));
+      auto b = _mm256_or_si256(mask(n + 64), mask(n + 96));
+      if (_mm256_movemask_epi8(_mm256_or_si256(a, b))) break;
     }
-    while (s.size() - i >= 32) {
-      if (_mm256_movemask_epi8(mask(i))) return false;
-      i += 32;
+    for (; limit - n >= 32; n += 32) {
+      unsigned bits = _mm256_movemask_epi8(mask(n));
+      if (bits) return n + std::countr_zero(bits);
     }
-    return i == s.size() || !_mm256_movemask_epi8(mask(s.size() - 32));
-  }
+#elif defined(REXC_DETAIL_NEON)
+    const auto tag = vdupq_n_u8(exception);
+    auto mask = [&](size_t i) {
+      auto bytes = vld1q_u8(reinterpret_cast<const std::uint8_t*>(s.data() + i));
+      return vorrq_u8(bytes, vceqq_u8(bytes, tag));
+    };
+    for (; limit - n >= 64; n += 64) {
+      auto a = vorrq_u8(mask(n), mask(n + 16));
+      auto b = vorrq_u8(mask(n + 32), mask(n + 48));
+      if (vmaxvq_u8(vorrq_u8(a, b)) >= 128) break;
+    }
+    for (; limit - n >= 16; n += 16) {
+      auto bad = vcgeq_u8(mask(n), vdupq_n_u8(128));
+      if (vmaxvq_u8(bad)) return n + detail::first_true_lane(bad);
+    }
+#else
+    for (; limit - n >= 32; n += 32)
+      if (!detail::FixedMask::ascii_block(s.data() + n) ||
+          (exception >= 0 && std::memchr(s.data() + n, exception, 32)))
+        break;
 #endif
+    return n;
+  }
 
+  template <bool Count = false>
   size_t next(View s, size_t pos, size_t& remaining) const {
-    // A multibyte lead rules out an ASCII packet before the block load.
     if (exception < 128 && s.size() - pos >= 32 &&
-        static_cast<unsigned char>(s[pos]) < 128 &&
-        detail::FixedMask::ascii_block(s.data() + pos) &&
-        (exception < 0 || !std::memchr(s.data() + pos, exception, 31))) {
-      // Keep the last byte for lookahead. On long ASCII runs amortize
-      // the exception check over three more blocks, including lane 31.
-      remaining = 30;
-      if (s.size() - pos >= 128 &&
-          detail::FixedMask::ascii_block(s.data() + pos + 32) &&
-          detail::FixedMask::ascii_block(s.data() + pos + 64) &&
-          detail::FixedMask::ascii_block(s.data() + pos + 96) &&
-          (exception < 0 || !std::memchr(s.data() + pos + 31, exception, 96)))
-        remaining = 126;
-      return pos + 1;
+        static_cast<unsigned char>(s[pos]) < 128) {
+      auto n = ascii_prefix<Count>(s.substr(pos));
+      if (n >= 2) {
+        remaining = n - 2;
+        return pos + 1;
+      }
     }
     auto end = pos;
     int c = utf8::impl::scalar(s, end);

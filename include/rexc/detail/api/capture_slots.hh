@@ -29,7 +29,7 @@ struct CaptureSlots {
   void finish() { (large.empty() ? small[0] : large[0]).reset(); }
 
   Capture alternative(size_t i) const {
-    if (i != single || i == View::npos) return {};
+    if (i && (i != single || i == View::npos)) return {};
     return small[0];
   }
 

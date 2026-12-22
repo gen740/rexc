@@ -118,7 +118,7 @@ struct Separator {
     auto next = [&](size_t i) {
       while (i < s.size()) {
         if (i >= stop) {
-          auto block = skip_empty_blocks(s, i & ~size_t(127), needle);
+          auto block = scan_byte_blocks(s, i & ~size_t(127), needle);
           i = std::max(block, i);
           stop = block + std::min(size_t(128), s.size() - block);
         }

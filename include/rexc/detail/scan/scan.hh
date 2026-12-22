@@ -9,6 +9,15 @@
 
 namespace rexc::detail {
 
+#ifdef REXC_DETAIL_NEON
+// Comparison lanes are either all bits set or zero. Packing four bits
+// per lane makes the zero mask return the packet width (16).
+inline size_t first_true_lane(uint8x16_t lanes) {
+  auto packed = vshrn_n_u16(vreinterpretq_u16_u8(lanes), 4);
+  return std::countr_zero(vget_lane_u64(vreinterpret_u64_u8(packed), 0)) / 4;
+}
+#endif
+
 // A capture-free byte plan has exactly one scan operation. A general
 // plan needs the regular verifier and may produce empty matches.
 enum class ScanKind : unsigned char {
@@ -31,6 +40,11 @@ enum class ScanKind : unsigned char {
   fields,
   edge
 };
+
+constexpr bool is_triple(ScanKind kind) {
+  return kind == ScanKind::triple || kind == ScanKind::frequent_triple ||
+         kind == ScanKind::folded_triple;
+}
 
 // Return a necessary key only when all members agree after setting bit 5.
 // A verifier still checks the original predicate, including punctuation.
@@ -210,11 +224,19 @@ struct ByteMask {
     return vtstq_u8(row, bit);
   }
 
-  static unsigned pack(uint8x16_t first, uint8x16_t second) {
+  // Weight each boolean byte by its bit position and sum groups of eight.
+  static std::uint64_t pack(uint8x16_t a, uint8x16_t b, uint8x16_t c,
+                            uint8x16_t d) {
     auto weights = vld1q_u8(flags);
-    auto x = vpaddq_u8(vandq_u8(first, weights), vandq_u8(second, weights));
-    x = vpaddq_u8(x, x);
-    return vgetq_lane_u32(vreinterpretq_u32_u8(vpaddq_u8(x, x)), 0);
+    auto pair = [&](uint8x16_t x, uint8x16_t y) {
+      return vpaddq_u8(vandq_u8(x, weights), vandq_u8(y, weights));
+    };
+    auto x = vpaddq_u8(pair(a, b), pair(c, d));
+    return vgetq_lane_u64(vreinterpretq_u64_u8(vpaddq_u8(x, x)), 0);
+  }
+
+  static unsigned pack(uint8x16_t first, uint8x16_t second) {
+    return unsigned(pack(first, second, first, second));
   }
 #elif defined(REXC_DETAIL_WASM)
   unsigned lanes(const char* p) const {
@@ -471,21 +493,26 @@ inline size_t count_long_runs(View text, const Bits& set, unsigned n) {
   return total;
 }
 
-// For sparse delimiters, reduce eight independent equality masks before
-// crossing from vector to scalar registers. Recheck a positive block in order.
+// Retain the lane masks until a whole block has been tested. Sparse
+// scans can resume at a block boundary. Repeated tail searches need
+// the exact position, so resolve it from the same loads.
 #ifdef REXC_DETAIL_NEON
-[[gnu::always_inline]] inline size_t skip_empty_blocks(View s, size_t i,
-                                                       uint8x16_t needle) {
+template <bool Exact = false>
+[[gnu::always_inline]] inline size_t scan_byte_blocks(View s, size_t i,
+                                                      uint8x16_t needle) {
   for (; s.size() - i >= 128; i += 128) {
     auto p = reinterpret_cast<const std::uint8_t*>(s.data() + i);
-    auto pair = [&](int k) {
-      return vorrq_u8(vceqq_u8(vld1q_u8(p + k), needle),
-                      vceqq_u8(vld1q_u8(p + k + 16), needle));
-    };
-    if (vmaxvq_u8(
-            vorrq_u8(vorrq_u8(pair(0), pair(32)), vorrq_u8(pair(64), pair(96)))))
-      break;
+    auto match = [&](int k) { return vceqq_u8(vld1q_u8(p + k), needle); };
+    auto a = match(0), b = match(16), c = match(32), d = match(48);
+    auto e = match(64), f = match(80), g = match(96), h = match(112);
+    auto lo = (a | b) | (c | d), hi = (e | f) | (g | h);
+    if (!vmaxvq_u8(lo | hi)) continue;
+    if constexpr (!Exact) return i;
+    auto mask = ByteMask::pack(a, b, c, d);
+    if (mask) return i + std::countr_zero(mask);
+    return i + 64 + std::countr_zero(ByteMask::pack(e, f, g, h));
   }
+  if constexpr (Exact) return s.find(char(vgetq_lane_u8(needle, 0)), i);
   return i;
 }
 
@@ -500,17 +527,17 @@ constexpr size_t sparse_byte(View s, size_t i, char byte) {
     if (s.size() - i >= 4096) {
       auto offset = reinterpret_cast<std::uintptr_t>(s.data() + i) & 63;
       if (offset) {
-        if (skip_empty_blocks(s.substr(0, i + 128), i, needle) == i)
+        if (scan_byte_blocks(s.substr(0, i + 128), i, needle) == i)
           return s.find(byte, i);
         i += 128 - offset;
       }
     }
     const auto first = i;
-    i = skip_empty_blocks(s, i, needle);
+    i = scan_byte_blocks(s, i, needle);
     if (i == s.size()) return View::npos;
     // An overlapping last block stays inside the range already scanned.
     if (i > first && s.size() - i < 128 &&
-        skip_empty_blocks(s, s.size() - 128, needle) == s.size())
+        scan_byte_blocks(s, s.size() - 128, needle) == s.size())
       return View::npos;
     if (s.size() - i == 1) return s[i] == byte ? i : View::npos;
   }

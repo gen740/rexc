@@ -54,6 +54,8 @@ struct EntryPlan {
 
   constexpr bool guard_heads() const { return filter == Filter::guarded; }
 
+  // Zero disables the optional last-byte check for a leading run.
+  std::uint8_t leading_end = 0;
   // Keep the two predicate IDs next to the dispatch tags.
   std::uint16_t leading_skip = 0, leading_need = 0;
 };

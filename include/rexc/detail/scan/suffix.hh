@@ -78,6 +78,17 @@ struct Suffix {
     if (head < 0 || tail >= 0) length = used;
   }
 
+  // The body is disjoint from both delimiters. The delimiters can
+  // overlap, so keep three membership flags in the existing byte table.
+  enum Role : unsigned char { inside = 1, opening = 2, closing = 4 };
+
+  constexpr void classify(const auto& p, unsigned char* table) const {
+    p.sets[body].expand(table);
+    if (head < 0) return;
+    p.sets[head].for_each([&](int c) { table[c] |= opening; });
+    p.sets[tail].for_each([&](int c) { table[c] |= closing; });
+  }
+
   // All bytes of the literal belong to C. Each maximal run therefore
   // contributes at most one match. Neither endpoint needs recovering.
   size_t count_runs(View s, const Bits& set) const {
@@ -103,24 +114,22 @@ struct Suffix {
 
   // For C+xyz, the first eligible suffix fixes the left boundary.
   // Look only inside that run for a later ending.
-  std::optional<View> ending(const auto& p, View s, size_t start,
-                             LiteralCursor& cursor, const auto& classes) const {
+  std::optional<View> ending(View s, size_t start, LiteralCursor& cursor,
+                             const unsigned char* classes) const {
     auto in = [&](size_t pos) {
-      return classes[static_cast<unsigned char>(s[pos])];
+      return classes[static_cast<unsigned char>(s.data()[pos])];
     };
     if (start >= s.size()) return {};
     for (size_t pos = start + 1; pos < s.size(); ++pos) {
       pos = cursor.next(s, pos, literal);
       if (pos == View::npos) break;
       if (head >= 0) {
-        if (pos + 3 == s.size() ||
-            !p.sets[tail].has(static_cast<unsigned char>(s[pos + 3])))
-          continue;
+        if (pos + 3 == s.size() || !(in(pos + 3) & closing)) continue;
+        const auto stop = pos - std::min(pos - start, maximum);
         auto first = pos;
-        while (first > start && pos - first < maximum && in(first - 1)) --first;
-        if (first > start &&
-            p.sets[head].has(static_cast<unsigned char>(s[first - 1])))
-          return s.substr(first - 1, pos + 5 - first);
+        while (first > stop && (in(first - 1) & inside)) --first;
+        if (first > start && (in(first - 1) & opening))
+          return View(s.data() + first - 1, pos + 5 - first);
         continue;
       }
       if (!in(pos - 1)) continue;
@@ -133,7 +142,7 @@ struct Suffix {
           last = end + 1;
         ++end;
       }
-      return s.substr(first, last - first);
+      return View(s.data() + first, last - first);
     }
     return {};
   }

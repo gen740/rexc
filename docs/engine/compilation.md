@@ -20,6 +20,12 @@ word and non-word bytes, even when the instruction sets coincide.
 
 ## Allocation
 
+The parser and dictionary share one table for literal bytes. Keyword and
+boundary checks share another for ASCII word bytes. Both tables start on
+128-byte boundaries, so preceding constants cannot push them across an
+extra 64- or 128-byte cache line. This requires no linker options and
+adds no padding to individual regex objects.
+
 Static byte matching needs no heap allocation. Dynamic matches hold up to
 eight user groups inline. Larger capture sets can require heap storage.
 For repeated byte searches, declare `rexc::bytes::Captures caps;` outside

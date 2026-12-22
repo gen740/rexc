@@ -77,7 +77,7 @@ struct ScalarWords {
   }
 
   static bool member(int c) {
-    static const auto table = [] {
+    alignas(detail::table_alignment) static const auto table = [] {
       std::array<bool, 2048> map{};
       for (auto r : property("word", 0)) {
         if (r.lo >= 2048) break;

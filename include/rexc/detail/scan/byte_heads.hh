@@ -16,7 +16,8 @@ struct HeadPairs {
   }
 
   template <class Confirm>
-  size_t next(View text, size_t pos, Confirm confirm) const {
+  size_t next(View text, size_t pos, Confirm confirm,
+              [[maybe_unused]] int initial = -1) const {
     if (pos >= text.size() || text.size() - pos <= gap) return View::npos;
     const auto end = text.size() - gap;
 #if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_AVX2)
@@ -52,7 +53,15 @@ struct HeadPairs {
       auto bits = ByteMask::pack(vtstq_u8(a, a), vtstq_u8(b, b));
 #else
       auto p = text.data() + pos;
-      auto lanes = _mm256_and_si256(column(p, 0), column(p + gap, 1));
+      // A shared initial accepts every branch or none. One exact
+      // comparison replaces the two shuffles and blend for this column.
+      auto first =
+          initial < 0
+              ? column(p, 0)
+              : _mm256_cmpeq_epi8(
+                    _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p)),
+                    _mm256_set1_epi8(char(initial)));
+      auto lanes = _mm256_and_si256(first, column(p + gap, 1));
       if (extra) lanes = _mm256_and_si256(lanes, column(p + extra, 2));
       auto bits = ~unsigned(_mm256_movemask_epi8(
           _mm256_cmpeq_epi8(lanes, _mm256_setzero_si256())));

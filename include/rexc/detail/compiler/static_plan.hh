@@ -1,7 +1,7 @@
 #pragma once
-#include "compiler.hh"
 #include "../engine/run.hh"
 #include "../scan/suffix.hh"
+#include "compiler.hh"
 
 namespace rexc::detail {
 
@@ -75,8 +75,7 @@ struct Staged {
         for (auto n : c.p.code)
           if (n.op == Op::byte) ++frequency[n.a];
         for (size_t i = 0; i < c.p.sets.size(); ++i)
-          Compiler::for_each(c.p.sets[i],
-                             [&](int byte) { lanes[byte] += frequency[i]; });
+          c.p.sets[i].for_each([&](int byte) { lanes[byte] += frequency[i]; });
         data.bank_size = std::max(1u, *std::max_element(lanes, lanes + 256));
         c.check(data.bank_size * c.p.names.size() <= limit * Names::compact,
                 "static capture scratch limit exceeded");
@@ -397,13 +396,13 @@ struct NarrowClass {
 #endif
 
 template <auto P>
-inline constexpr RunTable<P> run_table{};
+alignas(32) inline constexpr RunTable<P> run_table{};
 
 template <auto P>
-inline constexpr auto suffix_table = [] {
+alignas(table_alignment) inline constexpr auto suffix_table = [] {
   constexpr Suffix suffix(program<P>);
   std::array<unsigned char, 256> result{};
-  for (int i = 0; i < 256; ++i) result[i] = program<P>.sets[suffix.body].has(i);
+  suffix.classify(program<P>, result.data());
   return result;
 }();
 

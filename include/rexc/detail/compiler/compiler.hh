@@ -225,16 +225,7 @@ struct Compiler {
     return b;
   }
 
-  // Unescaped bytes outside classes have the same spelling in both
-  // front ends. Keep metacharacters and quantifier binding in the parser.
-  static constexpr auto ordinary = [] {
-    std::array<bool, 256> table;
-    table.fill(true);
-    for (unsigned char c : View(R"(\.[]()|^$*+?{})")) table[c] = false;
-    return table;
-  }();
-
-  bool has_boundary = false, has_anchor = false;
+  bool has_boundary = false, has_anchor = false, has_alternation = false;
 
   template <class Alphabet>
   constexpr int atom(Alphabet alphabet) {
@@ -281,7 +272,7 @@ struct Compiler {
     if (!extended && (dynamic || (pattern.size() >= 128 && !insensitive))) {
       auto end = pos;
       while (end < pattern.size() &&
-             ordinary[static_cast<unsigned char>(pattern[end])])
+             ordinary_byte[static_cast<unsigned char>(pattern[end])])
         ++end;
       if (end > pos && end < pattern.size() &&
           View("*+?{").find(pattern[end]) != View::npos)
@@ -548,6 +539,7 @@ struct Compiler {
       case Op::seq:
         return lower(n.a, lower(n.b, next));
       case Op::alt:
+        has_alternation = true;
         return emit({Op::alt, lower(n.a, next), lower(n.b, next)});
       case Op::group: {
         int end = emit({Op::save, 2 * n.b + 1, next});
@@ -636,17 +628,6 @@ struct Compiler {
       close(seen, n.b, start, end, boundary);
   }
 
-  template <class F>
-  static constexpr void for_each(Bits bits, F fn) {
-    for (int i = 0; i < 4; ++i) {
-      auto w = bits.words[i];
-      while (w) {
-        fn(i * 64 + std::countr_zero(w));
-        w &= w - 1;
-      }
-    }
-  }
-
   struct DfaOverflow {};
 
   // State zero carries begin-of-input context. Never intern it as an
@@ -665,7 +646,7 @@ struct Compiler {
               size_t(p.entry) < p.code.size(),
           "invalid DFA input");
     auto boundaries = byte_cuts(p.sets, has_boundary);
-    for_each(boundaries, [&](int c) {
+    boundaries.for_each([&](int c) {
       check(size_t(p.width) < std::size(reps), "DFA class limit exceeded");
       reps[p.width++] = c;
     });
@@ -777,7 +758,7 @@ struct Compiler {
         if (n.b != int(j) - 1) jumps |= bit;
         auto mask = p.sets[n.a];
         for (int w = 0; w < 4; ++w) mask.words[w] &= boundaries.words[w];
-        for_each(mask, [&](int c) { columns[p.classes[c]] |= bit; });
+        mask.for_each([&](int c) { columns[p.classes[c]] |= bit; });
       }
     }
     std::vector<Bits> targets;
@@ -797,7 +778,7 @@ struct Compiler {
         }
       }
       Bits active, crossing, final;
-      for_each(states[i], [&](int j) {
+      states[i].for_each([&](int j) {
         close(active, j, i == 0, false, false);
         if (has_boundary) close(crossing, j, i == 0, false, true);
         if (has_anchor || has_boundary)
@@ -844,12 +825,12 @@ struct Compiler {
       // by each active instruction. Preserve class order for state IDs.
       if (!targets.empty()) {
         if (i) std::fill(targets.begin(), targets.end(), Bits{});
-        for_each(active, [&](int j) {
+        active.for_each([&](int j) {
           auto n = p.code[j];
           if (n.op != Op::byte) return;
           auto mask = p.sets[n.a];
           for (int w = 0; w < 4; ++w) mask.words[w] &= boundaries.words[w];
-          for_each(mask, [&](int c) { targets[p.classes[c]].set(n.b); });
+          mask.for_each([&](int c) { targets[p.classes[c]].set(n.b); });
         });
         int dest = 0;
         for (int k = 0; k < p.width; ++k) {
@@ -863,7 +844,7 @@ struct Compiler {
         int c = reps[k];
         Bits raw;
         bool right = has_boundary && word(c);
-        for_each(previous[i] != right ? crossing : active, [&](int j) {
+        (previous[i] != right ? crossing : active).for_each([&](int j) {
           auto n = p.code[j];
           if (n.op == Op::byte && p.sets[n.a].has(c)) raw.set(n.b);
         });

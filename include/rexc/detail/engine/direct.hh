@@ -28,7 +28,7 @@ struct Direct {
     begin = c.take('^');
     while (c.peek() != -1) {
       auto ch = static_cast<unsigned char>(c.peek());
-      if (Compiler::ordinary[ch] &&
+      if (ordinary_byte[ch] &&
           (c.pos + 1 == c.pattern.size() ||
            View("*+?{").find(c.pattern[c.pos + 1]) == View::npos)) {
         if (length == capacity) return false;

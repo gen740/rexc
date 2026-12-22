@@ -1,4 +1,6 @@
 #pragma once
+#include <utility>
+
 #include "../engine/sequence.hh"
 #include "jit_kernel.hh"
 
@@ -66,6 +68,54 @@ struct Tagged {
   bool match(View s, size_t* tags) const { return k(s, tables, tags); }
 
  private:
+  // The scalar guard and the vector loop must recognize the same set.
+  // Only non-contiguous sets with multiple exclusions need a table.
+  struct Predicate {
+    Interval range;
+    int excluded = -1;
+    int table = 0;
+
+    explicit Predicate(Bits bytes) : range(bytes) {
+      if (range.hi >= 0) return;
+      bytes.invert();
+      Interval inverse(bytes);
+      if (inverse.lo == inverse.hi) excluded = inverse.lo;
+    }
+
+    bool indirect() const { return range.hi < 0 && excluded < 0; }
+
+    size_t mismatch(TargetCode& out) const {
+      if (range.lo == range.hi) return out.branch(out.predicate(0, range.lo));
+      if (range.hi > range.lo) return out.range_mismatch(range.lo, range.hi);
+      if (excluded < 0) return out.branch(out.predicate(table));
+      out.predicate(0, excluded);
+      return out.branch(TargetCode::equal);
+    }
+
+    void repeat(TargetCode& out, [[maybe_unused]] int& packed) const {
+      if (range.lo == range.hi) {
+        out.repeat_byte(static_cast<unsigned char>(range.lo), false);
+      } else if (range.hi > range.lo) {
+#if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_SSE2)
+        out.skip_range(range.lo, range.hi);
+#endif
+        out.repeat_range(range.lo, range.hi);
+      } else if (excluded >= 0) {
+        auto byte = static_cast<unsigned char>(excluded);
+#if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_AVX2)
+        out.skip_except(byte);
+#endif
+        out.repeat_byte(byte, true);
+      } else {
+#if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_AVX2)
+        packed = std::max(packed, table + 1);
+        out.skip_set(table);
+#endif
+        out.repeat_set(table);
+      }
+    }
+  };
+
   bool emit(const Program& p, bool prefix, bool anchored) {
     // Literals, negated literals and intervals use immediate operands.
     // Only more complex classes consume a table slot.
@@ -81,6 +131,7 @@ struct Tagged {
     out.begin();
     out.save(0);
     unsigned checked = 0;
+    int stop_byte = -1, previous = -1;
     for (int pc = p.entry; pc; pc = p.code[pc].b) {
       auto n = p.code[pc];
       if (anchored && (n.op == Op::begin || n.op == Op::end)) continue;
@@ -89,81 +140,60 @@ struct Tagged {
         out.save(n.a, anchored ? 2 * Names::compact : inline_tags);
         continue;
       }
-      bool loop = n.op == Op::alt || n.op == Op::lazy;
-      if (loop) {
-        n = p.code[n.a];
-        // A disjoint optional byte needs no back edge.
-      }
+      const bool branch = n.op == Op::alt || n.op == Op::lazy;
+      if (branch) n = p.code[n.a];
       if (n.op != Op::byte) return false;
-      Interval set(p.sets[n.a]);
-      int table = 0, excluded = -1;
-      if (set.hi < 0) {
-        auto inverse = p.sets[n.a];
-        inverse.invert();
-        Interval complement(inverse);
-        if (complement.lo == complement.hi) {
-          excluded = complement.lo;
-        } else {
-          while (table < used && sets[table] != n.a) ++table;
-          if (table == used) {
-            if (size_t(used) >= std::size(sets)) return false;
-            sets[used++] = n.a;
-          }
-        }
-      }
-      // Only a back edge permits consuming a run. Vector blocks and
-      // their scalar tails stop before the same first non-member.
-      if (loop && n.b == pc) {
-        if (set.lo == set.hi) {
-          out.repeat_byte(static_cast<unsigned char>(set.lo), false);
-        } else if (set.hi > set.lo) {
-#if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_SSE2)
-          out.skip_range(set.lo, set.hi);
-#endif
-          out.repeat_range(set.lo, set.hi);
-        } else if (excluded >= 0) {
-          auto byte = static_cast<unsigned char>(excluded);
-#if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_AVX2)
-          out.skip_except(byte);
-#endif
-          out.repeat_byte(byte, true);
-        } else {
-#if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_AVX2)
-          packed = std::max(packed, table + 1);
-          out.skip_set(table);
-#endif
-          out.repeat_set(table);
-        }
-        continue;
-      }
-      // Hoist the length check across consecutive mandatory bytes.
-      size_t empty = 0;
-      if (loop)
-        empty = out.end_check();
-      else {
+      const bool run = branch && n.b == pc;
+      [[maybe_unused]] const bool continued = previous == n.a;
+      previous = branch ? -1 : n.a;
+      // A negated singleton run stops at its delimiter or EOF. Saves
+      // preserve this fact. The bounds check is still required.
+      int delimiter = std::exchange(stop_byte, -1);
+      if (!branch) {
+        // Hoist the length check over consecutive mandatory bytes.
         if (!checked) {
           for (int i = pc; p.code[i].op == Op::byte; i = p.code[i].b) ++checked;
           failures[count++] = static_cast<std::uint16_t>(
               checked == 1 ? out.end_check() : out.need(checked));
         }
         --checked;
+        if (delimiter >= 0 && p.sets[n.a].has(delimiter)) {
+          out.increment();
+          continue;
+        }
       }
-      size_t mismatch;
-      if (set.lo == set.hi) {
-        mismatch = out.branch(out.predicate(0, set.lo));
-      } else if (set.hi > set.lo) {
-        mismatch = out.range_mismatch(set.lo, set.hi);
-      } else if (excluded >= 0) {
-        out.predicate(0, excluded);
-        mismatch = out.branch(TargetCode::equal);
-      } else
-        mismatch = out.branch(out.predicate(table));
-      out.increment();
-      if (loop) {
+      Predicate test(p.sets[n.a]);
+      if (test.indirect()) {
+        while (test.table < used && sets[test.table] != n.a) ++test.table;
+        if (test.table == used) {
+          if (size_t(used) >= std::size(sets)) return false;
+          sets[used++] = n.a;
+        }
+      }
+      // A zero-minimum run can be empty. Reuse the optional-byte
+      // guard to avoid vector setup in that case. A preceding mandatory
+      // byte of the same class already covers the first iteration of +.
+      bool probe = !run;
+#if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_AVX2)
+      probe |= !continued && test.range.lo != test.range.hi;
+#endif
+      size_t empty = 0, mismatch = 0;
+      if (probe) {
+        if (branch) empty = out.end_check();
+        mismatch = test.mismatch(out);
+        out.increment();
+        if (!branch) {
+          failures[count++] = static_cast<std::uint16_t>(mismatch);
+          continue;
+        }
+      }
+      if (run) {
+        test.repeat(out, packed);
+        stop_byte = test.excluded;
+      }
+      if (probe) {
         out.patch(empty, out.size());
         out.patch(mismatch, out.size());
-      } else {
-        failures[count++] = static_cast<std::uint16_t>(mismatch);
       }
     }
     if (prefix) {

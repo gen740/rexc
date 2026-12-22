@@ -204,7 +204,7 @@ struct StaticRegex {
       if constexpr (suffix.length == 3 && suffix.head < 0) {
         if (!std::is_constant_evaluated()) {
           constexpr auto& table = detail::suffix_table<P>;
-          m.values[0] = suffix.ending(program, s, start, cursor, table);
+          m.values[0] = suffix.ending(s, start, cursor, table.data());
           return;
         }
       }

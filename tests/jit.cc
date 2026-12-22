@@ -527,6 +527,17 @@ int main() {
   }
   // A successful anchored kernel needs no auxiliary DFA or field tables.
   if (std::getenv("REXC_REQUIRE_JIT")) {
+    // Wide anchored chains use OnePass. Only its portable interpreter
+    // needs the lookahead and byte-run tables.
+    constexpr auto wide =
+        R"(^([^;]*);([^;]*);([^;]*);([^;]*);([^;]*);([^;]*);([^;]*);([^;]*);([^;]*)$)";
+    rexc::detail::Compiled native(wide, true), portable(wide, false);
+    assert(native.one_pass && native.one_pass->native);
+    assert(native.one_pass->first.empty() && native.one_pass->runs.empty());
+    assert(!native.verifier().get() && !native.native_size());
+    assert(portable.one_pass && !portable.one_pass->native);
+    assert(!portable.one_pass->first.empty() &&
+           !portable.one_pass->runs.empty());
     for (auto pattern : {R"(^(a?)(b+))", R"(^([a-z]+) ([0-9]+)$)"}) {
       rexc::detail::Compiled plan(pattern, true);
       assert(plan.chain && plan.chain->native && plan.chain->fields.empty());

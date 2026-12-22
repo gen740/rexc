@@ -86,15 +86,19 @@ struct EdgeScan {
       return i < s.size() ? table[static_cast<unsigned char>(s[i])]
                           : static_cast<unsigned char>(outside);
     };
-    while (pos < s.size()) {
-      // Keep the vector skip for sparse records. The lookup table is
-      // faster once a candidate starts or the lead set has gaps.
-      if (record_leads.hi >= 0) {
-        pos = next_in(s, pos, record_leads);
-        if (pos == View::npos) break;
-      } else {
-        while (pos < s.size() && field(pos) != lead) ++pos;
-        if (pos == s.size()) break;
+    // Each record needs a lead and at least one body byte. At a record
+    // boundary the first byte often qualifies without a vector search.
+    if (pos >= s.size()) return {};
+    while (s.size() - pos >= 2 * length) {
+      if (field(pos) != lead) {
+        ++pos;
+        if (record_leads.hi >= 0) {
+          pos = next_in(s, pos, record_leads);
+          if (pos == View::npos) break;
+        } else {
+          while (pos < s.size() && field(pos) != lead) ++pos;
+        }
+        if (s.size() - pos < 2 * length) break;
       }
       const auto start = pos;
       size_t end = pos, count = 0;

@@ -89,6 +89,17 @@ struct OnePass {
         p.names.size() < 2 || p.names.size() > Names::compact ||
         p.code.size() > limit)
       return false;
+    // The tagged emitter independently proves a complete, deterministic
+    // chain. A successful kernel never consults the portable lookahead
+    // or run tables. Keep the latter for unsupported or unavailable JITs.
+#ifdef REXC_DETAIL_NATIVE
+    if (jit && whole) {
+      native = Tagged::anchored(p, false);
+      if (native) return true;
+    }
+#else
+    (void)jit;
+#endif
     first.resize(p.code.size());
     first[0].eof = true;
     first[0].status = 2;
@@ -132,7 +143,6 @@ struct OnePass {
     }
     runs.resize(p.code.size());
     for (int i = 1; i < end; ++i) accelerate(p, i);
-    if (jit && whole && !speculative) native = Tagged::anchored(p, false);
     return true;
   }
 

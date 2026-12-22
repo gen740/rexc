@@ -195,15 +195,18 @@ struct Compiled : Bounds {
     // Only fixed, nonempty chains ending in a word boundary use this
     // check. Keep the lookup off the inlined iterator construction path.
     [[gnu::noinline]] bool accepts_boundary(View s, size_t end) const {
-      static constexpr auto members = [] {
-        std::array<bool, 256> table{};
-        for (int i = 0; i < 128; ++i) table[i] = word(i);
-        return table;
-      }();
-      auto last = static_cast<unsigned char>(s[end - 1]);
-      return members[last] != (end < s.size() &&
-                               members[static_cast<unsigned char>(s[end])]) &&
-             fields.back().members.has(last);
+      auto bytes = reinterpret_cast<const unsigned char*>(s.data());
+      auto last = bytes[end - 1];
+      if (word_table[last] == (end < s.size() && word_table[bytes[end]]) ||
+          !fields.back().members.has(last))
+        return false;
+      // Many lines have a boundary at the right offset but fail early.
+      // The fixed-width plan and find_all's length guard cover this field.
+      // Bound the extra work for successful matches on wide fields.
+      const auto& first = fields.front();
+      for (unsigned i = 0; i < std::min(first.minimum, 8u); ++i)
+        if (!first.members.has(bytes[i])) return false;
+      return true;
     }
 
     // Tags belong to the invocation, so concurrent calls share only code.
@@ -288,9 +291,49 @@ struct Compiled : Bounds {
     return {};
   }
 
+  [[gnu::noinline]] Capture scan_fixed_tail(View s, size_t start) const {
+    // The singleton fixes the start. Bits 0 and 1 describe the
+    // first predicate and the intervening repeated class.
+    if (s.size() - start < program.length) return {};
+    // A rejected tail can align only with a predicate that accepts
+    // it. Skip the whole window when even the head excludes it.
+    const auto accepts = classes[filter.byte];
+    const size_t step = accepts & 2 ? 1 : program.length - (accepts & 1);
+    for (size_t i = start + filter.offset; i < s.size(); i += step) {
+      i = next_tail(s, i, char(filter.byte), step);
+      if (i == View::npos) break;
+      const auto first = i - filter.offset;
+      if (filter.offset > 1 &&
+          !(classes[static_cast<unsigned char>(s[i - 1])] & 2)) {
+        i = skip_bad_pair(s, i, step);
+        continue;
+      }
+      if (!(classes[static_cast<unsigned char>(s[first])] & 1)) continue;
+      auto j = first + 1;
+      if (i - j >= class_packet_size) {
+        auto id = program.code[program.code[program.entry].b].a;
+        if (all_in_class(s.data() + j, i - j, program.sets[id]))
+          return s.substr(first, program.length);
+        continue;
+      }
+      while (j < i && (classes[static_cast<unsigned char>(s[j])] & 2)) ++j;
+      if (j == i) return s.substr(first, program.length);
+    }
+    return {};
+  }
+
   Capture scan_simple(View s, size_t start) const {
     LiteralCursor cursor;
     return scan_simple<false>(s, start, cursor);
+  }
+
+  [[gnu::always_inline]] Capture next_triple(View s, size_t start,
+                                             LiteralCursor& cursor) const {
+    auto at = scan == ScanKind::folded_triple
+                  ? cursor.next<true>(s, start, literal.bytes)
+                  : cursor.next(s, start, literal.bytes);
+    if (at == View::npos) return {};
+    return View(s.data() + at, 3);
   }
 
   // One-shot searches and iteration share the same kernel selection.
@@ -327,13 +370,8 @@ struct Compiled : Bounds {
       case ScanKind::frequent_triple:
         if constexpr (!Resume) return literal_search(s, start);
         [[fallthrough]];
-      case ScanKind::folded_triple: {
-        auto at = scan == ScanKind::folded_triple
-                      ? cursor.next<true>(s, start, literal.bytes)
-                      : cursor.next(s, start, literal.bytes);
-        if (at == View::npos) return {};
-        return s.substr(at, 3);
-      }
+      case ScanKind::folded_triple:
+        return next_triple(s, start, cursor);
       case ScanKind::plain:
         return literal_search(s, start);
       case ScanKind::counted:
@@ -379,37 +417,9 @@ struct Compiled : Bounds {
           auto hit = suffix.search(program, s, start, &cursor);
           return hit.empty() ? Capture{} : Capture(hit);
         }
-        return suffix.ending(program, s, start, cursor, classes);
-      case ScanKind::fixed_tail: {
-        // The singleton fixes the start. Bits 0 and 1 describe the
-        // first predicate and the intervening repeated class.
-        if (s.size() - start < program.length) return {};
-        // A rejected tail can align only with a predicate that accepts
-        // it. Skip the whole window when even the head excludes it.
-        const auto accepts = classes[filter.byte];
-        const size_t step = accepts & 2 ? 1 : program.length - (accepts & 1);
-        for (size_t i = start + filter.offset; i < s.size(); i += step) {
-          i = next_tail(s, i, char(filter.byte), step);
-          if (i == View::npos) break;
-          const auto first = i - filter.offset;
-          if (filter.offset > 1 &&
-              !(classes[static_cast<unsigned char>(s[i - 1])] & 2)) {
-            i = skip_bad_pair(s, i, step);
-            continue;
-          }
-          if (!(classes[static_cast<unsigned char>(s[first])] & 1)) continue;
-          auto j = first + 1;
-          if (i - j >= 32) {
-            auto id = program.code[program.code[program.entry].b].a;
-            if (all_in_class(s.data() + j, i - j, program.sets[id]))
-              return s.substr(first, program.length);
-            continue;
-          }
-          while (j < i && (classes[static_cast<unsigned char>(s[j])] & 2)) ++j;
-          if (j == i) return s.substr(first, program.length);
-        }
-        return {};
-      }
+        return suffix.ending(s, start, cursor, classes);
+      case ScanKind::fixed_tail:
+        return scan_fixed_tail(s, start);
       case ScanKind::masked:
         return engine.get<FixedMask>()->search(s, start);
       case ScanKind::edge:
@@ -576,30 +586,11 @@ struct Compiled : Bounds {
     }
   }
 
-  // A literal list that fits in the compact prefix filter needs no
-  // intermediate graph. Reserve uniform pairs and single-byte arms
-  // for the fixed-width and short-pair verifiers.
   bool literal_list(View s) {
-    if (s.size() < 5 || s.size() > limit ||
-        (!Compiler::ordinary[static_cast<unsigned char>(s.front())] &&
-         s.front() != '(') ||
-        s.find('|') == View::npos)
-      return false;
-    auto separators = std::count(s.begin(), s.end(), '|');
-    if (size_t(separators) >= Alternatives::buckets) return false;
-    auto& plan = filter_plan.emplace<Alternatives>();
-    size_t minimum = View::npos;
-    if (!Dictionary::literals(s, [&](View part) {
-          size_t first = plan.used;
-          std::copy(part.begin(), part.end(), plan.bytes + first);
-          plan.used += part.size();
-          minimum = std::min(minimum, part.size());
-          return plan.append(first, false);
-        }))
-      return false;
-    if (plan.count == 2 && (minimum == 1 || minimum == plan.longest))
-      return false;
-    plan.prepare();
+    if (!Alternatives::candidate(s)) return false;
+    auto& words = filter_plan.emplace<Alternatives>();
+    auto minimum = words.parse(s);
+    if (!minimum) return false;
     scan = ScanKind::choices;
     program.min_bytes = minimum;
     return true;
@@ -642,7 +633,7 @@ struct Compiled : Bounds {
     // parser (and copying its empty name table) for this common case.
     if (!s.empty() && s.size() <= Direct::capacity &&
         std::all_of(s.begin(), s.end(),
-                    [](unsigned char c) { return Compiler::ordinary[c]; })) {
+                    [](unsigned char c) { return ordinary_byte[c]; })) {
       for (unsigned char c : s) {
         filter.add(c, direct.length);
         direct.ranges[direct.length++] = {c, c};
@@ -677,6 +668,41 @@ struct Compiled : Bounds {
       if (!filter.offset) initial = filter.byte;
     }
     scan = literal.prepare(direct, filter, program.names.size());
+    return true;
+  }
+
+  // Exactly one instruction per byte plus accept excludes assertions
+  // and captures. The compact verifier and the JIT share this proof.
+  bool plan_straight_bytes(Program& p, bool native_enabled) {
+    if (!p.straight || p.names.size() != 1 || !p.length || p.length > 127 ||
+        p.code.size() != p.length + 1)
+      return false;
+    program = std::move(p);
+    compact = true;
+    if (program.length >= 3 && program.length <= 8) {
+      auto f = fixed_filter(program);
+      if (f.gap && !f.fold) {
+        filter = f;
+        for (int pc = program.entry; pc; pc = program.code[pc].b)
+          if (program.code[pc].op != Op::byte)
+            throw Error{0, "invalid straight predicate"};
+        return true;
+      }
+    }
+    // Other untagged straight programs can use the same predicates
+    // for both the native verifier and the portable fallback.
+    plan_table(false);
+    if (native_enabled) {
+#ifdef REXC_DETAIL_NATIVE
+      if (scan == ScanKind::byte_class || scan == ScanKind::fixed_tail ||
+          sparse.ascii >= 0) {
+        defer_native(true);
+        return true;
+      }
+#endif
+      native.build_predicates(program);
+      verify_fixed = native.get() != nullptr;
+    }
     return true;
   }
 
@@ -752,43 +778,7 @@ struct Compiled : Bounds {
       if (native_enabled) plan_native();
       return;
     }
-    // Short straight predicates with a selective literal already have
-    // a bounded direct verifier. A DFA duplicates the same byte checks.
-    if (parser.p.straight && parser.p.names.size() == 1 &&
-        parser.p.length >= 3 && parser.p.length <= 8 &&
-        parser.p.code.size() == parser.p.length + 1) {
-      auto f = fixed_filter(parser.p);
-      if (f.gap && !f.fold) {
-        program = std::move(parser.p);
-        filter = f;
-        for (int pc = program.entry; pc; pc = program.code[pc].b)
-          if (program.code[pc].op != Op::byte)
-            throw Error{0, "invalid straight predicate"};
-        compact = true;
-        return;
-      }
-    }
-    // Untagged straight predicates prove both bounds. The JIT checks
-    // the same sets as the portable verifier, without a transition table.
-    if (parser.p.straight && parser.p.names.size() == 1 && parser.p.length &&
-        parser.p.length <= 127 && parser.p.code.size() == parser.p.length + 1) {
-      program = std::move(parser.p);
-      compact = true;
-      plan_table(false);
-      if (native_enabled) {
-#ifdef REXC_DETAIL_NATIVE
-        if (scan == ScanKind::byte_class || scan == ScanKind::fixed_tail ||
-            sparse.ascii >= 0)
-          pending_native.store(true, std::memory_order_relaxed);
-        else
-#endif
-        {
-          native.build_predicates(program);
-          verify_fixed = native.get() != nullptr;
-        }
-      }
-      return;
-    }
+    if (plan_straight_bytes(parser.p, native_enabled)) return;
     // A fixed suffix at the absolute end has a single candidate. The
     // edge scanner can also recover a preceding greedy class run.
     if (parser.has_anchor && !parser.line_anchors &&
@@ -851,12 +841,15 @@ struct Compiled : Bounds {
         return;
       }
     }
-    if (parser.has_boundary && parser.p.min_bytes && plan_boundary(parser.p)) {
+    if (parser.has_boundary && parser.p.min_bytes &&
+        parser.p.code[parser.p.entry].op == Op::boundary &&
+        plan_boundary(parser.p)) {
       program = std::move(parser.p);
       defer_native(native_enabled);
       return;
     }
-    if (parser.has_anchor && plan_anchored(parser.p, native_enabled)) {
+    if (parser.has_anchor &&
+        plan_anchored(parser.p, native_enabled && !parser.has_boundary)) {
       program = std::move(parser.p);
       return;
     }
@@ -869,11 +862,11 @@ struct Compiled : Bounds {
       if (plan.build(parser.p, true, native_enabled) && !plan.speculative) {
         one_pass = std::make_unique<OnePass>(std::move(plan));
         program = std::move(parser.p);
-        defer_native(native_enabled);
+        if (!one_pass->native) defer_native(native_enabled);
         return;
       }
     }
-    if (plan_choices(parser.p)) {
+    if (plan_choices(parser)) {
       program = std::move(parser.p);
       return;
     }
@@ -1000,17 +993,28 @@ struct Compiled : Bounds {
     plan_table(native_enabled);
   }
 
-  // Prefer a batch scanner for plain literals and fixed pairs. Keyed
-  // branches already verify every prefix, gap and tail in priority order,
-  // so they need no second automaton for full and prefix matches.
-  bool plan_choices(const Program& p) {
+  bool plan_literals(const Program& p) {
+    if (!filter_plan.emplace<Alternatives>(p).count) return false;
+    scan = ScanKind::choices;
+    return true;
+  }
+
+  // Complete keyed branches already verify every prefix, gap and tail
+  // in priority order. They need no second automaton for full matches.
+  bool plan_choices(const Compiler& parser) {
+    const auto& p = parser.p;
     if (p.names.size() == 2 && p.code[p.entry].op != Op::save) {
       ChoiceWindow w;
       if (!w.build(p)) return false;
       engine.set(std::make_unique<ChoiceWindow>(std::move(w)));
       return true;
     }
-    if (p.names.size() != 1 || p.code[p.entry].op != Op::alt) return false;
+    if (p.names.size() != 1) return false;
+    // Repeats also lower to splits. Avoid constructing a literal list
+    // for every expression with a loop after a fixed prefix.
+    if (p.code[p.entry].op != Op::alt)
+      return parser.has_alternation && Alternatives::can_expand(p) &&
+             plan_literals(p);
     KeyChoices plan;
     const bool keyed = plan.collect(p, p.entry) && plan.within_budget();
     const bool complete = keyed && plan.standalone();
@@ -1018,10 +1022,7 @@ struct Compiled : Bounds {
       if (p.code.size() > limit) return false;
       FixedPair pair;
       if (pair.build(p, classes)) fixed_pair = std::make_unique<FixedPair>(pair);
-      if (filter_plan.emplace<Alternatives>(p).count) {
-        scan = ScanKind::choices;
-        return true;
-      }
+      if (plan_literals(p)) return true;
     }
     if (!keyed) return false;
     plan.refine(p);
@@ -1105,6 +1106,11 @@ struct Compiled : Bounds {
     scan = kind;
   }
 
+  void select_suffix(const Program& p) {
+    scan = ScanKind::ending;
+    if (suffix.length == 3) suffix.classify(p, classes);
+  }
+
   void plan_sequence() {
     if (!sequence.valid) sequence = Sequence(program);
     separator.build(program);
@@ -1116,8 +1122,7 @@ struct Compiled : Bounds {
 
     suffix = Suffix(program);
     if (suffix.length) {
-      if (suffix.length == 3)
-        select_class(ScanKind::ending, program.sets[suffix.body]);
+      if (suffix.length == 3) select_suffix(program);
       return;
     }
     window = Window(program);
@@ -1213,8 +1218,7 @@ struct Compiled : Bounds {
     Suffix candidate(p);
     if (!candidate.length || candidate.head < 0) return false;
     suffix = candidate;
-    scan = ScanKind::ending;
-    if (suffix.length == 3) select_class(scan, p.sets[suffix.body]);
+    select_suffix(p);
     return true;
   }
 
@@ -1242,10 +1246,9 @@ struct Compiled : Bounds {
     auto head = p.code[p.entry];
     // A complete word scan proves both endpoints directly. Recognize it
     // before building the split, width and capture analysis for other plans.
-    if (head.op == Op::boundary && p.names.size() == 1 && p.code.size() <= limit)
-      return plan_edge(p);
-    if (head.op == Op::boundary && !head.a && p.names.size() > 1 &&
-        p.names.size() <= inline_slots && p.code.size() <= limit) {
+    if (p.code.size() > limit) return false;
+    if (p.names.size() == 1) return plan_edge(p);
+    if (!head.a && p.names.size() <= inline_slots) {
       WordChoices words;
       if (!words.collect(p, head.b)) return false;
       word_choices = std::make_unique<WordChoices>(words);

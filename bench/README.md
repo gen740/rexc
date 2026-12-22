@@ -23,7 +23,9 @@ bash bench/run.sh planner
 `compile_search_ns` and `compile_test_ns` each include compilation of a fresh
 expression plus its first successful operation. Both exclude destruction.
 
-The planner warns on changes of 2× or more. Repeat on an idle host before
+The planner checks 2–64 alternatives on three 4 KiB inputs. It times a
+miss with no matching initials, 512 near misses and a count of 512 hits.
+It warns on changes of 2× or more. Repeat on an idle host before
 attributing a jump to the engine. Timing warnings do not fail the run.
 
 To reproduce the [18-pattern JIT measurements](../docs/engine/jit.md#compilation-and-first-use),

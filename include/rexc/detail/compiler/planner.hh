@@ -443,6 +443,24 @@ struct Planner {
     return Probe::general;
   }
 
+  // An absolute end preceded by a single literal can reject a line
+  // before we scan its leading run. No other edge may skip that byte.
+  static unsigned char last_literal(const Program& p) {
+    if (!p.min_bytes || p.entry < 2 || p.code.size() > limit) return 0;
+    auto end = p.code[1], last = p.code[2];
+    if (end.op != Op::end || end.a || end.b || last.op != Op::byte ||
+        last.b != 1)
+      return 0;
+    Interval r(p.sets[last.a]);
+    if (r.lo != r.hi) return 0;
+    for (size_t i = 3; i < p.code.size(); ++i) {
+      auto n = p.code[i];
+      if (n.b < 2 || ((n.op == Op::alt || n.op == Op::lazy) && n.a < 2))
+        return 0;
+    }
+    return static_cast<unsigned char>(r.lo);
+  }
+
   static EntryPlan::RangeStart select_range_start(const auto& plan,
                                                   EntryPlan& routes) {
     using RangeStart = EntryPlan::RangeStart;
@@ -463,10 +481,7 @@ struct Planner {
       return RangeStart::compact;
     if (program.names.size() == 1 && probe == Probe::simple) {
 #if defined(REXC_DETAIL_AVX2) || defined(REXC_DETAIL_NEON)
-      if (plan.scan == ScanKind::triple ||
-          plan.scan == ScanKind::folded_triple ||
-          plan.scan == ScanKind::frequent_triple)
-        return RangeStart::short_literal;
+      if (is_triple(plan.scan)) return RangeStart::short_literal;
 #endif
       if (plan.scan == ScanKind::byte_class) return RangeStart::short_class;
       if (plan.scan == ScanKind::fixed_tail && plan.filter.offset == 1)
@@ -502,6 +517,7 @@ struct Planner {
                 Candidate::disjoint(skip, need)) {
               routes.leading_skip = body.a;
               routes.leading_need = next.a;
+              routes.leading_end = last_literal(program);
               return RangeStart::leading_run;
             }
           }

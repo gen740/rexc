@@ -78,7 +78,7 @@ struct Lazy {
 
   void expand(int id, State& s) {
     Bits active, cross, final;
-    Compiler::for_each(s.raw, [&](int pc) {
+    s.raw.for_each([&](int pc) {
       c.close(active, pc, !id, false, false);
       if (c.has_boundary) c.close(cross, pc, !id, false, true);
       c.close(final, pc, !id, true, s.left);
@@ -87,7 +87,7 @@ struct Lazy {
     for (int b = 0; b < 256; ++b) {
       Bits dest;
       bool right = c.has_boundary && rexc::detail::word(b);
-      Compiler::for_each(s.left != right ? cross : active, [&](int pc) {
+      (s.left != right ? cross : active).for_each([&](int pc) {
         auto n = c.p.code[pc];
         if (n.op == Op::byte && c.p.sets[n.a].has(b)) dest.set(n.b);
       });

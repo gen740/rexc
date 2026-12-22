@@ -23,6 +23,10 @@ constexpr size_t inline_slots = 1 + 8;
 constexpr size_t inline_tags = 2 * inline_slots;
 constexpr size_t program_limit = 16384;
 
+// Keep shared lookup tables on whole 64- and 128-byte cache lines even
+// when unrelated constants precede them. Align storage, not plan types.
+constexpr size_t table_alignment = 128;
+
 constexpr bool valid_tag(int tag, size_t groups) {
   return tag >= 2 && size_t(tag) / 2 < groups;
 }
@@ -52,8 +56,14 @@ struct Bits {
     for (auto& w : words) w = ~w;
   }
 
+  // Visit set bits in order, including when the indices represent NFA PCs.
+  constexpr void for_each(auto fn) const {
+    for (int i = 0; i < 4; ++i)
+      for (auto w = words[i]; w; w &= w - 1) fn(i * 64 + std::countr_zero(w));
+  }
+
   // Each byte selects eight consecutive membership flags.
-  static constexpr auto unpack = [] {
+  alignas(table_alignment) static constexpr auto unpack = [] {
     std::array<std::array<unsigned char, 8>, 256> rows{};
     for (unsigned i = 0; i < rows.size(); ++i)
       for (unsigned j = 0; j < 8; ++j) rows[i][j] = (i >> j) & 1;
@@ -162,6 +172,20 @@ constexpr bool letter(int c) {
 }
 
 constexpr bool word(int c) { return digit(c) || letter(c); }
+
+alignas(table_alignment) inline constexpr auto word_table = [] {
+  std::array<bool, 256> result{};
+  for (int c = 0; c < 256; ++c) result[c] = word(c);
+  return result;
+}();
+
+// Unescaped bytes outside classes have the same spelling in both front ends.
+alignas(table_alignment) inline constexpr auto ordinary_byte = [] {
+  std::array<bool, 256> result{};
+  result.fill(true);
+  for (unsigned char c : View(R"(\.[]()|^$*+?{})")) result[c] = false;
+  return result;
+}();
 
 inline constexpr Bits word_bytes = [] {
   Bits mask;

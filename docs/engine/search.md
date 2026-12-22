@@ -43,7 +43,10 @@ matches with ordered threads. These checks do not establish a general proof.
   trailer can be empty. Only the ordered matcher decides which bytes
   belong to each capture.
 - **Ranges.** A required byte or a common branch prefix can reject a
-  subject before `find_all()` creates an iterator. For anchored one-pass
+  subject before `find_all()` creates an iterator. For a leading run
+  anchored to the start of the subject, the planner can check the last
+  byte first if every accepting path requires the same literal immediately
+  before the absolute end of the subject. For anchored one-pass
   matches with 9–32 groups and fewer than 255 input bytes, the iterator
   stores byte offsets and constructs views on access. Longer subjects
   retain full-width positions. Both representations borrow the subject.
@@ -95,10 +98,18 @@ matches with ordered threads. These checks do not establish a general proof.
   single match or search takes linear time in the input length. Specialized
   [byte scans](../../include/rexc/detail/scan/scan.hh) support fixed-width sequences
   and [character class runs](../../include/rexc/detail/scan/scan_class.hh). Fixed paths can
-  skip to a required literal byte. Literal alternatives with a shared final byte search for
-  that byte first, then resolve matches by start position and source order.
-  A shared initial uses a single-byte search. Two branches can share a
-  SIMD scan for two or three required bytes. Folding bit 5 admits ASCII
+  skip to a required literal byte. A shared final byte can guide a suffix
+  scan. When both endpoints are common, a small list can instead test
+  the first byte and an interior byte that distinguishes the alternatives.
+  Short fixed-width dictionaries can check both endpoints and compare the
+  common prefix once before entering the trie at its first fork. If only
+  the last byte varies, a prefix and an exact byte class suffice.
+  For larger [dictionaries](../../include/rexc/detail/scan/dictionary.hh),
+  a byte outside the alphabet rules out every word spanning it. The next
+  window reuses the alphabet checks after that byte and verifies the
+  candidate in the trie.
+  Two branches can share a SIMD scan for two or three required bytes.
+  Folding bit 5 admits ASCII
   case variants. The verifier checks each candidate in source order,
   including punctuation that collides under this filter.
 - **Counting matches.** On inputs up to 512 bytes, the dynamic
@@ -202,9 +213,13 @@ matches with ordered threads. These checks do not establish a general proof.
   unambiguous boundaries and do not handle captures. For `A+ x B+ y B+`,
   a literal `x` outside both classes fixes the split. When `y` belongs to
   `B`, the scanner checks for it in the interior of the maximal body run.
-- [Prefix scanning](../../include/rexc/detail/scan/scan_alternatives.hh) handles literal
-  alternatives with or without a shared greedy, non-empty class run. AVX2 and NEON compare
-  two eligible prefixes at even and odd offsets in parallel. For three to eight
+- [Prefix scanning](../../include/rexc/detail/scan/scan_alternatives.hh) can
+  expand nested literal choices in source order. A split after a prefix
+  must fit within eight words and 256 literal bytes. If any branch fails
+  these checks, the planner discards the entire expansion. A shared
+  initial needs only one AVX2 comparison per vector. The scanner can also
+  verify a greedy, non-empty class run after each alternative.
+  AVX2 and NEON compare two eligible prefixes in parallel. For three to eight
   branches with different initials and at least two literal bytes each,
   a Teddy-style filter intersects four nibble lookups per lane. One bit
   represents each branch. The scanner checks candidate positions from left

@@ -552,10 +552,11 @@ void short_subjects() {
     auto& p = compiler.p;
     auto re = rexc::bytes::compile(pattern);
     std::vector<size_t> scratch;
-    for (View text : {"", "A", "AAX", "AaBbXc", "Aaa Xbb XXcc Ad ",
-                      "AaXaAbXcAdAe", "AaaA Ax Xy A", "Aa\xffXb Ab",
-                      "--------------------------------Aa Xb -- Aa Bd Xy",
-                      "A!A!A!A!A!A!A!A!A!A!A!A!A!A!A!A!Aa Xb "}) {
+    for (View text :
+         {"", "A", "AAX", "AaBbXc", "AaXb", "AAXaXb", "AaX", "!AaXb", "!!AaX",
+          "Aaa Xbb XXcc Ad ", "AaXaAbXcAdAe", "AaaA Ax Xy A", "Aa\xffXb Ab",
+          "--------------------------------Aa Xb -- Aa Bd Xy",
+          "A!A!A!A!A!A!A!A!A!A!A!A!A!A!A!A!Aa Xb "}) {
       size_t pos = 0, count = 0;
       auto range = re->find_all(text);
       auto it = range.begin();
@@ -1370,6 +1371,17 @@ void alternative_prefixes() {
       assert(re->find_all(text).count() == 2);
       auto m = re->search(text);
       assert(m && m.view() == word && m.view().data() == text.data() + pos);
+    }
+    // A reverse alphabet check can reuse the suffix after a separator.
+    // The new bytes entering the window still have to be checked.
+    for (int overlap = 1; overlap < width; ++overlap) {
+      auto near = "!" + word.substr(0, overlap) + "!" + word;
+      for (size_t start = 0; start <= size_t(overlap) + 2; ++start) {
+        auto m = re->search(near, start);
+        assert(m && m.view().data() == near.data() + overlap + 2);
+      }
+      auto miss = near.substr(0, near.size() - 1);
+      assert(!re->contains(miss));
     }
   }
   // Exercise collisions in the four-byte prefix cache. A later shorter prefix

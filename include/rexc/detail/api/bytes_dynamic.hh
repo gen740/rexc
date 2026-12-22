@@ -162,6 +162,8 @@ class Regex {
   Match first(std::string_view text, detail::RangeCursor<Regex>& cursor) const;
   void advance(std::string_view text, std::size_t start, Match& current,
                detail::RangeCursor<Regex>& cursor) const;
+  void advance_match(std::string_view text, std::size_t start, Match& current,
+                     detail::RangeCursor<Regex>& cursor) const;
   template <class R, class... Options>
   friend detail::CompileResult<R> detail::compile_pattern(std::string_view,
                                                           Options...);
@@ -211,7 +213,7 @@ inline detail::Capture Match::resolve(std::size_t i) const {
 
 [[gnu::always_inline]] inline detail::Capture Match::operator[](
     std::size_t i) const {
-  if (single) return i ? alternative(i) : small[0];
+  if (single) return alternative(i);
   if (i && offsets) {
     if (i >= (*offsets)[0]) return {};
     auto begin = (*offsets)[2 * i], end = (*offsets)[2 * i + 1];
@@ -404,7 +406,7 @@ inline std::optional<std::size_t> Regex::bulk_count(
     return data->suffix.count_runs(text, data->program.sets[data->suffix.body]);
   if (data->scan == detail::ScanKind::fixed_tail)
     return detail::count_fixed(text, data->program.length, [&](size_t pos) {
-      return data->scan_simple(text, pos);
+      return data->scan_fixed_tail(text, pos);
     });
   if (data->sparse.ascii >= 0 && data->sparse.middle >= 0)
     return detail::count_fixed(text, data->program.length, [&](size_t pos) {
@@ -648,16 +650,16 @@ inline Match Regex::first(std::string_view text,
 inline void Regex::advance(std::string_view text, std::size_t start,
                            Match& current,
                            detail::RangeCursor<Regex>& cursor) const {
-  if (data->scan == detail::ScanKind::triple ||
-      data->scan == detail::ScanKind::frequent_triple ||
-      data->scan == detail::ScanKind::folded_triple) {
-    auto at = data->scan == detail::ScanKind::folded_triple
-                  ? cursor.next<true>(text, start, data->literal.bytes)
-                  : cursor.next(text, start, data->literal.bytes);
-    if (at == detail::View::npos)
-      current.finish();
-    else
-      current.small[0] = text.substr(at, 3);
+  // A token transition identifies the only participating group and
+  // can update the inline span without constructing a temporary Match.
+  if (current.single) {
+    if (auto tokens = data->engine.get<detail::TokenDfa>())
+      if (tokens->search(data->program, text, start, current.small[0],
+                         current.single))
+        return;
+  }
+  if (detail::is_triple(data->scan)) {
+    current.small[0] = data->next_triple(text, start, cursor);
     return;
   }
   if (data->edge.kind == detail::EdgeScan::word_run) {
@@ -668,12 +670,15 @@ inline void Regex::advance(std::string_view text, std::size_t start,
     current.small[0] = data->scan_simple<true>(text, start, cursor);
     return;
   }
-  // A successful token transition already identifies the only
-  // participating group. Keep fallback matches on the normal path.
-  if (auto tokens = data->engine.get<detail::TokenDfa>()) {
-    if (!current.single || !tokens->search(data->program, text, start,
-                                           current.small[0], current.single))
-      current = search(text, start);
+  advance_match(text, start, current, cursor);
+}
+
+// Keep scratch for replacing a full Match off the span-only paths.
+[[gnu::noinline]] inline void Regex::advance_match(
+    std::string_view text, std::size_t start, Match& current,
+    detail::RangeCursor<Regex>& cursor) const {
+  if (data->engine.get<detail::TokenDfa>()) {
+    current = search(text, start);
     return;
   }
   if (data->anchored_width ||
@@ -843,6 +848,9 @@ inline void Regex::advance(std::string_view text, std::size_t start,
       // An absolute anchor and disjoint first two classes leave
       // exactly one possible exit from the leading greedy loop.
       auto& p = data->program;
+      if (auto end = data->routes.leading_end;
+          end && (text.empty() || text.back() != char(end)))
+        return {};
       auto& skip = p.sets[data->routes.leading_skip];
       size_t pos = 0;
       while (pos < text.size() &&

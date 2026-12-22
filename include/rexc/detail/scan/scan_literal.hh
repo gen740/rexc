@@ -7,7 +7,7 @@ namespace rexc::detail {
 
 // Approximate English letter frequency, rarest first. Used only to
 // select necessary conditions. It never decides whether a string matches.
-inline constexpr auto letter_ranks = [] {
+alignas(32) inline constexpr auto letter_ranks = [] {
   constexpr View order = "zqxjkvbpgyfwmucldrhsnioate";
   std::array<unsigned char, 26> ranks{};
   for (unsigned i = 0; i < order.size(); ++i) ranks[order[i] - 'a'] = i;

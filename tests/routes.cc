@@ -34,9 +34,49 @@ constexpr bool policy_contracts() {
 
 static_assert(policy_contracts());
 
+void check_literal_plans() {
+  using namespace std::literals;
+  auto words = [](View pattern) {
+    Compiler compiler{pattern, true};
+    compiler.parse();
+    return Alternatives(compiler.p);
+  };
+  auto product = words("x(?:a|ab)(?:b|ab)");
+  assert(product.count == 4);
+  size_t offset = 0;
+  int i = 0;
+  for (auto expected : {"xab"sv, "xaab"sv, "xabb"sv, "xabab"sv}) {
+    assert(View(product.bytes + offset, product.lengths[i++]) == expected);
+    offset += expected.size();
+  }
+  auto triple = words("x(?:ab|cd)(?:ef|gh)(?:ij|kl)");
+  assert(triple.count == 8);
+  // Never execute partial output when an arm or a copy exceeds the budget.
+  for (auto pattern :
+       {"x(?:ab|cd)(?:ef|gh)(?:ij|kl)(?:mn|op)", "x(?:ab|cd|ef)(?:ij|kl|mn)",
+        "x(?:a|bc)\\d", "x(a|bc)", "x(?:ab|cd)*", "x(?:ab|cd)\\b", "(?:ab|)"})
+    assert(!words(pattern).count);
+  assert(!words(std::string(127, 'x') + "(?:ab|cd)").count);
+  auto re = rexc::bytes::compile(R"rx("(?:key|node|id)":(?:null|false))rx");
+  assert(re && plan(*re).scan == "choices");
+  assert(re->find_all(R"({"id":null,"node":false,"key":true})").count() == 2);
+}
+
 // A legal endpoint has no copy of its tail in the preceding step-1
 // bytes. The filter can return earlier candidates for the verifier.
 void check_tail_skips() {
+  // Cross both halves of each 128-byte block, then the short tail.
+  // The first hit must win even when several lanes match.
+  for (size_t length : {127, 128, 129, 255, 256, 257, 383})
+    for (size_t pos : {0, 1, 3, 15, 31}) {
+      std::string text(length + pos, '.');
+      if (pos) text[pos - 1] = 'x';
+      for (size_t i = text.size();; --i) {
+        if (i < text.size()) text[i] = 'x';
+        assert(next_tail(text, pos, 'x', 1) == text.find('x', pos));
+        if (i == pos) break;
+      }
+    }
   auto check = [](View text, size_t step, size_t pos, char tail) {
     size_t first = View::npos;
     for (size_t i = pos; i < text.size(); ++i) {
@@ -125,6 +165,7 @@ auto checked_trace(const auto& re, View text, size_t pos = 0) {
 }  // namespace
 
 int main() {
+  check_literal_plans();
   check_tail_skips();
   check_skips("(a+)H!");
   check_skips("(a+)(b+)H!");

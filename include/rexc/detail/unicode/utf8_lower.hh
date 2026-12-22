@@ -110,11 +110,6 @@ constexpr size_t boundary(View s, size_t i) {
 // Valid UTF-8 literals are self-synchronizing. A union of nonempty
 // literal strings has exactly the same byte spans in both alphabets.
 constexpr bool literal_union(View s) {
-  constexpr auto special = [] {
-    std::array<bool, 128> mask{};
-    for (unsigned char c : View(R"(\^$.*+?[]{}()|)")) mask[c] = true;
-    return mask;
-  }();
   size_t pos = 0;
   for (;;) {
     bool wrapped = s.substr(pos).starts_with("(?:");
@@ -123,7 +118,7 @@ constexpr bool literal_union(View s) {
     while (pos < s.size()) {
       auto c = static_cast<unsigned char>(s[pos]);
       if (c < 128) {
-        if (special[c]) break;
+        if (!detail::ordinary_byte[c]) break;
         ++pos;
       } else if (scalar(s, pos) < 0)
         return false;

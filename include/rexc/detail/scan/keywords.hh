@@ -22,11 +22,6 @@ class Keywords {
   int buckets[512]{};
   std::vector<Item> items;
   char suffix[2]{};
-  static constexpr auto table = [] {
-    std::array<bool, 256> t{};
-    for (int i = 0; i < 128; ++i) t[i] = word(i);
-    return t;
-  }();
 
   static constexpr unsigned hash(View text) {
     return ((text.front() * 131u + text.back()) * 37u + text.size()) & 511;
@@ -72,7 +67,7 @@ class Keywords {
         for (int i = 0; i < 2; ++i)
           for (auto bits = set.words[i]; bits; bits &= bits - 1) {
             int c = 64 * i + std::countr_zero(bits);
-            if (!table[c]) return false;
+            if (!word_table[c]) return false;
             path.bytes[path.length] = char(c);
             if (count > 1) {
               auto child = path;
@@ -167,7 +162,8 @@ class Keywords {
         // A run touching the right edge may continue beyond the packet.
         cursor.bits &= cursor.bits + (std::uint64_t{1} << lane);
         if (pos == cursor.resume)
-          while (pos < s.size() && table[static_cast<unsigned char>(s[pos])])
+          while (pos < s.size() &&
+                 word_table[static_cast<unsigned char>(s[pos])])
             ++pos;
         auto token = s.substr(start, pos - start);
         if (auto i = lookup(*this, token)) {
@@ -229,8 +225,10 @@ class Keywords {
   // A search offset may fall inside a token. An iterator already resumes
   // at the end of a complete token.
   static constexpr size_t skip_partial(View s, size_t pos) {
-    if (pos && pos < s.size() && table[static_cast<unsigned char>(s[pos - 1])])
-      while (pos < s.size() && table[static_cast<unsigned char>(s[pos])]) ++pos;
+    if (pos && pos < s.size() &&
+        word_table[static_cast<unsigned char>(s[pos - 1])])
+      while (pos < s.size() && word_table[static_cast<unsigned char>(s[pos])])
+        ++pos;
     return pos;
   }
 
@@ -250,7 +248,7 @@ class Keywords {
                                 size_t& group, auto boundary) {
     group = View::npos;
     auto ascii = [&](size_t i) {
-      return table[static_cast<unsigned char>(s[i])];
+      return word_table[static_cast<unsigned char>(s[i])];
     };
     while (pos < s.size()) {
       if constexpr (requires { plan.suffix; }) {

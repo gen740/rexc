@@ -2,6 +2,7 @@
 #undef NDEBUG
 #endif
 #include <cassert>
+#include <cstdint>
 #include <cstdlib>
 #include <iostream>
 #include <random>
@@ -140,10 +141,147 @@ void check(View pattern, const auto& inputs) {
   }
 }
 
+void check_leading_runs() {
+  constexpr std::array<View, 15> inputs{
+      "",        "abcx",  "  abcx",    "  abcy", "abcc", " abbbx\nrest",
+      "abdX",    "  aax", " abxzzz",   "a",      "abc",  "abccxy",
+      " abcx\n", " xx",   "abcy\nabcx"};
+  for (auto pattern : {R"(^\s*a([b-d]+)x$)", R"(^\s*a([b-d]+)x)",
+                       R"(^\s*a([b-d]+)x?$)", R"(^\s*a([b-d]+)(?:x|y)$)",
+                       R"(^\s*a([b-d]+)(?:x|)$)", R"(^\s*a([b-d]+)[xy]$)",
+                       R"(^\s*a([b-d]+)(?m:x$))", R"((?m)^\s*a([b-d]+)x$)",
+                       R"(^\s*a([b-d]+)(?:x$|y))", R"(^\s*a([b-d]+)x$|^abc)"})
+    check(pattern, inputs);
+}
+
+void check_literal_choices() {
+  // The first prefix is not necessarily the first full match. The same
+  // starting byte also occurs immediately before another legal start.
+  std::vector<std::string> subjects{"",     "a",    "xab",        "xabab",
+                                    "xaab", "xxab", "xxabaxabab", "xabbxabab"};
+  for (auto pattern :
+       {"x(?:a|ab)(?:b|ab)", "x(?:ab|a)(?:ab|b)", "(?:x(?:a|ab)|a)(?:b|ab)",
+        "x(?:a|ab)b(?:x|xy)", "x(?:a|ab)(?:b|ab)(?:a|ab)", "x(a|ab)(b|ab)",
+        "x(?:a|ab)*b", "x(?:a|ab)??b", "x(?:a|ab)$", "x(?:a|ab)|",
+        "x(?:a|ab)\\b"})
+    check(pattern, subjects);
+  static_agrees<"x(?:a|ab)(?:b|ab)">(subjects);
+  static_agrees<"x(?:ab|a)(?:ab|b)">(subjects);
+
+  // The last column lies beyond the first eight bytes. 'Q' and '1'
+  // share a projected bit, and a legal pair can hide an interior miss.
+  subjects.clear();
+  for (unsigned i = 0; i <= 65; ++i) {
+    std::string text(i, '.');
+    text += "a10Q.b101 a101.bx01 a102.b10x";
+    subjects.push_back(text);
+    subjects.push_back(text + "a101.b102a102.b103");
+  }
+  check(R"((?:a101|a102)\.(?:b101|b102|b103))", subjects);
+  static_agrees<R"((?:a101|a102)\.(?:b101|b102|b103))">(subjects);
+
+  // Common delimiters can occur much more often than the words between
+  // them. Try both an earlier, longer arm and an overlapping start.
+  subjects.clear();
+  for (unsigned i = 0; i <= 65; ++i) {
+    std::string text(i, ']');
+    text += "[INFO][warn][FAIL][INFO]";
+    subjects.push_back(text);
+    subjects.push_back(text + "[[WARN][CRIT][ERROR]");
+  }
+  check(R"(\[(?:WARN|ERROR|FATAL|CRIT)\])", subjects);
+  static_agrees<R"(\[(?:WARN|ERROR|FATAL|CRIT)\])">(subjects);
+  check("ab(?:cabc|c|cab|a)c",
+        std::array<View, 4>{"abcabcc", "abcacc", "abccabcc", "aabcabcc"});
+
+  // Vary every final byte, including collisions in a five-bit projection.
+  // Cross the compact list / dictionary boundary and every SIMD tail.
+  subjects.clear();
+  for (int c = 0; c < 256; ++c) {
+    std::string text(c % 67, '.');
+    text += "word10x word10";
+    text += char(c);
+    text += " word1";
+    text += char(0xff);
+    text += "1 ";
+    text += char(0xff);
+    text += "ord101";
+    subjects.push_back(text);
+    subjects.push_back(text + "word102word101");
+  }
+  std::string pattern;
+  for (int n = 1; n <= 64; ++n) {
+    if (n > 1) pattern += '|';
+    pattern += "word" + std::to_string(100 + n);
+    if (n == 2 || n == 3 || n == 8 || n == 9 || n == 10 || n == 64)
+      check(pattern, subjects);
+  }
+  static_agrees<"word101|word102|word103">(subjects);
+
+  // Independent positions must not be confused with a Cartesian product.
+  // A common initial and a valid final byte need not occur in the same arm.
+  check(
+      "sectionAa|sectionBb|sectionCc|sectionDd|sectionEe|sectionFf|"
+      "sectionGg|sectionHh|sectionIi",
+      std::array<View, 5>{"sectionAb", "sectionIi", "sectionIAsectionBb",
+                          "sectionAi", "sectionAaSectionHhsectionHh"});
+  check(R"(tag\x00|tag\xff|tag\x80)",
+        std::array<std::string, 3>{std::string("tag\0", 4), "tag\xff",
+                                   "tagxtag\x80"});
+
+  // A folded prefix is not proof that all edges are identical. Check
+  // the exact fork at either side of the short-trie width limit.
+  for (size_t width : {31, 32, 33}) {
+    std::string stem(width - 3, 'x'), list;
+    for (int i = 0; i < 10; ++i) {
+      if (i) list += '|';
+      list += (i % 2 ? "pA" : "pa") + stem + char('0' + i);
+    }
+    check(list,
+          std::array<std::string, 4>{"pa" + stem + '9', "pA" + stem + '9',
+                                     "pA" + stem + '0', "pa" + stem + '0'});
+  }
+}
+
 }  // namespace
 
 int main() {
   using namespace std::literals;
+  check_literal_choices();
+  check_leading_runs();
+  // These are storage guarantees for the shared tables and the actual
+  // loads in static matchers. The plan types need no extra alignment.
+  auto aligned = [](const void* data, size_t bytes) {
+    assert(reinterpret_cast<std::uintptr_t>(data) % bytes == 0);
+  };
+  aligned(word_table.data(), table_alignment);
+  aligned(ordinary_byte.data(), table_alignment);
+  aligned(Bits::unpack.data(), table_alignment);
+  aligned(letter_ranks.data(), 32);
+  aligned(run_table<rexc::Literal{"[a-z]+"}>.member, 32);
+  aligned(run_table<rexc::Literal{"[a-z]+"}>.masks, 32);
+  aligned(suffix_table<rexc::Literal{"[a-z]+ing"}>.data(), table_alignment);
+  for (int i = 0; i < 256; ++i) {
+    assert(word_table[i] == word_bytes.has(i));
+    assert(ordinary_byte[i] ==
+           (View(R"(\^$.*+?[]{}()|)").find(char(i)) == View::npos));
+  }
+  // Exercise every position including overlapping tail packets.
+  Bits members;
+  members.set('k');
+  members.set(0xff);
+  for (size_t n = 0; n <= 97; ++n) {
+    std::string s(n, 'k');
+    if (n) s[n / 2] = static_cast<char>(0xff);
+    assert(all_in_class(s.data(), n, members));
+    for (size_t i = 0; i < n; ++i) {
+      char old = s[i];
+      s[i] = '!';
+      assert(!all_in_class(s.data(), n, members));
+      s[i] = old;
+    }
+  }
+
   // A chain may stop before the end only for prefix and search. Compare
   // every capture with the ordered threads, including absent optional
   // fields, empty spans and ambiguous exits that need the fallback.
@@ -162,6 +300,36 @@ int main() {
     assert(portable.program.rows.empty() && portable.program.edges.empty());
     assert(!portable.one_pass && !portable.large);
   }
+  // Exiting a negated class proves the delimiter only when there is
+  // another byte. Saves can separate the run and the delimiter. The
+  // mandatory suffix still has to fit and match, including after EOF.
+  {
+    std::vector<std::string> records;
+    for (int width : {0, 1, 2, 15, 16, 17, 31, 32, 33, 63, 64, 254, 255, 256}) {
+      std::string field(width, 'x');
+      auto row = field + ";-ID;A;;Z;;;;!"s;
+      records.push_back(row);
+      records.push_back(field);
+      records.push_back(field + ";");
+      records.push_back(field + ";-I");
+      records.push_back(field + ";-IX;A;;Z;;;;!");
+      records.push_back(row + "x");
+      records.push_back(field + "\0!"s);
+      auto numbers = std::string(width, '8');
+      records.push_back(numbers + ";" + field + ";");
+      records.push_back(numbers + ";;" + numbers + "!");
+      records.push_back(numbers + ";" + field + ";-1!");
+      records.push_back(numbers + ";@;" + numbers + "!");
+    }
+    check(
+        R"(^(?<first>([^;]*));-ID;([^;]*);([^;]*);([^;]*);([^;]*);([^;]*);([^;]*);([^;]*)$)",
+        records);
+    check(R"(^(([^\x00]*))\x00!$)", records);
+    check(R"(^([^;]*)(;)?-ID;([^;]*)$)", records);
+    check(R"(^([0-9]*);([a-zA-Z_]*);([0-9/-]*)!$)", records);
+    check(R"(^([0-9]*?);([a-zA-Z_]*?);([0-9/-]*?)!$)", records);
+  }
+
   // A fixed prefix may end exactly at the first capture cut. Nested
   // captures and optional fields must keep their own offsets.
   for (int width : {15, 16, 17, 23, 31, 32, 33}) {
@@ -908,6 +1076,41 @@ int main() {
         R"(\b(?:int|char|class)\b!)", R"((?:int|char|class)$)"})
     check(pattern, beginnings);
 
+  // The final boundary can be valid even when a required field fails.
+  // Test all positions, including the first byte after the last field.
+  std::vector<std::string> anchored;
+  for (std::string sample : {"abc12", "abcdefghi", "abcdefgh!j", "abc12!",
+                             "abcdefghij", "abcdefghijklmnopqrst9!"}) {
+    for (size_t i = 0; i <= sample.size(); ++i) {
+      anchored.push_back(sample.substr(0, i));
+      if (i == sample.size()) break;
+      for (auto c : {' ', '\0', '\xff', '0', '_'}) {
+        auto changed = sample;
+        changed[i] = c;
+        anchored.push_back(changed);
+      }
+    }
+  }
+  for (View pattern : {R"(^(?<word>\S{8})(\S)\b)", R"(^([a-z]{3})(\d{2})\b)",
+                       R"(^([a-z]{20})(\d)\b)", R"(^(\w{1,5})(\w)\b)"})
+    check(pattern, anchored);
+
+  // Dense false positives for a three-byte literal can precede a real
+  // match in the same packet. Check resumption after a consumed delimiter.
+  std::vector<std::string> triples;
+  for (size_t i = 0; i <= 66; ++i) {
+    auto run = std::string(i, 'a');
+    triples.push_back(run + "aba!aba aba!;aba!");
+    triples.push_back(":" + run + "aba :ababa;aba!");
+    triples.push_back("!" + run +
+                      "a\xff"
+                      "aaba!!aba!");
+    triples.push_back(run + "aba!" + run + "aba");
+  }
+  for (View pattern : {R"(aba)", R"((?i)AbA)", R"([a-z]+aba)",
+                       R"([:;][a-z]{0,12}aba[ !])", R"(![a-z]{0,21}aba!)"})
+    check(pattern, triples);
+
   // Reject cross-branch pairs and partial literals conservatively.
   // Zero trips, exits *inside* a run, and the distinction between a
   // newline and absolute EOF can each change a surviving candidate.
@@ -970,6 +1173,31 @@ int main() {
         R"(/a(?:(?:/|:)b)?)", R"(/a(?:/b)?\b)", R"(/a(?:/bb)?)"})
     check(pattern, retry);
 
+  // A projected key must fit even the shortest arm. Probe each lane
+  // with colliding keys, a truncated last arm and a greedy class tail.
+  {
+    std::vector<std::string> haystacks;
+    for (unsigned i = 0; i < 80; ++i) {
+      std::string pad(i, '#');
+      haystacks.push_back(pad + "AzcDabcDabDxxAbcBxyFghi");
+      haystacks.push_back(pad + "abcxfbcgabcdeBxyab");
+      haystacks.push_back("Bxyabc" + pad + "bcf");
+      haystacks.push_back("AzcBzy" + pad + "AbcdeBxy");
+      haystacks.push_back("AzcBzy" + pad + "AbcdeBx");
+      haystacks.push_back(pad +
+                          "Q\x00x"
+                          "Q\x00z"
+                          "R\xff!"s);
+    }
+    for (View pattern :
+         {"abcde|bcf", "Bxy|abcde", "Abcde|Bxy", "Abc[a-z]+|Bxy[a-z]+",
+          "Abcde|Abc|Bxy|Fghi", "Bxy|Dab|Fghi|Abcde", "Dabc|Abcde|Fghi|Bxyz",
+          R"(Q\x00z|R\xff!|S!!)"})
+      check(pattern, haystacks);
+    static_agrees<"Abcde|Bxy">(haystacks);
+    static_agrees<"Abcde|Abc|Bxy|Fghi">(haystacks);
+  }
+
   // A pair of scalar-ending keys may look seven bytes beyond the
   // first lane. Exercise the exact SIMD seam with truncated input.
   std::vector<std::string> multilingual;
@@ -980,11 +1208,18 @@ int main() {
       multilingual.push_back(prefix + word);
     multilingual.push_back(prefix + "\xf0\x9f\x87\xa6\xf0\x9f\x87");
     multilingual.push_back(prefix + "🇯🇵🇬🇷🇦🇺");
+    for (auto word : {"αβγ", "дом", "éèê", "日本語", "送信中", "夏目漱石"}) {
+      multilingual.push_back(prefix + word + std::string(64, 'x'));
+      auto last = View(word);
+      multilingual.push_back(prefix +
+                             std::string(last.substr(0, last.size() - 1)));
+    }
   }
-  for (View pattern :
-       {"🇦🇺|🇫🇷|🇬🇷", "日時|受信|送信", "ου|по|éc", "🧶test|🚗testa|👋hello"})
+  for (View pattern : {"🇦🇺|🇫🇷|🇬🇷", "日時|受信|送信", "ου|по|éc", "αβγ|дом|éèê",
+                       "日本語|送信中|夏目漱石", "🧶test|🚗testa|👋hello"})
     check(pattern, multilingual);
   static_agrees<"🇦🇺|🇫🇷|🇬🇷">(multilingual);
+  static_agrees<"αβγ|дом|éèê">(multilingual);
   static_agrees<R"(alpha/x/|bravo/y/)">(choices);
   static_agrees<R"(\b\d{2,4}\b)">(inputs);
 
