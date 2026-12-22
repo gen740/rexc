@@ -97,27 +97,31 @@ Select a row to see its pattern, expected counts and failures.
 | Runtime | [Warm search](benchmarks/full.html#scan) | [Pattern and JIT setup](benchmarks/full.html#compile) |
 | Static | [Precompiled search](benchmarks/full.html#search) | [Compiler CPU time](benchmarks/full.html#build) |
 
-On December 21, 2026 (UTC), [61f25e4](https://github.com/gen740/rexc/tree/61f25e457d13add89d2ba3c0cc205304935f19bc)
-passed all 310 runtime workloads on both CPUs. Each comparison had at
-least one peer with a validated result. All engines split grep inputs into lines.
+On December 22, 2026 (UTC), [`a1df28a`](https://github.com/gen740/rexc/tree/a1df28a06193bedcc104fc45d8d672e9830b991c)
+passed all 310 runtime workloads on both CPUs. Every runtime comparison had
+at least one other correct result. All engines split grep inputs into lines.
 
-| CPU | Search wins | Compile wins |
-| --- | ---: | ---: |
-| Apple M3 Max | 310 / 310 | 308 / 310 |
-| Intel Core i9-9880H | 310 / 310 | 310 / 310 |
+**Workloads won by rexc**
 
-PCRE2-JIT compiled two patterns faster on ARM64. Its median was 5.416 µs
-versus 5.584 µs for `opt/fixed-length/go33484-2` and 11.583 µs versus
-12.542 µs for `wild/rustsec-cargo-audit/original-windows`.
+| CPU | Runtime search | Runtime compile | Static search | Static compile |
+| --- | ---: | ---: | ---: | ---: |
+| Apple M3 Max | 309 / 310 | 307 / 310 | 228 / 310 | 71 / 310 |
+| Intel Core i9-9880H | 310 / 310 | 310 / 310 | 232 / 310 | 72 / 310 |
+
+On ARM64, Rust regex led the `opt/reverse-inner/email` search at 76.94 µs
+versus 79.67 µs for rexc. RE2 led one compile case and PCRE2-JIT led two.
+
+rexc static and CTRE both passed 218 workloads on ARM64 and
+216 on Intel. Static win totals include cases where only rexc passed
+(61 on ARM64 and 64 on Intel).
+
+The [seven-round report](https://gen740.github.io/rexc/benchmarks/rounds.html)
+shows the original runtime samples and execution order. Intel ran on
+logical CPU 2 with Turbo enabled. Frequency varied within rounds.
+No sample was replaced.
 
 The [fast path review](benchmarks/paths.html) covers an earlier revision
 and includes 116 additional ARM64 workloads.
-
-The [seven-round report](https://gen740.github.io/rexc/benchmarks/rounds.html)
-shows execution order and sample variation. Intel ran on logical CPU 2 with
-Turbo enabled. Frequency varied even within a round. No sample was replaced.
-The separate static run used the same revision. The report shows how
-many static wins came from a head-to-head comparison with CTRE.
 
 [Timing and scoring](benchmarks/full.html#method) ·
 [Reproduction steps](../bench/rebar/README.md) ·

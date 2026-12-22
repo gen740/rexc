@@ -13,17 +13,18 @@ SIMD path in both modes.
 ## Compilation and first use
 
 The [byte-mode benchmark](../../bench/local/compile.cc) measures 18 patterns
-separately from Rebar. Each timing uses a fresh regex. The table shows
+separately from Rebar on [`a1df28a`](https://github.com/gen740/rexc/tree/a1df28a06193bedcc104fc45d8d672e9830b991c).
+Each timing uses a fresh regex. The table shows
 medians of 1,001 calls after 32 warm-ups, excluding destruction.
 
 | Pattern | CPU | Compile | Compile + first `test()` | Native bytes |
 | --- | --- | ---: | ---: | ---: |
-| Two word fields | M3 Max | 0.750 µs | 0.750 µs | 412 |
-| Two word fields | Core i9 | 3.357 µs | 3.374 µs | 514 |
-| Access log | M3 Max | 1.792 µs | 1.833 µs | 1,344 |
-| Access log | Core i9 | 4.867 µs | 5.064 µs | 1,644 |
-| Bounded repetition | M3 Max | 0.792 µs | 14.792 µs | 5,476 |
-| Bounded repetition | Core i9 | 1.176 µs | 23.961 µs | 5,794 |
+| Two word fields | M3 Max | 0.875 µs | 0.875 µs | 412 |
+| Two word fields | Core i9 | 2.958 µs | 3.074 µs | 514 |
+| Access log | M3 Max | 2.125 µs | 2.125 µs | 1,320 |
+| Access log | Core i9 | 4.441 µs | 4.684 µs | 1,614 |
+| Bounded repetition | M3 Max | 0.792 µs | 15.458 µs | 5,476 |
+| Bounded repetition | Core i9 | 0.982 µs | 22.380 µs | 5,794 |
 
 The bounded repetition defers work until the first full match. For a
 one-shot check, use the combined time. Native bytes are measured after

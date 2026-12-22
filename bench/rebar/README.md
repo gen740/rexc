@@ -198,16 +198,14 @@ the four runtime CSVs and generate the interactive round details.
 The report always ranks all 310 workloads.
 The dynamic byte and Unicode adapters use `find_all(text).count()` for
 match counts. Span lengths and capture counts use ordinary `find_all`
-iteration. All four views use [61f25e4](https://github.com/gen740/rexc/tree/61f25e457d13add89d2ba3c0cc205304935f19bc)
+iteration. All four views use [a1df28a](https://github.com/gen740/rexc/tree/a1df28a06193bedcc104fc45d8d672e9830b991c)
 and the public matching APIs. Both CPUs ran the runtime suite first, then
 the static suite with CTRE. The extra combined regex-redux timing comes
 from the runtime schedule.
 
-The Intel runtime executable matched a clean rebuild of this revision
-byte for byte. Its original source tree included macOS metadata and
-differed in comments and whitespace in `scan_literal.hh`. The archived
-`intel/run.json` records both header digests and the verified binary digest.
-All timings come from the original run.
+Both hosts built directly from the same source archive. The report verifies
+the header, adapter, input and schedule digests in `arm/run.json` and
+`intel/run.json` before publishing the measurements.
 
 The current rexc adapters
 check each capture with `m[i].has_value()`. Counts include group zero and
