@@ -7,6 +7,8 @@ Compile with C++20. Pick the narrowest header that provides the APIs you use.
 | [`<rexc/rexc.hh>`](../include/rexc/rexc.hh) | Static and dynamic patterns |
 | [`<rexc/static.hh>`](../include/rexc/static.hh) | `rexc::regex<P>` without runtime compilation or JIT |
 | [`<rexc/dynamic.hh>`](../include/rexc/dynamic.hh) | `rexc::compile(pattern)` without static plans |
+| [`<rexc/bytes_static.hh>`](../include/rexc/bytes_static.hh) | Static byte patterns without dynamic or Unicode plans |
+| [`<rexc/bytes_dynamic.hh>`](../include/rexc/bytes_dynamic.hh) | Dynamic byte patterns without static or Unicode plans |
 | [`<rexc/bytes.hh>`](../include/rexc/bytes.hh) | Both byte APIs without Unicode tables |
 
 **Optional headers** — [diagnostics.hh](../include/rexc/diagnostics.hh)

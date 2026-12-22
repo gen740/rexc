@@ -14,10 +14,10 @@ for source in bench/*/*.cc bench/*/*.hh; do
   fi
 done
 
-for header in static dynamic rexc bytes diagnostics experimental/engines; do
+for header in static dynamic rexc bytes_static bytes_dynamic bytes diagnostics experimental/engines; do
   mkdir -p "build/headers/$(dirname "$header")"
   api=rexc
-  if [[ $header == bytes ]]; then api=rexc::bytes; fi
+  if [[ $header == bytes* ]]; then api=rexc::bytes; fi
   {
     echo "#include <rexc/$header.hh>"
     echo "namespace api = $api;"
@@ -40,7 +40,7 @@ for header in static dynamic rexc bytes diagnostics experimental/engines; do
   case $header in
     *static) forbidden='rexc/(dynamic|detail/(compiler/compiled|jit/[^/ ]*))\.hh' ;;
     *dynamic) forbidden='rexc/(static|detail/compiler/static_plan)\.hh' ;;
-    bytes) forbidden='rexc/(static|dynamic|detail/unicode/[^/ ]*)\.hh' ;;
+    bytes*) forbidden='rexc/(static|dynamic|detail/unicode/[^/ ]*)\.hh' ;;
     *) continue ;;
   esac
   if grep -E "$forbidden" "$deps"; then

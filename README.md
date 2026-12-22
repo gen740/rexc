@@ -16,6 +16,8 @@ specialized full matches and dictionary search.
 Add `include/` to your compiler's include path. The library needs no third-party
 dependencies. Include `<rexc/static.hh>` for compile-time patterns,
 `<rexc/dynamic.hh>` for runtime patterns, or `<rexc/rexc.hh>` for both.
+For byte patterns, `<rexc/bytes_static.hh>` and `<rexc/bytes_dynamic.hh>`
+keep the unused compiler and Unicode implementation out of the translation unit.
 Save the following program as `example.cc`.
 
 ```cpp

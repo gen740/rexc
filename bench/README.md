@@ -1,5 +1,11 @@
 # Run the benchmarks
 
+Run `python3 -B bench/compile_headers.py --cxx clang++` to compare the
+C++20 syntax-only cost of each public header. The script compiles an otherwise
+empty translation unit in shuffled order and reports five-round medians. It
+does not measure regex template instantiation, linking or runtime pattern
+compilation.
+
 Run from the repository root. Use `nix develop` or `direnv allow` for the
 [development shell](../docs/testing.md#build-and-test).
 
