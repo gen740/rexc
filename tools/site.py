@@ -113,7 +113,7 @@ METADATA = {
     ),
     "benchmarks/index.html": (
         "C++ regex benchmarks – rexc, CTRE, RE2, PCRE2-JIT and Rust regex",
-        "Compare search and compile times on 310 Rebar workloads for ARM64 and x86-64. Inspect each pattern, validation result and timing sample.",
+        "Compare search and compile times on 310 Rebar workloads for ARM64 and x86-64. Explore retained heap and JIT code sizes per regex on macOS.",
     ),
     "benchmarks/paths.html": (
         "Fast path review – rexc",

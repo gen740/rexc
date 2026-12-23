@@ -100,6 +100,43 @@ All 310 workloads stay in the denominator. The report also shows the
 score restricted to peers with the same reference count. The static
 views count a sole valid engine as a win and show sole passes separately.
 
+### Retained heap
+
+On macOS, run `bash bench/run.sh heap` from the repository root.
+It writes [one row per workload and engine](../../docs/benchmarks/heap.csv)
+to `build/full/results/heap.csv`. The 288 single-pattern workloads include
+33 compile cases, which use their validation text and the count operation.
+The 21 pattern sets and the regex-redux pipeline are outside this test.
+
+Each row uses a fresh process and the [runtime adapters](full.cc). We load
+the pattern and input before taking a baseline with
+`malloc_zone_statistics(nullptr, ...)`. Both heap columns subtract that
+baseline from `size_in_use`.
+
+| Column | Bytes measured |
+| --- | --- |
+| `prepared_bytes` | Compiled regex, adapter and reusable match storage before scanning |
+| `retained_bytes` | Live heap after three scans, including any retained search caches |
+| `jit_code_bytes` | Code size reported by rexc or PCRE2 after the scans, zero for engines without a JIT |
+
+Heap measurements include allocator rounding. They exclude stack space,
+static tables, executable mappings and temporary allocations freed before
+sampling. Code size does not include unused space in executable pages.
+Neither measure gives peak process memory.
+
+Each scan must return the expected aggregate. A failure or a 10 s process
+timeout leaves the size fields empty. The [comparison](https://gen740.github.io/rexc/benchmarks/#memory)
+uses only workloads where all four engines passed with the same expected
+value. Each column takes its own median over those workloads.
+
+The 23 Dec 2026 snapshot uses [rexc fa6cece](https://github.com/gen740/rexc/tree/fa6cecea180255f502ef1ac723a6cae7191d4e11),
+Rust regex 1.12.3 via rure 0.2.5, RE2 2025-11-05 and PCRE2-JIT 10.46 on
+Apple M3 Max with Clang 21.1.8 and `-O3 -mcpu=native`. To refresh it,
+compare `build/full/cases.csv` with `docs/benchmarks/full-cases.csv`,
+copy the new `heap.csv` into `docs/benchmarks/`, update the measurement
+date and revision, then run `python3 -B bench/rebar/full_report.py`.
+The timing files have their own revision and stay unchanged.
+
 ### Static builds and searches
 
 [static_time.py](static_time.py) attempts all 310 cases separately for

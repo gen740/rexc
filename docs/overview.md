@@ -43,7 +43,7 @@ int main() {
   <a id="scope-and-platforms" href="api.md#pattern-syntax"><strong>Pattern syntax</strong><span>Check supported syntax, Unicode properties and byte mode.</span></a>
   <a href="implementation.md"><strong>Inside the engine</strong><span>Follow a pattern from compilation to search and capture extraction.</span></a>
   <a href="testing.md"><strong>Testing and benchmarks</strong><span>Run the test suites and reproduce the performance measurements.</span></a>
-  <a href="benchmarks/full.html"><strong>Full Rebar results</strong><span>Compare search and compilation times across 310 workloads.</span></a>
+  <a href="benchmarks/full.html"><strong>Full Rebar results</strong><span>Compare search and compile times across 310 workloads, plus heap use on macOS.</span></a>
 </div>
 
 <p id="license"><a href="../LICENSE">MIT License</a> © 2026 gen740</p>

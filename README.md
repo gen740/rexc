@@ -8,6 +8,7 @@ specialized full matches and dictionary search.
 
 [Documentation](https://gen740.github.io/rexc/) · [API reference](docs/api.md) ·
 [Benchmarks](https://gen740.github.io/rexc/benchmarks/) ·
+[Memory use](https://gen740.github.io/rexc/benchmarks/#memory) ·
 [Run locally](bench/README.md) ·
 [CI](https://github.com/gen740/rexc/actions/workflows/ci.yml)
 

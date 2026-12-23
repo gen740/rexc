@@ -29,6 +29,12 @@ For repeated searches, [reuse a capture buffer](api.md#reusing-capture-storage).
 Unicode matches own their slots. Byte matches can borrow the buffer, so
 read their groups before using it again.
 
+On Apple M3 Max, rexc retained a median of **2,800 bytes** per runtime
+regex after three scans. The same 242 workloads used 480 bytes with
+PCRE2-JIT, 10,392 with RE2 and 18,592 with Rust regex. These figures
+include search caches and exclude executable mappings.
+[Compare heap use and JIT code size by workload](benchmarks/full.html#memory).
+
 ## Implementation guides
 
 | Topic | What to look for |

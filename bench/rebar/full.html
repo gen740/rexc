@@ -54,6 +54,25 @@ dialog::backdrop{background:#100b09aa}
 #extremes button{white-space:normal;text-align:left;overflow-wrap:anywhere;padding:14px}
 #extremes small{display:block;margin-top:5px}
 #description{margin:0 0 14px;font-size:15px;max-width:93ch}
+#memory{border-top:1px solid var(--line);margin-top:2.5rem;padding-top:1.4rem;scroll-margin-top:1rem}
+#memory h2{margin:.3em 0}
+#heapCase{width:min(100%,29rem);font-size:14px;text-overflow:ellipsis}
+#memory table{border:1px solid var(--line);border-radius:10px;overflow:hidden;margin:1em 0 .5em;table-layout:fixed}
+#memory :is(th,td){min-width:0;white-space:normal;padding:.75rem 1rem}
+#memory th{position:static}
+#memory tbody th{background:none;font-size:inherit}
+#memory :is(th,td):first-child{width:20%}
+#memory :is(th,td):last-child{width:17%;border-left:1px solid var(--line);color:var(--sub)}
+#memory tbody tr:last-child>*{border-bottom:0}
+#memory td{font-family:var(--mono)}
+#memory td:not(:last-child)::after{content:"";display:block;height:6px;border-radius:3px;margin-top:6px;background:linear-gradient(to right,var(--bar-color,var(--accent)) var(--level),var(--line) 0)}
+#memory td:nth-child(2){--bar-color:var(--green)}
+#memory small{line-height:1.6}
+@media(max-width:600px){
+  #memory :is(th,td){font-size:12px;padding:9px 4px}
+  #memory :is(th,td):first-child{width:25%}
+  #memory :is(th,td):last-child{width:20%}
+}
 .downloads{max-width:42rem;border:1px solid var(--line);border-radius:8px;overflow:hidden}
 .downloads th,.downloads td{text-align:left;padding:.5rem .75rem;min-width:0;white-space:normal}
 .downloads tr:last-child td{border:0}
@@ -72,7 +91,7 @@ summary{cursor:pointer;color:var(--accent);font-weight:600;padding:.7rem 0}
 <button id="search" data-view="search">Static search time<small>310 workloads</small></button>
 <button id="build" data-view="build">Static compile time<small>310 workloads</small></button>
 </div>
-<p id="description"></p>
+<p id="description"><span id="metricText"></span> <a href="#memory">Memory use</a> · <a href="#method">Method &amp; downloads</a></p>
 <div class="flex"><small id="adapter"></small><small id="host"></small>
 <a href="paths.html">Fast paths · before and after →</a>
 <a id="rounds" href="https://gen740.github.io/rexc/benchmarks/rounds.html">Seven rounds &amp; CPU conditions →</a></div>
@@ -111,8 +130,30 @@ Select a workload for its pattern and validation results. Filters affect only th
 <a id="turns" hidden>Inspect all seven rounds →</a>
 </dialog>
 <noscript>Enable JavaScript to explore the results or download the CSV files below.</noscript>
+<section id="memory" aria-labelledby="memoryTitle">
+<div class="eyebrow">Runtime · macOS ARM64 only · Apple M3 Max</div>
+<div class="flex">
+<h2 id="memoryTitle">Memory per regex</h2>
+<select id="heapCase" aria-label="Memory comparison workload">
+<option value="">Median across {{COMMON}} workloads</option>
+</select>
+</div>
+<p>Live heap before the first scan and after the third, on the same scale. JIT code size is separate.</p>
+<table aria-label="Memory in bytes" aria-live="polite">
+<thead><tr><th scope="col">Engine</th><th scope="col">Prepared heap (B)</th><th scope="col">Heap after 3 scans (B)</th><th scope="col">JIT code (B)</th></tr></thead>
+<tbody id="heapRows"></tbody>
+</table>
+<div class="flex"><small>All four engines returned the same expected result on {{COMMON}} of {{SINGLES}} single-pattern workloads.</small>
+<a href="heap.csv" download>All measurements (CSV) ↓</a></div>
+<details><summary>What does the memory test count?</summary>
+<p>Each engine starts in a fresh process per workload. We load the input and pattern first, then measure the change in live malloc bytes. This includes the adapter, allocator rounding and retained caches. It excludes stack space, static tables, temporary allocations freed between samples and executable mappings.</p>
+<p>The default view takes each column’s median. rexc reported a nonzero JIT code size on {{JITTED}} of {{COMMON}} workloads. A dash means the engine has no JIT. These figures do not measure peak memory or total process size.</p>
+<p>The test skips 21 pattern sets and regex-redux. Compile workloads use their validation text. The CSV includes failures, timeouts and workloads with different expected results. Only common results enter the comparison.</p>
+<p>23 Dec 2026 · Clang 21.1.8 · <a href="https://github.com/gen740/rexc/tree/fa6cecea180255f502ef1ac723a6cae7191d4e11">rexc fa6cece</a> · <a href="https://github.com/gen740/rexc/tree/main/bench/rebar#retained-heap">Reproduce the memory test</a></p>
+</details>
+</section>
 <h2 id="method">Method &amp; downloads</h2>
-<p>All 310 workloads count. A validated rexc result wins if it beats every valid peer or all three runtime peers time out. Static results also count a sole pass. Speedup divides the fastest valid peer’s time by rexc’s time. It requires a valid peer.</p>
+<p>The four timing views count all 310 workloads. A validated rexc result wins if it beats every valid peer or all three runtime peers time out. Static results also count a sole pass. Speedup divides the fastest valid peer’s time by rexc’s time. It requires a valid peer.</p>
 <div class="downloads"><table aria-label="Raw measurements in CSV format">
 <thead><tr><th>Results (CSV)</th><th>ARM64</th><th>x86-64</th></tr></thead>
 <tbody>
@@ -121,7 +162,7 @@ Select a workload for its pattern and validation results. Filters affect only th
 <tr><td>Static · both phases</td><td><a href="static-time.csv" download>ARM64 ↓</a></td><td><a href="x86-static-time.csv" download>x86-64 ↓</a></td></tr>
 <tr><td><a href="../engine/jit.md#compilation-and-first-use">JIT · 18 separate patterns</a></td><td><a href="jit-compile.csv" download>ARM64 ↓</a></td><td><a href="x86-jit-compile.csv" download>x86-64 ↓</a></td></tr>
 </tbody></table></div>
-<p><a href="rounds.zip" download>Runtime logs and schedule (ZIP) ↓</a> · <a href="full-cases.csv">Inputs and counts</a> · <a href="https://github.com/gen740/rexc/tree/a1df28a06193bedcc104fc45d8d672e9830b991c">Measured revision a1df28a</a> · <a href="https://github.com/gen740/rexc/tree/main/bench#full-rebar-comparison">Run locally</a></p>
+<p><a href="rounds.zip" download>Runtime logs and schedule (ZIP) ↓</a> · <a href="full-cases.csv">Inputs and counts</a> · <a href="https://github.com/gen740/rexc/tree/a1df28a06193bedcc104fc45d8d672e9830b991c">Timing revision a1df28a</a> · <a href="https://github.com/gen740/rexc/tree/main/bench#full-rebar-comparison">Run locally</a></p>
 <details><summary>Which inputs did we use?</summary>
 <p><a href="https://github.com/BurntSushi/rebar/tree/{{REV}}/benchmarks/definitions">Rebar 463d00f</a> defines 271 searches, 38 compilations and one regex-redux pipeline. We excluded 50 diagnostics and kept <code>opt/backtrack</code>. The 21 sets use ordered alternation.</p>
 <p>Searches on the 38 compile cases use the supplied validation texts. Regex-redux builds 15 patterns together, then runs the precompiled pipeline separately.</p></details>
@@ -142,6 +183,26 @@ const expressions={{EXPRESSIONS}};
 const redux={{REDUX}};
 const $=id=>document.getElementById(id);
 const dynamic=['rexc','Rust regex','RE2','PCRE2-JIT'];
+const heapMedians={{HEAP_MEDIANS}};
+const heapCases=cases.filter(c=>c.heap);
+for(const [i,c] of heapCases.entries())$('heapCase').add(new Option(c.name,String(i)));
+function drawHeap(){
+  const selected=$('heapCase').value;
+  const sizes=selected===''?heapMedians:heapCases[selected].heap;
+  const max=Math.max(1,...sizes.flatMap(row=>row.slice(0,2)));
+  $('heapRows').replaceChildren();
+  for(const [i,values] of sizes.entries()){
+    const row=$('heapRows').insertRow(), label=document.createElement('th');
+    label.scope='row';label.textContent=dynamic[i];row.append(label);
+    for(const [j,bytes] of values.entries()){
+      const cell=row.insertCell();
+      cell.textContent=j===2 && (i===1||i===2)?'—':bytes.toLocaleString('en-US');
+      if(j<2)cell.style.setProperty('--level',100*bytes/max+'%');
+    }
+  }
+}
+$('heapCase').onchange=drawHeap;
+drawHeap();
 const descriptions={
   build:'Compiler CPU time per C++ translation unit, excluding linking.',
   search:'Search with precompiled rexc and CTRE patterns.',
@@ -359,9 +420,7 @@ function render(){
   $('rounds').search=new URLSearchParams({cpu:arch,phase:view==='scan'?'search':'build'});
   engines=fixed()?['rexc static','CTRE']:dynamic;
   for(const button of $('metrics').children)button.setAttribute('aria-pressed',String(button.dataset.view===view));
-  const link=document.createElement('a');
-  link.href='#method';link.textContent='Method & downloads';
-  $('description').replaceChildren(descriptions[view]+' ',link);
+  $('metricText').textContent=descriptions[view];
   $('samples').textContent=view==='build'?'One compiler CPU sample':'Median of seven samples';
   $('head').replaceChildren(...['Workload',...engines,'Speedup'].map(label=>{
     const th=document.createElement('th');th.textContent=label;return th;
@@ -404,7 +463,7 @@ for(const button of $('metrics').children)button.onclick=()=>{
 };
 function selectView(){
   const selected=location.hash.slice(1);
-  if(selected==='method' && group.length)return;
+  if((selected==='method'||selected==='memory') && group.length)return;
   $('filter').selectedIndex=0;
   view=Object.hasOwn(descriptions,selected)?selected:'scan';
   render();

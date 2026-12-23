@@ -103,6 +103,11 @@ Select a row to see its pattern, expected counts and failures.
 | Runtime | [Warm search](benchmarks/full.html#scan) | [Pattern and JIT setup](benchmarks/full.html#compile) |
 | Static | [Precompiled search](benchmarks/full.html#search) | [Compiler CPU time](benchmarks/full.html#build) |
 
+On macOS, run `bash bench/run.sh heap` for the separate
+[memory comparison](benchmarks/full.html#memory). Select a workload to
+compare live heap before and after searching. The
+[CSV](benchmarks/heap.csv) includes every attempt and its validation status.
+
 On December 22, 2026 (UTC), [`a1df28a`](https://github.com/gen740/rexc/tree/a1df28a06193bedcc104fc45d8d672e9830b991c)
 passed all 310 runtime workloads on both CPUs. Every runtime comparison had
 at least one other correct result. All engines split grep inputs into lines.

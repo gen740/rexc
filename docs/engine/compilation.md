@@ -26,6 +26,16 @@ word and non-word bytes, even when the instruction sets coincide.
 
 ## Allocation
 
+Copies of a runtime regex share the compiled plan. In byte mode, the plan
+stores names for capture slots 1–3 inline. A named group beyond slot 3
+grows the name table. Unnamed groups only increment a counter.
+Alternative lists, one-pass tables and other optional plans allocate
+storage only when selected.
+
+The [allocation tests](../../tests/allocations.cc) check the bytes requested
+for small patterns. The [memory benchmark](../benchmarks/full.html#memory)
+also includes allocator rounding, the adapter and caches retained after use.
+
 The parser and dictionary share one table for literal bytes. Keyword and
 boundary checks share another for ASCII word bytes. Both tables start on
 128-byte boundaries, so preceding constants cannot push them across an

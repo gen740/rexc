@@ -135,7 +135,7 @@ def native_metric(c):
     return "build" if c["model"] == "compile" else "search"
 
 
-def run(complement=False, output=None):
+def verified_cases():
     with (OUT / "cases.csv").open() as f:
         rows = list(csv.DictReader(f))
     cases = {c["name"]: c for c in rows}
@@ -144,7 +144,11 @@ def run(complement=False, output=None):
     for key in {c[k] for c in rows for k in ("pattern", "text")}:
         if blocked.digest(OUT / "inputs" / key) != key:
             sys.exit("Input digest mismatch")
+    return cases
 
+
+def run(complement=False, output=None):
+    cases = verified_cases()
     host = blocked.Host()
     plan = blocked.schedule(cases, ENGINES)
     with ExitStack() as stack:

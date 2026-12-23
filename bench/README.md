@@ -137,6 +137,11 @@ static builds exhaust memory. Run the suites sequentially.
 | --- | --- | --- |
 | `bash bench/run.sh dynamic` | `latest.csv`, `complement.csv` | rexc, Rust regex, RE2, PCRE2-JIT |
 | `bash bench/run.sh static` | `static-time.csv` | rexc static, CTRE |
+| `bash bench/run.sh heap` (macOS) | `heap.csv` | rexc, Rust regex, RE2, PCRE2-JIT |
+
+The [heap test](rebar/README.md#retained-heap) runs separately from
+`rebar`. It measures live allocations after setup and after three scans
+for each of 288 single-pattern workloads. [Explore the results](https://gen740.github.io/rexc/benchmarks/#memory).
 
 The dynamic run alternates four persistent workers for seven rounds per
 workload and operation. It saves the schedule, environment and execution

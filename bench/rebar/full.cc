@@ -21,6 +21,13 @@
 
 #include "lines.hh"
 
+#ifdef REXC_BENCH_HEAP
+#include <malloc/malloc.h>
+
+#include <rexc/diagnostics.hh>
+#include <type_traits>
+#endif
+
 namespace {
 
 using namespace std;
@@ -367,6 +374,14 @@ void time_scan(F fn, size_t expected, int rounds) {
   }
 }
 
+#ifdef REXC_BENCH_HEAP
+int64_t heap_bytes() {
+  malloc_statistics_t stats{};
+  malloc_zone_statistics(nullptr, &stats);
+  return static_cast<int64_t>(stats.size_in_use);
+}
+#endif
+
 template <class T>
 void measure(View model, View pattern, Options opts, View text, size_t expected,
              int rounds) {
@@ -413,6 +428,25 @@ void measure(View model, View pattern, Options opts, View text, size_t expected,
   else
     throw runtime_error("unknown model");
   const bool caps = kind == Model::Captures || kind == Model::GrepCaptures;
+#ifdef REXC_BENCH_HEAP
+  // Start after input loading. Include the adapter and its reusable scratch
+  // in both samples. Separate mappings do not appear in malloc statistics.
+  heap_bytes();
+  const auto baseline = heap_bytes();
+  auto re = make_unique<T>(pattern, opts);
+  re->prepare(caps);
+  const auto prepared = heap_bytes();
+  for (int i = 0; i < rounds; ++i) verify(scan(*re, kind, text), expected);
+  const auto live = heap_bytes();
+  size_t code = 0;
+  if constexpr (is_same_v<T, Perl>) {
+    if (pcre2_pattern_info(re->re.get(), PCRE2_INFO_JITSIZE, &code))
+      throw runtime_error("cannot query JIT size");
+  } else if constexpr (is_same_v<T, Rex<true>> || is_same_v<T, Rex<false>>) {
+    code = rexc::diagnostics::code_size(*re->re);
+  }
+  cout << prepared - baseline << ',' << live - baseline << ',' << code << '\n';
+#else
   if (build || (!search && model == "compile")) {
     for (int i = -1; i < rounds; ++i) {
       wait_for_turn(i);
@@ -428,6 +462,7 @@ void measure(View model, View pattern, Options opts, View text, size_t expected,
   T re(pattern, opts);
   re.prepare(caps);
   time_scan([&] { return scan(re, kind, text); }, expected, rounds);
+#endif
 }
 
 string read_file(const char* path) {

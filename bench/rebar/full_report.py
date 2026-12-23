@@ -9,6 +9,7 @@ import re
 import statistics
 from pathlib import Path
 
+import heap
 from full import ENGINES, MEASUREMENT_TIMEOUT, REV, ROUNDS, native_metric
 
 OUT = Path("docs/benchmarks")
@@ -19,6 +20,33 @@ SAMPLES = [f"ns{i + 1}" for i in range(ROUNDS)]
 def read(file, directory=OUT):
     with (directory / file).open(newline="") as f:
         return list(csv.DictReader(f))
+
+
+def heap_results(cases, rows):
+    """Only compare the same validated workloads across all four engines."""
+    singles = heap.single_cases(cases)
+    table = {name: {} for name in singles}
+    for row in rows:
+        name, engine = row["name"], row["engine"]
+        case = singles[name]
+        assert engine in ENGINES and engine not in table[name]
+        assert all(row[k] == case[k] for k in ("pattern", "text"))
+        assert row["expected"] == case[engine] and int(row["scans"]) == heap.SCANS
+        sizes = [row[k] for k in heap.SIZES]
+        if row["status"] == "ok":
+            values = list(map(int, sizes))
+            assert all(n >= 0 for n in values)
+            table[name][engine] = values
+        else:
+            assert row["status"] in {*heap.FAILURES.values(), "timeout"} and not any(sizes)
+            table[name][engine] = None
+    assert all(group.keys() == ENGINES.keys() for group in table.values())
+    common = {name: [group[e] for e in ENGINES] for name, group in table.items()
+              if all(group.values()) and len({singles[name][e] for e in ENGINES}) == 1}
+    assert common
+    medians = [[statistics.median(column) for column in zip(*values)]
+               for values in zip(*common.values())]
+    return common, medians, len(singles)
 
 
 def measurements(prefix, cases, directory=OUT):
@@ -153,7 +181,14 @@ def render(refresh=False):
         for r in dataset:
             r.setdefault("fixed", {})[arch] = timings[r["name"]]
 
+    common, medians, attempted = heap_results(cases, read("heap.csv"))
+    for r in dataset:
+        if r["name"] in common:
+            r["heap"] = common[r["name"]]
     html = (HERE / "full.html").read_text()
+    html = html.replace("{{HEAP_MEDIANS}}", js(medians))
+    html = html.replace("{{JITTED}}", str(sum(row[0][2] > 0 for row in common.values())))
+    html = html.replace("{{COMMON}}", str(len(common))).replace("{{SINGLES}}", str(attempted))
     html = html.replace("{{TIMEOUT}}", str(MEASUREMENT_TIMEOUT))
     html = html.replace("{{REV}}", REV).replace("{{THEME}}", Path("tools/theme.css").read_text())
     html = html.replace("{{DATA}}", js(dataset)).replace("{{REDUX}}", js(redux))

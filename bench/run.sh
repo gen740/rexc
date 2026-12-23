@@ -12,6 +12,7 @@ Usage: bash bench/run.sh COMMAND
   source    Search headers and programs from a pinned Git revision
   check     Prepare Rebar inputs and validate the dynamic adapters
   dynamic   Measure runtime compilation and search on all 310 workloads
+  heap      Measure retained heap for individual runtime regexes on macOS
   static    Measure C++ compilation and search with rexc and CTRE
   rebar     Run dynamic and static in sequence
 
@@ -37,6 +38,11 @@ case "$mode" in
       echo "Wrote $out/planner.csv"
     fi
     exit ;;
+  heap)
+    if [[ $(uname -s) != Darwin ]]; then
+      echo "The heap benchmark uses macOS malloc zone statistics." >&2
+      exit 2
+    fi ;;
   source|edges|check|dynamic|static|rebar) ;;
   *) usage >&2; exit 2 ;;
 esac
@@ -98,6 +104,11 @@ measure() {
   echo "Wrote $out/$file"
 }
 
+if [[ $mode == heap ]]; then
+  bash bench/rebar/build.sh heap
+  measure heap.csv bench/rebar/heap.py
+  exit
+fi
 if [[ $mode != static ]]; then
   bash bench/rebar/build.sh full
   python3 -B bench/rebar/check_full.py
