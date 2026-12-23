@@ -1,7 +1,9 @@
 #pragma once
+#include "../base/atomic.hh"
+#include "../base/storage.hh"
 #include "../engine/count_dfa.hh"
 #include "../scan/fixed_mask.hh"
-#include "unicode_set.hh"
+#include "scalar_ids.hh"
 
 namespace rexc::unicode::impl {
 
@@ -9,7 +11,7 @@ namespace rexc::unicode::impl {
 // priority path can consume the second character. Other positions use
 // the ordinary ordered matcher, including all malformed sequences.
 struct ScalarSingle {
-  using Mask = std::uint32_t;
+  using Mask = uint32_t;
 
   static bool supports(const detail::Program& p, const Alphabet& a) {
     using detail::Op;
@@ -32,9 +34,9 @@ struct ScalarSingle {
   };
 
   detail::CountDfa counter;
-  std::once_flag once;
-  std::vector<Class> classes;
-  std::vector<unsigned char> ids;
+  base::Once once;
+  base::Box<Class[]> classes;
+  ScalarIds ids;
   int exception = -1;
 
   auto accepts() const {
@@ -43,33 +45,16 @@ struct ScalarSingle {
 
   void build(const detail::Program& p, const Alphabet& a) {
     using detail::Op;
-    std::vector<std::pair<int, Mask>> events;
-    for (size_t i = 0; i < a.sets.size(); ++i)
-      for (auto v : a.sets[i].spans) {
-        events.emplace_back(v.lo, Mask(1) << i);
-        events.emplace_back(v.hi + 1, Mask(1) << i);
-      }
-    std::sort(events.begin(), events.end());
-    Mask bits = 0;
-    int last = 0;
-    for (auto [at, delta] : events) {
-      if (last < at) {
-        size_t id = 0;
-        while (id < classes.size() && classes[id].bits != bits) ++id;
-        if (id == 256) {
-          ids.clear();
-          return;
-        }
-        if (id == classes.size()) classes.push_back({bits, 0});
-        ids.resize(at, static_cast<unsigned char>(id));
-        last = at;
-      }
-      bits ^= delta;
-    }
-    for (auto& c : classes) {
-      std::uint64_t seen[2]{};
+    Mask masks[256];
+    const auto count = ids.build(a, masks);
+    if (!count) return;
+    classes = base::uninitialized<Class[]>(count);
+    for (size_t i = 0; i < count; ++i) {
+      auto& c = classes[i];
+      c = {masks[i], 0};
+      uint64_t seen[2]{};
       auto visit = [&](auto&& self, int pc, int depth) -> bool {
-        auto bit = std::uint64_t(1) << pc;
+        auto bit = uint64_t(1) << pc;
         if (seen[depth] & bit) return false;
         seen[depth] |= bit;
         auto n = p.code[pc];
@@ -103,7 +88,7 @@ struct ScalarSingle {
   // unconsumed at the edge of a run for the full lookahead below.
   template <bool Count>
   size_t ascii_prefix(View s) const {
-    size_t limit = Count ? s.size() : std::min<size_t>(s.size(), 128);
+    size_t limit = Count ? s.size() : base::min<size_t>(s.size(), 128);
     size_t n = 0;
 #ifdef REXC_DETAIL_AVX2
     const auto tag = _mm256_set1_epi8(char(exception));
@@ -119,12 +104,12 @@ struct ScalarSingle {
     }
     for (; limit - n >= 32; n += 32) {
       unsigned bits = _mm256_movemask_epi8(mask(n));
-      if (bits) return n + std::countr_zero(bits);
+      if (bits) return n + base::countr_zero(bits);
     }
 #elif defined(REXC_DETAIL_NEON)
     const auto tag = vdupq_n_u8(exception);
     auto mask = [&](size_t i) {
-      auto bytes = vld1q_u8(reinterpret_cast<const std::uint8_t*>(s.data() + i));
+      auto bytes = vld1q_u8(reinterpret_cast<const uint8_t*>(s.data() + i));
       return vorrq_u8(bytes, vceqq_u8(bytes, tag));
     };
     for (; limit - n >= 64; n += 64) {
@@ -139,32 +124,52 @@ struct ScalarSingle {
 #else
     for (; limit - n >= 32; n += 32)
       if (!detail::FixedMask::ascii_block(s.data() + n) ||
-          (exception >= 0 && std::memchr(s.data() + n, exception, 32)))
+          (exception >= 0 && __builtin_memchr(s.data() + n, exception, 32)))
         break;
 #endif
     return n;
   }
 
-  template <bool Count = false>
-  size_t next(View s, size_t pos, size_t& remaining) const {
+  struct Batch {
+    size_t end, count;
+  };
+
+  template <bool Count>
+  Batch scan(View s, size_t pos) const {
     if (exception < 128 && s.size() - pos >= 32 &&
         static_cast<unsigned char>(s[pos]) < 128) {
       auto n = ascii_prefix<Count>(s.substr(pos));
-      if (n >= 2) {
-        remaining = n - 2;
-        return pos + 1;
-      }
+      if (n >= 2) return {pos + n - 1, n - 1};
     }
     auto end = pos;
-    int c = utf8::impl::scalar(s, end);
-    if (c < 0) return pos;
+    int c = utf8::impl::read(s, end);
+    if (c < 0) return {pos, 0};
     auto longer = classes[ids[c]].longer;
-    if (longer && end < s.size()) {
+    size_t count = 0;
+    while (longer && end < s.size()) {
       auto at = end;
-      int following = utf8::impl::scalar(s, at);
-      if (following < 0 || (longer & classes[ids[following]].bits)) return pos;
+      int following = utf8::impl::read(s, at);
+      if (following < 0) return {pos, count};
+      auto lookahead = classes[ids[following]];
+      if (longer & lookahead.bits) return {pos, count};
+      // Counting can reuse the decoded lookahead as the next head.
+      // Leave ASCII to the block scanner and ambiguous heads to the DFA.
+      if (!Count || following < 128) break;
+      ++count;
+      pos = end;
+      end = at;
+      longer = lookahead.longer;
     }
-    return end;
+    return {end, count + 1};
+  }
+
+  size_t next(View s, size_t pos, size_t& remaining) const {
+    auto batch = scan<false>(s, pos);
+    if (batch.count > 1) {
+      remaining = batch.count - 1;
+      return pos + 1;
+    }
+    return batch.end;
   }
 };
 

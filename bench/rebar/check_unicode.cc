@@ -6,6 +6,7 @@
 #include <fstream>
 #include <iostream>
 #include <rexc/dynamic.hh>
+#include <string>
 
 std::string load(const char* path) {
   std::ifstream file(path, std::ios::binary);

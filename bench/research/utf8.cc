@@ -1,4 +1,5 @@
 #include <rexc/rexc.hh>
+#include <string>
 
 #include "time.hh"
 

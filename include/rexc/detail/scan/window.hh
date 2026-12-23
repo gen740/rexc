@@ -1,4 +1,5 @@
 #pragma once
+#include "../base/util.hh"
 #include "../engine/run.hh"
 
 namespace rexc::detail {
@@ -16,7 +17,7 @@ struct Window {
 
   constexpr explicit Window(const auto& p, bool fixed = false) {
     if (p.code.size() > limit || (p.straight && !fixed) ||
-        p.names.size() > std::size(tags) / 2 || p.names.size() <= 1)
+        p.names.size() > base::size(tags) / 2 || p.names.size() <= 1)
       return;
     auto entry = p.entry;
     if (p.code[entry].op == Op::begin) {
@@ -49,7 +50,7 @@ struct Window {
     // Duplicate save instructions can arise from expanded repetitions.
     // Require each tag to have one unique location in the graph.
     unsigned seen = 0;
-    std::array<int, limit> common{};
+    base::Array<int, limit> common{};
     for (int i = 1; i <= entry; ++i) {
       auto n = p.code[i];
       if (n.op == Op::save) {

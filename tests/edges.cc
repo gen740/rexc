@@ -1,12 +1,18 @@
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
+#include <algorithm>
 #include <cassert>
+#include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <iterator>
 #include <random>
 #include <rexc/rexc.hh>
+#include <string>
+#include <string_view>
 #include <thread>
+#include <vector>
 
 #include "../bench/edges/corpora.hh"
 
@@ -287,7 +293,7 @@ void scalar_columns(std::mt19937& random) {
       assert(col == rows.column(mask));
     }
   };
-  const auto words = scalar::property("word", 0);
+  const auto words = scalar::property(scalar::lookup_property("word"));
   for (int cp = 0; cp <= 0x10ffff; ++cp) {
     assert(scalar::word(cp) == scalar::contains(words, cp));
     assert(scalar::ScalarWords::member(cp) == scalar::word(cp));

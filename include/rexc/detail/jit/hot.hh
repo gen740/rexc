@@ -1,7 +1,6 @@
 #pragma once
-#include <atomic>
-#include <memory>
-
+#include "../base/atomic.hh"
+#include "../base/storage.hh"
 #include "../engine/lazy.hh"
 #include "jit_kernel.hh"
 
@@ -12,11 +11,11 @@ namespace rexc::detail {
 struct HotLoops {
   struct Entry {
     Kernel kernel;
-    std::uint32_t key;
+    uint32_t key;
     unsigned char members[4][256];
 
     void build(const Program& p, const unsigned char* classes, unsigned length) {
-      if (!length || length > std::size(members)) return;
+      if (!length || length > base::size(members)) return;
       TargetCode out;
       out.begin();
       int literal[4];
@@ -53,35 +52,32 @@ struct HotLoops {
     }
   };
 
-  std::atomic<Entry*> entries[16]{};
-  std::atomic<size_t> bytes{};
+  base::Atomic<Entry*> entries[16]{};
+  base::Atomic<size_t> bytes{};
 
   ~HotLoops() {
-    for (auto& entry : entries) delete entry.load(std::memory_order_relaxed);
+    for (auto& entry : entries) base::destroy(entry.load(base::relaxed));
   }
 
   [[gnu::noinline]] size_t skip(const Program& p, const unsigned char* classes,
                                 unsigned length, View tail) {
     if (!length || length > 4 || p.width <= 0 || p.width > 64) return 0;
-    std::uint32_t key = 1;
+    uint32_t key = 1;
     for (unsigned i = 0; i < length; ++i) {
       if (classes[i] >= p.width) return 0;
       key = key * 64 + classes[i];
     }
     auto& slot = entries[(key * 2654435761u) >> 28];
-    auto entry = slot.load(std::memory_order_acquire);
+    auto entry = slot.load(base::acquire);
     if (!entry) {
-      try {
-        auto fresh = std::make_unique<Entry>();
-        fresh->key = key;
-        fresh->build(p, classes, length);
-        // Publish a failed attempt too, to avoid retrying a denied mapping.
-        if (slot.compare_exchange_strong(entry, fresh.get())) {
-          entry = fresh.release();
-          if (entry->kernel.image) bytes.fetch_add(entry->kernel.bytes);
-        }
-      } catch (const std::bad_alloc&) {
-        return 0;
+      auto fresh = base::try_box<Entry>();
+      if (!fresh) return 0;
+      fresh->key = key;
+      fresh->build(p, classes, length);
+      // Publish a failed attempt too, to avoid retrying a denied mapping.
+      if (slot.compare_exchange_strong(entry, fresh.get())) {
+        entry = fresh.release();
+        if (entry->kernel.image) bytes.fetch_add(entry->kernel.bytes);
       }
     }
     if (entry->key != key || !entry->kernel.image) return 0;

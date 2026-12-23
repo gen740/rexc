@@ -10,10 +10,12 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <iostream>
 #include <rexc/bytes.hh>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -137,8 +139,9 @@ int run(View engine, View s, bool hit) {
     if (!re) return 4;
     measure(s, hit, [&](View v) { return run_rexc<K, Search>(*re, v); });
   } else if (engine == "rexc static") {
-    measure(s, hit,
-            [](View v) { return run_rexc<K, Search>(rexc::bytes::regex<P>, v); });
+    measure(s, hit, [](View v) {
+      return run_rexc<K, Search>(rexc::bytes::regex<P>, v);
+    });
   }
 #ifndef REXC_ONLY
   else if (engine == "CTRE") {
@@ -266,8 +269,6 @@ int main(int argc, char** argv) try {
 #include "cases.inc"
 #undef CASE
   return 2;
-} catch (Limit) {
-  std::cout << "limit\n";
 }
 #ifndef REXC_ONLY
 catch (const std::regex_error& e) {
@@ -277,3 +278,6 @@ catch (const std::regex_error& e) {
   std::cout << "limit\n";
 }
 #endif
+catch (Limit) {
+  std::cout << "limit\n";
+}

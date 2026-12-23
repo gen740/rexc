@@ -1,6 +1,5 @@
 #pragma once
-#include <span>
-
+#include "../base/storage.hh"
 #include "../compiler/compiler.hh"
 #include "../engine/lazy_rows.hh"
 #include "set_prefix.hh"
@@ -10,19 +9,19 @@ namespace rexc::experimental {
 // A byte-mode set for one worker. Each accept instruction owns an ID.
 // Captures and alternation priority cannot suppress another expression.
 class RegexSet : private detail::LazyRows {
-  using List = std::vector<Id>;
+  using List = base::Vec<Id>;
   using Op = detail::Op;
   using View = detail::View;
   static constexpr Id begin = 1, line = 2, word = 4;
   static constexpr int eof = 256;
-  std::vector<detail::Node> code;
-  std::vector<detail::Bits> sets;
+  base::Vec<detail::Node> code;
+  base::Vec<detail::Bits> sets;
   List entries, pending, next, hits;
-  std::vector<unsigned> seen;
+  base::Vec<unsigned> seen;
   unsigned stamp = 0;
   Id contexts = 0;
   int width = 0;
-  std::array<unsigned char, 256> classes{};
+  base::Array<unsigned char, 256> classes{};
   Dfa rows;
 
   struct Report {
@@ -30,11 +29,11 @@ class RegexSet : private detail::LazyRows {
     unsigned start, length;
   };
 
-  std::vector<Report> reports;
+  base::Vec<Report> reports;
   List outputs;
-  std::vector<std::uint64_t> found;
+  base::Vec<uint64_t> found;
   Row initial = 0;
-  std::array<Row, 8> empty{};
+  base::Array<Row, 8> empty{};
   Row last_empty = 0;
 
   impl::PackedLiterals packed;
@@ -45,7 +44,8 @@ class RegexSet : private detail::LazyRows {
     compiler.parse();
     const auto& p = compiler.p;
     if (code.size() + p.code.size() > UINT16_MAX)
-      throw Error{0, "combined program exceeds 65535 instructions"};
+      ::rexc::detail::invalid(
+          {0, "combined program exceeds 65535 instructions"});
     int base = int(code.size());
     for (auto n : p.code) {
       // Each ID is reported only once. An unconditional empty exit
@@ -82,7 +82,7 @@ class RegexSet : private detail::LazyRows {
         case Op::save:
           break;
         default:
-          throw Error{0, "unsupported set operation"};
+          ::rexc::detail::invalid({0, "unsupported set operation"});
       }
       n.b += base;
       code.push_back(n);
@@ -95,7 +95,7 @@ class RegexSet : private detail::LazyRows {
   // the current byte before consuming it, including a final EOF step.
   void step(const List& active, int c) {
     if (!++stamp) {
-      std::fill(seen.begin(), seen.end(), 0);
+      base::fill(seen.begin(), seen.end(), 0);
       ++stamp;
     }
     bool right = detail::word(c);
@@ -144,8 +144,8 @@ class RegexSet : private detail::LazyRows {
   Row fill(Row state, Row cell, int c) {
     step(*rows.states[state / width], c);
     if (outputs.size() + hits.size() > (1u << 20)) return 0;
-    std::sort(next.begin() + 1, next.end());
-    next.erase(std::unique(next.begin() + 1, next.end()), next.end());
+    base::sort(next.begin() + 1, next.end());
+    next.erase(base::unique(next.begin() + 1, next.end()), next.end());
     Row dest = rows.intern(next, width) & offset;
     if (!dest) return 0;
     if (!hits.empty()) {
@@ -157,23 +157,23 @@ class RegexSet : private detail::LazyRows {
   }
 
  public:
-  explicit RegexSet(std::span<const View> patterns) {
+  explicit RegexSet(const auto& patterns) {
     for (auto pattern : patterns) append(pattern);
     impl::SetGraph graph{code, sets, entries, contexts};
     if (packed.build(graph)) return;
     seen.resize(code.size());
-    found.resize((patterns.size() + 63) / 64);
+    found.resize((base::size(patterns) + 63) / 64);
     prefix.build(graph);
     if (contexts & line) sets.emplace_back().set('\n');
     width =
         1 + detail::partition_bytes(classes, sets, 256, contexts & word, 256);
     // Empty rows come first. After a skip, restore the exact assertion
     // context from the byte immediately before the candidate.
-    for (Id key : {Id(0), begin, line, word}) {
+    for (Id key : base::Array{Id(0), begin, line, word}) {
       next.assign(1, Id(contexts & key));
       auto state = rows.intern(next, width) & offset;
       empty[key] = state;
-      last_empty = std::max(last_empty, state);
+      last_empty = base::max(last_empty, state);
     }
     initial = empty[begin];
   }
@@ -184,21 +184,21 @@ class RegexSet : private detail::LazyRows {
   RegexSet& operator=(RegexSet&&) = default;
 
   // Return each matching index once in input order, including duplicates.
-  std::vector<std::size_t> matches(View text) {
+  base::Vec<size_t> matches(View text) {
     if (!packed.tokens.empty()) return packed.matches(text);
-    std::fill(found.begin(), found.end(), 0);
-    std::size_t total = 0;
-    auto record = [&](std::span<const Id> ids) {
+    base::fill(found.begin(), found.end(), 0);
+    size_t total = 0;
+    auto record = [&](base::Span<const Id> ids) {
       for (auto id : ids) {
         auto& block = found[id / 64];
-        auto bit = std::uint64_t{1} << (id % 64);
+        auto bit = uint64_t{1} << (id % 64);
         total += !(block & bit);
         block |= bit;
       }
     };
     Row state = initial;
     List uncached;
-    for (std::size_t pos = 0; total < entries.size(); ++pos) {
+    for (size_t pos = 0; total < entries.size(); ++pos) {
       if (state && state <= last_empty && prefix.enabled()) {
         pos = prefix.next(text, pos);
         if (pos == View::npos) break;
@@ -214,7 +214,7 @@ class RegexSet : private detail::LazyRows {
         if (!edge) edge = fill(state, cell, c);
         if (edge & accept) {
           auto report = reports[edge & offset];
-          record(std::span(outputs).subspan(report.start, report.length));
+          record(base::Span(outputs).subspan(report.start, report.length));
           edge = report.dest;
         }
         state = edge;
@@ -228,11 +228,11 @@ class RegexSet : private detail::LazyRows {
       }
       if (c == eof) break;
     }
-    std::vector<std::size_t> result;
+    base::Vec<size_t> result;
     result.reserve(total);
-    for (std::size_t i = 0; i < found.size(); ++i)
+    for (size_t i = 0; i < found.size(); ++i)
       for (auto bits = found[i]; bits; bits &= bits - 1)
-        result.push_back(i * 64 + std::countr_zero(bits));
+        result.push_back(i * 64 + base::countr_zero(bits));
     return result;
   }
 };

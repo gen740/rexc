@@ -1,11 +1,6 @@
 #pragma once
-#include <atomic>
-#include <cassert>
-#include <memory>
-#include <mutex>
-#include <string>
-#include <variant>
-
+#include "../base/atomic.hh"
+#include "../base/storage.hh"
 #include "../engine/capture_chain.hh"
 #include "../engine/large.hh"
 #include "../engine/one_pass.hh"
@@ -30,17 +25,26 @@ namespace rexc::detail {
 
 struct Compiled : Bounds {
   EntryPlan routes;
-  std::string group_names;
+  ScanKind scan = ScanKind::general;
+  bool compact = false, verify_fixed = false;
+  bool early_prefix = false, word_prefix = false;
+  unsigned char ending_literals = 0;
+  mutable base::Once witness_ready, counter_ready;
+  // Zero disables this guard. Only anchored plans with proven width
+  // can reject a subject before the search machinery runs.
+  size_t anchored_width = 0;
+  int initial = -1, short_guard = -1;
   Program program;
+  base::Text group_names;
   mutable Native native;
 #ifdef REXC_DETAIL_NATIVE
-  mutable std::once_flag native_once;
-  mutable std::atomic<bool> pending_native{false};
+  mutable base::Once native_once;
+  mutable base::Atomic<bool> pending_native{false};
 #endif
 
   void defer_native([[maybe_unused]] bool enabled) {
 #ifdef REXC_DETAIL_NATIVE
-    if (enabled) pending_native.store(true, std::memory_order_relaxed);
+    if (enabled) pending_native.store(true, base::relaxed);
 #endif
   }
 
@@ -48,11 +52,11 @@ struct Compiled : Bounds {
   // Independent search plans never read it during publication.
   const Native& verifier() const {
 #ifdef REXC_DETAIL_NATIVE
-    if (pending_native.load(std::memory_order_acquire))
-      std::call_once(native_once, [&] {
+    if (pending_native.load(base::acquire))
+      native_once.run([&] {
         if (auto& full = engine.full_program(program); &full != &program) {
           native.build(full, direct);
-        } else if (compact || (window.length && program.straight)) {
+        } else if (compact || (window && program.straight)) {
           native.build_predicates(program);
         } else if (program.rows.empty() && !direct.active) {
           // Complete span scanners need no subset table. Construct one
@@ -74,7 +78,7 @@ struct Compiled : Bounds {
         } else {
           native.build(program, direct);
         }
-        pending_native.store(false, std::memory_order_release);
+        pending_native.store(false, base::release);
       });
 #endif
     return native;
@@ -83,8 +87,8 @@ struct Compiled : Bounds {
   // The anchored path has one predicate per byte. Omit save nodes
   // from the walk and reuse the class scanner's otherwise idle storage.
   bool linear_prefix(View s) const {
-    if (s.size() < window.length) return false;
-    for (size_t i = 0; i < window.length; ++i)
+    if (s.size() < window->length) return false;
+    for (size_t i = 0; i < window->length; ++i)
       if (!program.sets[classes[i]].has(static_cast<unsigned char>(s[i])))
         return false;
     return true;
@@ -92,53 +96,47 @@ struct Compiled : Bounds {
 
   size_t native_size() const {
 #ifdef REXC_DETAIL_NATIVE
-    if (pending_native.load(std::memory_order_acquire)) return 0;
+    if (pending_native.load(base::acquire)) return 0;
 #endif
     return native.size();
   }
 
   Direct direct;
   Filter filter;
-  // Zero disables this guard. Only anchored plans with proven width
-  // can reject a subject before the search machinery runs.
-  size_t anchored_width = 0;
-  int initial = -1;
   SearchEngine engine;
   Prefilter prefilter;
-  // Full matches and simple scans do not need the interior guard.
-  // Publish it once on the first general search across regex copies.
-  mutable std::once_flag witness_ready;
-  // Literal alternatives own the scan outright. Their search never
-  // needs the general witness, so reuse the same inline storage.
-  mutable std::variant<std::monostate, Alternatives, ByteWitness> filter_plan;
-  bool early_prefix = false, word_prefix = false;
-  int short_guard = -1;
+  // Most scans use neither table. Publish the immutable list at compile
+  // time and build a search witness only for a general scan that needs it.
+  base::Box<const Alternatives> words;
+  mutable base::Box<ByteWitness> witness;
 
   const Alternatives& alternatives() const {
-    assert(scan == ScanKind::choices);
-    return std::get<Alternatives>(filter_plan);
+    REXC_DETAIL_ASSERT(scan == ScanKind::choices);
+    return *words;
   }
 
   const ByteWitness& witness_plan() const {
-    assert(scan != ScanKind::choices);
-    std::call_once(witness_ready,
-                   [&] { filter_plan.emplace<ByteWitness>().build(program); });
-    return std::get<ByteWitness>(filter_plan);
+    REXC_DETAIL_ASSERT(scan != ScanKind::choices);
+    witness_ready.run([&] {
+      if (!witness) witness = base::make_box<ByteWitness>();
+      witness->build(program);
+    });
+    return *witness;
   }
 
   size_t candidate(View text, bool existence) const {
     if (!routes.use_witness()) return 0;
     if (text.size() < SearchPolicy::witness_min) {
       if (!routes.guard_heads()) return 0;
-      if (existence && prefilter.required.byte >= 0 &&
-          prefilter.required.byte < 128 && prefilter.required.other < 0 &&
-          text.find(char(prefilter.required.byte)) == View::npos)
+      if (existence && prefilter.required && prefilter.required->byte < 128 &&
+          prefilter.required->other < 0 &&
+          text.find(char(prefilter.required->byte)) == View::npos)
         return View::npos;
       if (short_guard >= 0 && text.find(char(short_guard)) == View::npos)
         return View::npos;
       auto start = guard(text, 0);
       if (!existence || start == View::npos) return start;
-      const auto& plan = std::get<ByteWitness>(filter_plan);
+      const auto& plan = *witness;
       if (plan.continuation.overlaps && plan.continuation.count &&
           !plan.continuation.has_exit(text, start))
         return View::npos;
@@ -159,17 +157,14 @@ struct Compiled : Bounds {
 
   // Compact programs can still require a priority-aware search even
   // when no captures will be read. Share its rows across long queries.
-  mutable std::once_flag counter_ready;
-  mutable std::unique_ptr<CountDfa> counter;
+  mutable base::Box<CountDfa> counter;
 
   template <CountDfa::Query query>
-  std::optional<size_t> count_rows(View text, size_t pos) const {
+  base::Option<size_t> count_rows(View text, size_t pos) const {
     if (program.code.empty() || pos > text.size() || text.size() - pos < 256)
       return {};
     const auto& plan = witness_plan();
-    if (!large)
-      std::call_once(counter_ready,
-                     [&] { counter = std::make_unique<CountDfa>(); });
+    if (!large) counter_ready.run([&] { counter = base::make_box<CountDfa>(); });
     auto& rows = large ? large->counter : *counter;
     // A failed sparse trial restarts one byte after its candidate.
     // Switch to checking continuations if the cheap pair was too broad.
@@ -186,11 +181,11 @@ struct Compiled : Bounds {
                              seek, plan.sparse(program));
   }
 
-  std::unique_ptr<OnePass> one_pass;
-  std::unique_ptr<FixedPair> fixed_pair;
+  base::Box<OnePass> one_pass;
+  base::Box<FixedPair> fixed_pair;
 
   struct AnchoredChain : CaptureChain {
-    std::unique_ptr<Tagged> native;
+    base::Box<Tagged> native;
 
     // Only fixed, nonempty chains ending in a word boundary use this
     // check. Keep the lookup off the inlined iterator construction path.
@@ -204,7 +199,7 @@ struct Compiled : Bounds {
       // The fixed-width plan and find_all's length guard cover this field.
       // Bound the extra work for successful matches on wide fields.
       const auto& first = fields.front();
-      for (unsigned i = 0; i < std::min(first.minimum, 8u); ++i)
+      for (unsigned i = 0; i < base::min(first.minimum, 8u); ++i)
         if (!first.members.has(bytes[i])) return false;
       return true;
     }
@@ -218,20 +213,20 @@ struct Compiled : Bounds {
       // Its cursor only advances after a successful bounds check.
       for (size_t i = 0; i < count; ++i) {
         const auto begin = tags[2 * i], end = tags[2 * i + 1];
-        assert(begin <= end && end <= s.size());
+        REXC_DETAIL_ASSERT(begin <= end && end <= s.size());
         out[i] = View(s.data() + begin, end - begin);
       }
       return true;
     }
   };
 
-  std::unique_ptr<AnchoredChain> chain;
-  std::unique_ptr<WordChoices> word_choices;
+  base::Box<AnchoredChain> chain;
+  base::Box<WordChoices> word_choices;
   SparseColumn sparse;
 
   Bidirectional* scanner() const { return engine.scanner(program); }
 
-  std::optional<SpanPlan::Recipe> universal;
+  base::Option<SpanPlan::Recipe> universal;
 
   bool rejects(View text, size_t start) const {
     return text.size() > maximum_width ||
@@ -239,19 +234,21 @@ struct Compiled : Bounds {
                                (initial >= 0 && text.front() != char(initial))));
   }
 
-  ScanKind scan = ScanKind::general;
-  bool compact = false;
-  unsigned char ending_literals = 0;
-
   void match_end(View text, bool search, size_t start, Capture* out) const {
     sequence.end_run.match(program, text, search, start, out,
                            View(literal.bytes, ending_literals));
   }
 
   size_t empty_after = 0;
-  OptionalRun optional_run;
+
   DirectLiteral literal;
-  unsigned char classes[256]{};
+  // Only scanners that index a byte table need the expanded alphabet.
+  base::Box<unsigned char[]> classes;
+
+  unsigned char* class_table() {
+    if (!classes) classes = base::uninitialized<unsigned char[]>(256);
+    return classes.get();
+  }
 
   size_t run_max = 0;
 
@@ -281,7 +278,7 @@ struct Compiled : Bounds {
         }
       }
       size_t end = start + (mode == Mode::search && minimum >= 4 ? minimum : 0),
-             limit = start + std::min(run_max, s.size() - start);
+             limit = start + base::min(run_max, s.size() - start);
       while (end < limit && classes[static_cast<unsigned char>(s[end])]) ++end;
       if (end - start >= minimum && (mode != Mode::full || end == s.size()))
         return s.substr(start, end - start);
@@ -350,11 +347,11 @@ struct Compiled : Bounds {
         return optional_run.next(s, start, program.sets[optional_run.set],
                                  cursor.resume);
       case ScanKind::general:
-        assert(false && "general plan needs a verifier");
+        REXC_DETAIL_ASSERT(false && "general plan needs a verifier");
         return {};
       case ScanKind::context:
 #if defined(REXC_DETAIL_AVX2) || defined(REXC_DETAIL_NEON)
-        return literal.context(s, start, cursor, classes);
+        return literal.context(s, start, cursor, classes.get());
 #else
         return {};
 #endif
@@ -405,7 +402,7 @@ struct Compiled : Bounds {
       }
       case ScanKind::keyed:
         if (fixed_pair)
-          return fixed_pair->search(program, classes, s.substr(start));
+          return fixed_pair->search(program, classes.get(), s.substr(start));
         return engine.get<KeyChoices>()->search(program, s, start);
       case ScanKind::choices: {
         auto hit = alternatives().search(s, start);
@@ -413,35 +410,35 @@ struct Compiled : Bounds {
         return hit;
       }
       case ScanKind::ending:
-        if (suffix.length != 3) {
-          auto hit = suffix.search(program, s, start, &cursor);
+        if (suffix->length != 3) {
+          auto hit = suffix->search(program, s, start, &cursor);
           return hit.empty() ? Capture{} : Capture(hit);
         }
-        return suffix.ending(s, start, cursor, classes);
+        return suffix->ending(s, start, cursor, classes.get());
       case ScanKind::fixed_tail:
         return scan_fixed_tail(s, start);
       case ScanKind::masked:
         return engine.get<FixedMask>()->search(s, start);
       case ScanKind::edge:
-        if (edge.kind == EdgeScan::separated) {
+        if (edge->kind == EdgeScan::separated) {
           // A [^B]* B | B. A closing delimiter is a complete match on
           // its own. An opening delimiter consumes through the next B.
-          auto pos = cursor.delimiter<true>(s, start, edge.head, edge.tail);
+          auto pos = cursor.delimiter<true>(s, start, edge->head, edge->tail);
           if (pos == View::npos) return {};
-          if (s[pos] == char(edge.tail)) return s.substr(pos, 1);
-          auto end = s.find(char(edge.tail), pos + 1);
+          if (s[pos] == char(edge->tail)) return s.substr(pos, 1);
+          auto end = s.find(char(edge->tail), pos + 1);
           if (end == View::npos) return {};
           return s.substr(pos, end + 1 - pos);
         }
         if constexpr (Resume) {
-          if (edge.kind == EdgeScan::fallback_run)
-            return edge.greedy(program, s, start, cursor.resume);
+          if (edge->kind == EdgeScan::fallback_run)
+            return edge->greedy(program, s, start, cursor.resume);
         }
-        if (edge.kind == EdgeScan::records)
-          return edge.record_search(s, start, classes);
-        return edge.search(program, s, start);
+        if (edge->kind == EdgeScan::records)
+          return edge->record_search(s, start, classes.get());
+        return edge->search(program, s, start);
       case ScanKind::fields: {
-        auto hit = delimited.search(program, s, start, classes);
+        auto hit = delimited->search(program, s, start, classes.get());
         if (hit.empty()) return {};
         return hit;
       }
@@ -455,20 +452,20 @@ struct Compiled : Bounds {
   }
 
   ClassRun run;
-  Window window;
-  Delimited delimited;
+  base::Box<const Window> window;
+  base::Box<const Delimited> delimited;
   Sequence sequence;
   Separator separator;
-  Suffix suffix;
-  EdgeScan edge;
-  std::array<size_t, inline_tags> offsets{};
+  base::Box<const Suffix> suffix;
+  base::Box<const EdgeScan> edge;
+  OptionalRun optional_run;
+  Direct::Offsets offsets{};
 
-  std::unique_ptr<LargePlan> large;
-  std::unique_ptr<Tagged> tagged;
-  std::unique_ptr<HotLoops> hot;
-  bool verify_fixed = false;
-  std::unique_ptr<const SpanPlan> spans;
-  std::unique_ptr<const SpanPlan::Cycle> literal_cycle;
+  base::Box<LargePlan> large;
+  base::Box<Tagged> tagged;
+  base::Box<HotLoops> hot;
+  base::Box<const SpanPlan> spans;
+  base::Box<const SpanPlan::Cycle> literal_cycle;
   DeferredRows<ByteRows> capture_rows;
 
   bool untagged_count() const {
@@ -506,7 +503,7 @@ struct Compiled : Bounds {
            capture_rows.run(program, s, mode, start, out);
   }
 
-  std::optional<bool> row_probe(View s, size_t start) const {
+  base::Option<bool> row_probe(View s, size_t start) const {
     Capture out[inline_slots];
     if (row_match(s, Mode::search, start, out)) return bool(out[0]);
     return {};
@@ -514,16 +511,15 @@ struct Compiled : Bounds {
 
   template <class Trace>
   [[gnu::noinline]] void simulate(View s, Mode mode, size_t start, Capture* out,
-                                  std::vector<size_t>* reuse,
-                                  Trace trace) const {
+                                  base::Vec<size_t>* reuse, Trace trace) const {
     auto candidate = sequence.candidate;
     if (mode == Mode::search && start < s.size() && s.size() - start >= 512 &&
         !candidate.anchored && candidate.byte < 0 && program.names.size() == 1) {
       trace("lazy DFA");
       LazySearch::Resume resume;
       if (hot ? LazySearch::search(program, s, start, out, hot.get(), &resume)
-              : LazySearch::search<std::nullptr_t>(program, s, start, out,
-                                                   nullptr, &resume))
+              : LazySearch::search<decltype(nullptr)>(program, s, start, out,
+                                                      nullptr, &resume))
         return;
       trace("Thompson NFA");
       return simulate_threads(s, mode, start, out, reuse, &resume);
@@ -533,13 +529,13 @@ struct Compiled : Bounds {
   }
 
   void simulate_threads(View s, Mode mode, size_t start, Capture* out,
-                        std::vector<size_t>* reuse,
+                        base::Vec<size_t>* reuse,
                         const LazySearch::Resume* resume) const {
     size_t words = bank_words(program.code.size(), program.names.size());
     size_t small[512];
-    std::vector<size_t> local;
+    base::Vec<size_t> local;
     auto scratch = small;
-    if (words > std::size(small)) {
+    if (words > base::size(small)) {
       auto& storage = reuse ? *reuse : local;
       storage.resize(words);
       scratch = storage.data();
@@ -574,35 +570,29 @@ struct Compiled : Bounds {
     return true;
   }
 
-  // Only names survive compilation. Short names fit in the string's
-  // inline storage even when the source pattern is much longer.
-  void save_names(View s) {
-    for (size_t i = 1; i < program.names.size(); ++i) {
-      auto& name = program.names[i];
-      if (!name.length) continue;
-      auto offset = group_names.size();
-      group_names.append(s.substr(name.offset, name.length));
-      name.offset = offset;
-    }
-  }
-
   bool literal_list(View s) {
     if (!Alternatives::candidate(s)) return false;
-    auto& words = filter_plan.emplace<Alternatives>();
-    auto minimum = words.parse(s);
+    auto candidate = base::make_box<Alternatives>();
+    auto minimum = candidate->parse(s);
     if (!minimum) return false;
+    words = base::move(candidate);
     scan = ScanKind::choices;
     program.min_bytes = minimum;
     return true;
   }
 
-  explicit Compiled(View s, bool native_enabled) {
-    compile(s, native_enabled);
-    if (program.names.size() > 1) save_names(s);
-    if (edge.kind == EdgeScan::records && scan == ScanKind::edge)
-      edge.classify(program, classes);
+  explicit Compiled(View s, bool native_enabled, Error* error = nullptr) {
+    compile(s, native_enabled, error);
+    if (error && error->detail.data()) return;
+    if (program.names.captures()) program.names.retain(s, group_names);
+    if (scan == ScanKind::edge && edge->kind == EdgeScan::records)
+      edge->classify(program, class_table());
     routes = Planner::entries(*this);
     if (routes.use_witness()) {
+      // A regular search must not allocate on its first candidate. Other
+      // users of the witness (such as deferred counters) have their own
+      // first-use allocation budget.
+      witness = base::make_box<ByteWitness>();
       auto head = program.code[program.entry];
       if (head.op == Op::begin && !head.a) {
         auto n = program.code[head.b];
@@ -632,8 +622,8 @@ struct Compiled : Bounds {
     // Literal bytes have no groups or quantifiers. Avoid constructing a
     // parser (and copying its empty name table) for this common case.
     if (!s.empty() && s.size() <= Direct::capacity &&
-        std::all_of(s.begin(), s.end(),
-                    [](unsigned char c) { return ordinary_byte[c]; })) {
+        base::all_of(s.begin(), s.end(),
+                     [](unsigned char c) { return ordinary_byte[c]; })) {
       for (unsigned char c : s) {
         filter.add(c, direct.length);
         direct.ranges[direct.length++] = {c, c};
@@ -656,12 +646,13 @@ struct Compiled : Bounds {
     if (s.size() > 120 || s.starts_with("(?i)") || s.starts_with(".") ||
         (s.size() > 1 && s.back() == '?' && s[s.size() - 2] != '\\'))
       return false;
-    Compiler cursor{s, true};
-    if (!direct.parse(cursor, filter, offsets)) {
+    Error probe{};
+    Compiler cursor{s, true, &probe};
+    if (!direct.parse(cursor, filter, offsets) || cursor.failed()) {
       filter = {};
       return false;
     }
-    program.names = cursor.p.names;
+    program.names = base::move(cursor.p.names);
     program.length = direct.length;
     if (direct.begin && direct.length) {
       anchored_width = direct.length;
@@ -677,7 +668,7 @@ struct Compiled : Bounds {
     if (!p.straight || p.names.size() != 1 || !p.length || p.length > 127 ||
         p.code.size() != p.length + 1)
       return false;
-    program = std::move(p);
+    program = base::move(p);
     compact = true;
     if (program.length >= 3 && program.length <= 8) {
       auto f = fixed_filter(program);
@@ -685,7 +676,7 @@ struct Compiled : Bounds {
         filter = f;
         for (int pc = program.entry; pc; pc = program.code[pc].b)
           if (program.code[pc].op != Op::byte)
-            throw Error{0, "invalid straight predicate"};
+            ::rexc::detail::invalid({0, "invalid straight predicate"});
         return true;
       }
     }
@@ -706,19 +697,19 @@ struct Compiled : Bounds {
     return true;
   }
 
-  void compile(View s, bool native_enabled) {
+  void compile(View s, bool native_enabled, Error* error) {
     // A raw literal needs no graph expansion. Keep one search plan even
     // when its byte length exceeds the instruction budget.
     if (s.size() >= limit &&
         s.find_first_of(R"(\.[]()|^$*+?{})") == View::npos) {
-      large = std::make_unique<LargePlan>(s);
+      large = base::make_box<LargePlan>(s);
       program.length = s.size();
       if (native_enabled) native.build(program, direct);
       return;
     }
     if (s.size() >= 64) {
       if (auto words = Dictionary::parse(s)) {
-        large = std::make_unique<LargePlan>(std::move(words));
+        large = base::make_box<LargePlan>(base::move(words));
         return;
       }
     }
@@ -736,15 +727,15 @@ struct Compiled : Bounds {
         native.build(program, direct);
       return;
     }
-    Compiler parser{s, true};
-    std::optional<Compiler::SetCache> sets;
+    Compiler parser{s, true, error};
+    base::Option<Compiler::SetCache> sets;
     // A long literal run can contribute one predicate per source byte.
     // Switch to hashing before linear deduplication dominates lowering.
     if (s.size() >= 24) parser.cache = &sets.emplace();
     parser.parse_tree();
-    if (auto repeat = parser.counted_repeat(1)) {
-      program = std::move(parser.p);
-      program.min_bytes = repeat->minimum;
+    if (parser.failed()) return;
+    if (auto repeat = parser.lower_counted(1)) {
+      program = base::move(parser.p);
       auto& set = program.sets[repeat->set];
       if (repeat->minimum >= (repeat->whole ? 16u : 32u))
         for (int i = 0; i < 128; ++i)
@@ -760,11 +751,12 @@ struct Compiled : Bounds {
       return;
     }
     parser.lower_tree();
+    if (parser.failed()) return;
     empty_after = parser.empty_after;
     if (empty_after) {
       optional_run = OptionalRun(parser.p);
       if (optional_run.set >= 0) {
-        program = std::move(parser.p);
+        program = base::move(parser.p);
         scan = ScanKind::optional_run;
         return;
       }
@@ -772,7 +764,7 @@ struct Compiled : Bounds {
     // A nonempty greedy class run has one maximal span at every start.
     // ClassRun retains the SIMD verifier without building a DFA.
     if (parser.p.run_set >= 0 && parser.p.minimum) {
-      program = std::move(parser.p);
+      program = base::move(parser.p);
       run = ClassRun(program);
       scan = ScanKind::run;
       if (native_enabled) plan_native();
@@ -788,8 +780,8 @@ struct Compiled : Bounds {
       candidate.build(parser.p);
       if (candidate.kind == EdgeScan::fixed ||
           candidate.kind == EdgeScan::anchored) {
-        program = std::move(parser.p);
-        edge = candidate;
+        program = base::move(parser.p);
+        edge = base::make_box<EdgeScan>(candidate);
         scan = ScanKind::edge;
         defer_native(native_enabled);
         return;
@@ -801,16 +793,16 @@ struct Compiled : Bounds {
         parser.p.code[parser.p.entry].op == Op::begin) {
       Window fixed(parser.p, true);
       if (fixed.length) {
-        program = std::move(parser.p);
-        window = fixed;
+        program = base::move(parser.p);
+        window = base::make_box<Window>(fixed);
         int offset = 0;
+        auto* ids = class_table();
         for (int pc = program.entry; pc; pc = program.code[pc].b) {
           auto n = program.code[pc];
-          if (n.op == Op::byte)
-            classes[offset++] = static_cast<unsigned char>(n.a);
+          if (n.op == Op::byte) ids[offset++] = static_cast<unsigned char>(n.a);
         }
-        anchored_width = window.length;
-        if (!window.filter.offset) initial = window.filter.byte;
+        anchored_width = window->length;
+        if (!window->filter.offset) initial = window->filter.byte;
         defer_native(native_enabled);
         return;
       }
@@ -819,7 +811,7 @@ struct Compiled : Bounds {
       auto& ending = sequence.end_run;
       ending.build(parser.p);
       if (ending.length) {
-        program = std::move(parser.p);
+        program = base::move(parser.p);
         // Coalesce the literal suffix of the fixed part. The end run
         // and the ordinary literal scanner never use this storage together.
         if (size_t(ending.length) <= sizeof(literal.bytes)) {
@@ -844,13 +836,13 @@ struct Compiled : Bounds {
     if (parser.has_boundary && parser.p.min_bytes &&
         parser.p.code[parser.p.entry].op == Op::boundary &&
         plan_boundary(parser.p)) {
-      program = std::move(parser.p);
+      program = base::move(parser.p);
       defer_native(native_enabled);
       return;
     }
     if (parser.has_anchor &&
         plan_anchored(parser.p, native_enabled && !parser.has_boundary)) {
-      program = std::move(parser.p);
+      program = base::move(parser.p);
       return;
     }
     // Wide anchored captures cannot use the inline chain. If lookahead
@@ -860,14 +852,14 @@ struct Compiled : Bounds {
         !parser.p.straight) {
       OnePass plan;
       if (plan.build(parser.p, true, native_enabled) && !plan.speculative) {
-        one_pass = std::make_unique<OnePass>(std::move(plan));
-        program = std::move(parser.p);
+        one_pass = base::make_box<OnePass>(base::move(plan));
+        program = base::move(parser.p);
         if (!one_pass->native) defer_native(native_enabled);
         return;
       }
     }
     if (plan_choices(parser)) {
-      program = std::move(parser.p);
+      program = base::move(parser.p);
       return;
     }
     // Short pairs and complete captured branches already have ordered
@@ -875,7 +867,7 @@ struct Compiled : Bounds {
     if ((fixed_pair && fixed_pair->length == 1) ||
         (parser.p.names.size() > 1 && !parser.has_anchor &&
          !parser.has_boundary && plan_branches(parser.p, parser.p.entry))) {
-      program = std::move(parser.p);
+      program = base::move(parser.p);
       defer_native(native_enabled);
       return;
     }
@@ -885,14 +877,16 @@ struct Compiled : Bounds {
         parser.p.min_bytes && facts.splits &&
         (!parser.has_anchor || facts.head.op == Op::alt) &&
         plan_delimited(parser.p, facts)) {
-      program = std::move(parser.p);
+      program = base::move(parser.p);
       if (native_enabled) plan_native();
       return;
     }
     static_cast<Bounds&>(*this) = facts.bounds;
     prefilter.first = facts.first;
     prefilter.second = facts.second;
-    bool chunks = parser.p.names.size() == 1 && edge.chunks(parser);
+    EdgeScan records;
+    bool chunks = parser.p.names.size() == 1 && records.chunks(parser);
+    if (chunks) edge = base::make_box<EdgeScan>(records);
     const auto& graph = parser.p;
     // A sequence with disjoint run exits and a proven delimiter has
     // its own bounded search, prefix and capture paths. Only test() may
@@ -903,7 +897,7 @@ struct Compiled : Bounds {
       Sequence plan(graph);
       if (plan.valid && (plan.separated.right || (plan.candidate.first >= 0 &&
                                                   plan.candidate.byte >= 0))) {
-        program = std::move(parser.p);
+        program = base::move(parser.p);
         sequence = plan;
         plan_table(native_enabled);
         return;
@@ -919,7 +913,7 @@ struct Compiled : Bounds {
       Separator candidate;
       candidate.build(graph);
       if (candidate.byte >= 0) {
-        program = std::move(parser.p);
+        program = base::move(parser.p);
         separator = candidate;
         prefilter.build(program);
         planner.ordered(engine, program);
@@ -930,7 +924,7 @@ struct Compiled : Bounds {
     }
     if (!chunks && !parser.has_anchor && !parser.has_boundary &&
         engine.empty() && planner.prefer_lazy_pair(graph)) {
-      program = std::move(parser.p);
+      program = base::move(parser.p);
       engine.defer(/*full=*/true);
       defer_native(native_enabled);
       return;
@@ -954,7 +948,7 @@ struct Compiled : Bounds {
          (facts.cyclic && facts.lazy && facts.splits >= SpanPlan::threads &&
           graph.min_bytes && !parser.has_anchor && !parser.has_boundary))) {
       if (maximum_width != View::npos) anchored_width = graph.min_bytes;
-      program = std::move(parser.p);
+      program = base::move(parser.p);
       plan_search(planner, parser.has_boundary, parser.has_anchor, chunks,
                   native_enabled);
       plan_table(native_enabled);
@@ -970,7 +964,7 @@ struct Compiled : Bounds {
       int reps[256];
       parser.classify(reps);
       if (graph.width <= 64) {
-        program = std::move(parser.p);
+        program = base::move(parser.p);
         plan_table(true);
         return;
       }
@@ -980,13 +974,13 @@ struct Compiled : Bounds {
     // finish() appends DFA rows and columns, preserving the lowered
     // instruction and predicate indices used by the verifier.
     program = (planner.prefer_tagged(graph) || engine.get<OrderedScan>())
-                  ? std::move(parser.p)
+                  ? base::move(parser.p)
                   : parser.finish();
     if (chunks && scan == ScanKind::general) scan = ScanKind::edge;
     plan_search(planner, parser.has_boundary, parser.has_anchor, chunks,
                 native_enabled);
     if (program.rows.empty()) {
-      large = std::make_unique<LargePlan>(program, engine.needs_entry());
+      large = base::make_box<LargePlan>(program, engine.needs_entry());
       if (native_enabled) native.build(program, direct);
       return;
     }
@@ -994,7 +988,9 @@ struct Compiled : Bounds {
   }
 
   bool plan_literals(const Program& p) {
-    if (!filter_plan.emplace<Alternatives>(p).count) return false;
+    Alternatives candidate(p);
+    if (!candidate.count) return false;
+    words = base::make_box<Alternatives>(candidate);
     scan = ScanKind::choices;
     return true;
   }
@@ -1006,7 +1002,7 @@ struct Compiled : Bounds {
     if (p.names.size() == 2 && p.code[p.entry].op != Op::save) {
       ChoiceWindow w;
       if (!w.build(p)) return false;
-      engine.set(std::make_unique<ChoiceWindow>(std::move(w)));
+      engine.set(base::make_box<ChoiceWindow>(base::move(w)));
       return true;
     }
     if (p.names.size() != 1) return false;
@@ -1020,14 +1016,17 @@ struct Compiled : Bounds {
     const bool complete = keyed && plan.standalone();
     if (!complete) {
       if (p.code.size() > limit) return false;
-      FixedPair pair;
-      if (pair.build(p, classes)) fixed_pair = std::make_unique<FixedPair>(pair);
       if (plan_literals(p)) return true;
+      FixedPair pair;
+      if (pair.build(p)) {
+        if (pair.length == 2) pair.classify(p, class_table());
+        fixed_pair = base::make_box<FixedPair>(pair);
+      }
     }
     if (!keyed) return false;
     plan.refine(p);
     scan = ScanKind::keyed;
-    engine.set(std::make_unique<KeyChoices>(plan));
+    engine.set(base::make_box<KeyChoices>(plan));
     return true;
   }
 
@@ -1035,7 +1034,7 @@ struct Compiled : Bounds {
     BranchFilter plan;
     if (!plan.build(p, entry)) return false;
     if (p.min_bytes > 16) plan.prepare_run(p);
-    engine.set(std::make_unique<BranchFilter>(plan));
+    engine.set(base::make_box<BranchFilter>(plan));
     return true;
   }
 
@@ -1050,13 +1049,13 @@ struct Compiled : Bounds {
         Interval r(program.sets[set]);
         return r.lo == r.hi ? unsigned(r.lo) : ~0u;
       });
-      if (cycle) literal_cycle = std::make_unique<SpanPlan::Cycle>(*cycle);
+      if (cycle) literal_cycle = base::make_box<SpanPlan::Cycle>(*cycle);
     }
     if (!program.straight && program.names.size() > 1 &&
         program.code[program.entry].op == Op::begin) {
       OnePass plan;
       if (plan.build(program, true, native_enabled))
-        one_pass = std::make_unique<OnePass>(std::move(plan));
+        one_pass = base::make_box<OnePass>(base::move(plan));
     }
     planner.select(
         engine, program, boundary, [&](int id) { return program.sets[id]; },
@@ -1087,14 +1086,14 @@ struct Compiled : Bounds {
       // extractor is needed for captures or full matches.
       if (!boundary && !anchor) {
         engine.defer();
-      } else if (auto plan = std::make_unique<Bidirectional>();
+      } else if (auto plan = base::make_box<Bidirectional>();
                  plan->build(program)) {
-        engine.set(std::move(plan));
+        engine.set(base::move(plan));
       }
       if (facts.captured && !engine.empty()) {
         OnePass extract;
         if (extract.build(program, false))
-          one_pass = std::make_unique<OnePass>(std::move(extract));
+          one_pass = base::make_box<OnePass>(base::move(extract));
       }
     }
     if (engine.empty() && order == Planner::Ordered::fallback)
@@ -1102,42 +1101,49 @@ struct Compiled : Bounds {
   }
 
   void select_class(ScanKind kind, const Bits& set) {
-    set.expand(classes);
+    set.expand(class_table());
     scan = kind;
   }
 
   void select_suffix(const Program& p) {
     scan = ScanKind::ending;
-    if (suffix.length == 3) suffix.classify(p, classes);
+    if (suffix->length == 3) suffix->classify(p, class_table());
   }
 
   void plan_sequence() {
     if (!sequence.valid) sequence = Sequence(program);
     separator.build(program);
 #if defined(REXC_DETAIL_AVX2) || defined(REXC_DETAIL_NEON)
-    if (literal.build_context(program, sequence, classes))
+    if (literal.build_context(program, sequence)) {
+      const auto& c = sequence.candidate;
+      Bits::expand_flags(class_table(), program.sets[c.first],
+                         program.sets[c.second]);
       scan = ScanKind::context;
+    }
 #endif
     if (sequence.valid) return;
 
-    suffix = Suffix(program);
-    if (suffix.length) {
-      if (suffix.length == 3) select_suffix(program);
+    if (Suffix tail(program); tail.length) {
+      suffix = base::make_box<Suffix>(tail);
+      if (tail.length == 3) select_suffix(program);
       return;
     }
-    window = Window(program);
-    if (window.anchored && window.length) {
-      anchored_width = window.length;
-      if (!window.filter.offset) initial = window.filter.byte;
-    }
-    if (!window.length && program.names.size() > 1) {
+    if (Window fixed(program); fixed.length) {
+      window = base::make_box<Window>(fixed);
+      if (fixed.anchored) {
+        anchored_width = fixed.length;
+        if (!fixed.filter.offset) initial = fixed.filter.byte;
+      }
+    } else if (program.names.size() > 1) {
       SpanPlan plan(program);
       if (plan.kind != SpanPlan::fallback)
-        spans = std::make_unique<SpanPlan>(plan);
+        spans = base::make_box<SpanPlan>(plan);
     }
-    delimited = Delimited(program);
-    if (delimited.length && delimited.rest >= 0)
-      select_class(ScanKind::fields, program.sets[delimited.rest]);
+    if (Delimited fields(program); fields.length) {
+      delimited = base::make_box<Delimited>(fields);
+      if (fields.rest >= 0)
+        select_class(ScanKind::fields, program.sets[fields.rest]);
+    }
   }
 
   void plan_straight() {
@@ -1155,9 +1161,9 @@ struct Compiled : Bounds {
     if (program.length >= 4 && program.length <= 64 && filter.byte < 0 &&
         scan == ScanKind::general && engine.empty() &&
         program.names.size() == 1) {
-      auto plan = std::make_unique<FixedMask>();
+      auto plan = base::make_box<FixedMask>();
       if (plan->build(program, [&](int id) { return program.sets[id]; }, 256)) {
-        engine.set(std::move(plan));
+        engine.set(base::move(plan));
         scan = ScanKind::masked;
       }
     }
@@ -1169,9 +1175,8 @@ struct Compiled : Bounds {
       while (program.code[pc].b && program.code[pc].a == middle)
         pc = program.code[pc].b;
       if (!program.code[pc].b) {
-        for (int i = 0; i < 256; ++i)
-          classes[i] =
-              program.sets[first.a].has(i) | (program.sets[middle].has(i) << 1);
+        Bits::expand_flags(class_table(), program.sets[first.a],
+                           program.sets[middle]);
         scan = ScanKind::fixed_tail;
         // The tail is already a singleton and the intermediate class
         // has been checked. Reuse that proof for the sparse verifier.
@@ -1186,15 +1191,15 @@ struct Compiled : Bounds {
     if (scan != ScanKind::fixed_tail || filter.byte >= 128)
       sparse.build(program);
     if (program.names.size() > 1 && program.names.size() <= offsets.size() / 2) {
-      offsets.fill(View::npos);
+      offsets.fill(UINT16_MAX);
       size_t pos = 0;
       for (int pc = program.entry; pc; pc = program.code[pc].b) {
         auto n = program.code[pc];
         if (n.op == Op::byte) ++pos;
         if (n.op == Op::save) {
           if (!valid_tag(n.a, program.names.size()))
-            throw Error{0, "invalid fixed tag"};
-          offsets[n.a] = pos;
+            ::rexc::detail::invalid({0, "invalid fixed tag"});
+          offsets[n.a] = uint16_t(pos);
         }
       }
     }
@@ -1204,7 +1209,7 @@ struct Compiled : Bounds {
     EdgeScan candidate;
     candidate.build(p);
     if (!candidate.complete()) return false;
-    edge = candidate;
+    edge = base::make_box<EdgeScan>(candidate);
     scan = ScanKind::edge;
     return true;
   }
@@ -1217,19 +1222,19 @@ struct Compiled : Bounds {
     if (facts.head.op != Op::byte || facts.cyclic) return false;
     Suffix candidate(p);
     if (!candidate.length || candidate.head < 0) return false;
-    suffix = candidate;
+    suffix = base::make_box<Suffix>(candidate);
     select_suffix(p);
     return true;
   }
 
   bool complete_scan() const {
-    return edge.complete() || (suffix.length && suffix.head >= 0);
+    return (edge && edge->complete()) || (suffix && suffix->head >= 0);
   }
 
   Capture anchored_scan(View text, bool full) const {
-    if (suffix.length) {
+    if (suffix) {
       // Only the first bounded field can start at zero.
-      auto bound = suffix.maximum + suffix.length + 2;
+      auto bound = suffix->maximum + suffix->length + 2;
       if (full && text.size() > bound) return {};
       text = text.substr(0, bound);
     }
@@ -1251,7 +1256,7 @@ struct Compiled : Bounds {
     if (!head.a && p.names.size() <= inline_slots) {
       WordChoices words;
       if (!words.collect(p, head.b)) return false;
-      word_choices = std::make_unique<WordChoices>(words);
+      word_choices = base::make_box<WordChoices>(words);
       return true;
     }
     return false;
@@ -1270,7 +1275,7 @@ struct Compiled : Bounds {
     (void)native_enabled;
 #endif
     if (!plan.native && !plan.build(p)) return false;
-    chain = std::make_unique<AnchoredChain>(std::move(plan));
+    chain = base::make_box<AnchoredChain>(base::move(plan));
     anchored_width = p.min_bytes;
     auto head = p.code[p.code[p.entry].b];
     if (head.op == Op::byte) {
@@ -1286,9 +1291,9 @@ struct Compiled : Bounds {
     // Only test() needs the Boolean JIT for branching expressions.
     // Keep large capture verifiers eager to avoid allocating scratch
     // space on the first full match.
-    if (!program.straight && !window.length &&
+    if (!program.straight && !window &&
         (program.names.size() == 1 || Native::fits_stack(program)))
-      pending_native.store(true, std::memory_order_relaxed);
+      pending_native.store(true, base::relaxed);
     else
 #endif
       native.build(program, direct);
@@ -1301,7 +1306,7 @@ struct Compiled : Bounds {
       for (size_t i = 1; i < program.code.size(); ++i) {
         auto n = program.code[i];
         if (n.op == Op::alt && n.a >= int(i)) {
-          hot = std::make_unique<HotLoops>();
+          hot = base::make_box<HotLoops>();
           break;
         }
       }
@@ -1312,11 +1317,11 @@ struct Compiled : Bounds {
         !(sequence.grouped && sequence.candidate.byte < 0 &&
           program.names.size() == 1) &&
         !sequence.separated.right && scan == ScanKind::general) {
-      auto t = std::make_unique<Tagged>();
-      if (t->build(program, true)) tagged = std::move(t);
+      auto t = base::make_box<Tagged>();
+      if (t->build(program, true)) tagged = base::move(t);
     }
     if (program.straight && native.get() && program.names.size() <= inline_slots)
-      verify_fixed = std::none_of(
+      verify_fixed = base::none_of(
           program.code.begin(), program.code.end(),
           [](Node n) { return n.op == Op::begin || n.op == Op::end; });
 #endif
@@ -1332,8 +1337,12 @@ struct Compiled : Bounds {
     else
       plan_sequence();
     if (scan == ScanKind::general) {
-      edge.build(program);
-      if (edge.kind != EdgeScan::none) scan = ScanKind::edge;
+      EdgeScan candidate;
+      candidate.build(program);
+      if (candidate.kind != EdgeScan::none) {
+        edge = base::make_box<EdgeScan>(candidate);
+        scan = ScanKind::edge;
+      }
     }
     if (native_enabled) plan_native();
   }

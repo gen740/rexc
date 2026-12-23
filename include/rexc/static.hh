@@ -1,4 +1,5 @@
 #pragma once
+#include "detail/base/util.hh"
 #include "detail/engine/static_loop.hh"
 #include "detail/unicode/scalar_gap.hh"
 #include "detail/unicode/scalar_keywords.hh"
@@ -9,7 +10,7 @@
 namespace rexc::unicode {
 
 template <Literal P>
-class StaticRegex {
+class StaticRegex : public detail::BufferInput<StaticRegex<P>> {
   using View = detail::View;
   using Mode = detail::Mode;
   static constexpr auto& g = impl::graph<P>;
@@ -19,6 +20,14 @@ class StaticRegex {
   static_assert(slots <= 65536, "static Unicode scratch exceeds 65536 words");
 
  public:
+  using detail::BufferInput<StaticRegex>::match;
+  using detail::BufferInput<StaticRegex>::prefix;
+  using detail::BufferInput<StaticRegex>::search;
+  using detail::BufferInput<StaticRegex>::test;
+  using detail::BufferInput<StaticRegex>::contains;
+  using detail::BufferInput<StaticRegex>::operator();
+  using detail::BufferInput<StaticRegex>::find_all;
+
   using Match = detail::StaticMatch<P, impl::graph<P>, StaticRegex<P>>;
 
  private:
@@ -108,11 +117,10 @@ class StaticRegex {
       padding.entry, padding.exit};
 
   using Bounds =
-      std::array<size_t, g.names.size() == 1 ? 0 : sequence.count + 1>;
+      base::Array<size_t, g.names.size() == 1 ? 0 : sequence.count + 1>;
 
   template <size_t Offset = 0, bool Blocks = true, size_t... I>
-  static bool consume(View s, size_t& pos, Bounds& bounds,
-                      std::index_sequence<I...>) {
+  static bool consume(View s, size_t& pos, Bounds& bounds, base::Indices<I...>) {
     return ([&] {
       constexpr auto r = sequence.runs[I + Offset];
       if (!impl::StaticRun<P, r.set>::template consume<r.min, r.max, Blocks>(
@@ -145,7 +153,7 @@ class StaticRegex {
         if (period && pos && pos % period == 0) {
           period = 0;
           auto bytes = detail::repeated_bytes(s, pos);
-          auto extra = std::max(pos, seen) - pos + 4;
+          auto extra = base::max(pos, seen) - pos + 4;
           if (bytes >= pos && bytes - pos >= extra) {
             auto copies = (bytes - extra) / pos;
             total *= copies;
@@ -177,9 +185,9 @@ class StaticRegex {
       auto at = pos;
       Bounds bounds;
       if constexpr (g.names.size() > 1) bounds[1] = pos;
-      bool hit = consume<1, false>(
-          s, at, bounds, std::make_index_sequence<sequence.count - 1>{});
-      if constexpr (Repeating) seen = std::max(seen, at);
+      bool hit = consume<1, false>(s, at, bounds,
+                                   base::MakeIndices<sequence.count - 1>{});
+      if constexpr (Repeating) seen = base::max(seen, at);
       // A bounded probe cannot distinguish a truncated scalar or
       // incomplete greedy run from the actual end of the input.
       if constexpr (Probe)
@@ -221,7 +229,7 @@ class StaticRegex {
     if (pos > s.size() || s.size() - pos < g.minimum) return m;
     if constexpr (gap.groups) {
       if (pos) return m;
-      if (!std::is_constant_evaluated()) {
+      if (!__builtin_is_constant_evaluated()) {
         gap.match(s, m.values.data(),
                   [](int id, int cp) { return g.accepts(id, cp); });
         return m;
@@ -233,7 +241,7 @@ class StaticRegex {
     }
     if (mode == Mode::search) {
       if constexpr (!g.mixed && word_literal.width) {
-        if (!std::is_constant_evaluated()) {
+        if (!__builtin_is_constant_evaluated()) {
           m.values[0] = word_literal.search(s, pos, [](int c) {
             return c < 128 ? c >= 0 && detail::word(c)
                            : impl::contains(impl::word_ranges, c);
@@ -242,7 +250,7 @@ class StaticRegex {
         }
       }
       if constexpr (separated && !sequence.width && !sequence.lines) {
-        if (!std::is_constant_evaluated() && s.size() - pos >= 128) {
+        if (!__builtin_is_constant_evaluated() && s.size() - pos >= 128) {
           if (scan<false, false, true>(s.substr(0, pos + 48), pos, &m)) return m;
           if (!pos && s.size() >= 512)
             if (auto period = detail::prefix_period(s, 128)) {
@@ -253,12 +261,12 @@ class StaticRegex {
       }
       if constexpr ((sequence.count || sequence.starts.a >= 0) &&
                     !keywords.count && (sequence.width || !fixed))
-        if (!std::is_constant_evaluated()) {
+        if (!__builtin_is_constant_evaluated()) {
           pos = sequence.candidate(g, s, pos);
           if (pos == View::npos) return m;
         }
       if constexpr (required.byte >= 0)
-        if (!std::is_constant_evaluated() && !required.possible(s, pos))
+        if (!__builtin_is_constant_evaluated() && !required.possible(s, pos))
           return m;
       if constexpr (keywords.count) {
         size_t group = 0;
@@ -280,18 +288,18 @@ class StaticRegex {
       }
     }
     if constexpr (sequence.complete) {
-      if (!std::is_constant_evaluated()) {
+      if (!__builtin_is_constant_evaluated()) {
         size_t at = pos;
-        constexpr auto needed = std::min(sequence.count, sequence.optional);
+        constexpr auto needed = base::min(sequence.count, sequence.optional);
         Bounds bounds;
         if constexpr (g.names.size() > 1) bounds[0] = pos;
         bool ok = (!sequence.lines || !pos || s[pos - 1] == '\n') &&
-                  consume(s, at, bounds, std::make_index_sequence<needed>{});
+                  consume(s, at, bounds, base::MakeIndices<needed>{});
         if constexpr (needed < sequence.count) {
           auto extended = at;
-          if (ok && consume<needed>(
-                        s, extended, bounds,
-                        std::make_index_sequence<sequence.count - needed>{}))
+          if (ok &&
+              consume<needed>(s, extended, bounds,
+                              base::MakeIndices<sequence.count - needed>{}))
             at = extended;
         }
         if (ok && (!(sequence.end || mode == Mode::full) || at == s.size()) &&
@@ -308,7 +316,7 @@ class StaticRegex {
     }
     if constexpr (!sequence.complete && impl::can_freeze(g)) {
       if constexpr (!impl::StaticDfa<P>::table.empty()) {
-        if (mode == Mode::full && !std::is_constant_evaluated()) {
+        if (mode == Mode::full && !__builtin_is_constant_evaluated()) {
           if (impl::StaticDfa<P>::match(s)) m.values[0] = s;
           return m;
         }
@@ -316,19 +324,19 @@ class StaticRegex {
     }
     if constexpr (!sequence.complete &&
                   detail::StaticLoop<impl::graph<P>>::enabled)
-      if (!std::is_constant_evaluated() && s.size() - pos >= 256 &&
+      if (!__builtin_is_constant_evaluated() && s.size() - pos >= 256 &&
           detail::StaticLoop<impl::graph<P>>::run(s, mode, pos, m.values.data(),
                                                   impl::ScalarCursor<P>{}))
         return m;
-    std::array<size_t, slots> scratch;
+    base::Array<size_t, slots> scratch;
     detail::ThreadMachine::threads(g, s, mode, pos, m.values.data(), scratch,
                                    impl::ScalarCursor<P>{});
     return m;
   }
 
-  static constexpr std::optional<size_t> bulk_count(View s) {
+  static constexpr base::Option<size_t> bulk_count(View s) {
     if constexpr (separated) {
-      if (!std::is_constant_evaluated()) {
+      if (!__builtin_is_constant_evaluated()) {
         if constexpr (!sequence.lines && !sequence.width)
           if (auto period = detail::prefix_period(s, 128))
             return scan<true, true>(s, 0, nullptr, period);
@@ -338,14 +346,14 @@ class StaticRegex {
     if constexpr (!sequence.complete && impl::can_freeze(g)) {
       using Dfa = impl::StaticDfa<P>;
       if constexpr (Dfa::raw.countable)
-        if (!std::is_constant_evaluated()) return Dfa::count(s);
+        if (!__builtin_is_constant_evaluated()) return Dfa::count(s);
     }
     if constexpr (sequence.count == 1 && (sequence.complete || sequence.words) &&
                   !sequence.begin && !sequence.lines && !sequence.line_end &&
                   !sequence.end && sequence.runs[0].max == View::npos) {
       using Run = impl::StaticRun<P, sequence.runs[0].set>;
       if constexpr (!sequence.words || Run::word_subset()) {
-        if (!std::is_constant_evaluated())
+        if (!__builtin_is_constant_evaluated())
           return Run::template count<sequence.runs[0].min, sequence.words>(s);
       }
     }
@@ -403,7 +411,7 @@ namespace rexc {
 
 using unicode::regex;
 template <Literal P>
-using StaticRegex = std::remove_cv_t<decltype(regex<P>)>;
+using StaticRegex = base::remove_cv_t<decltype(regex<P>)>;
 template <Literal P>
 using StaticMatch = decltype(regex<P>.match({}));
 

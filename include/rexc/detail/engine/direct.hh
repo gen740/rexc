@@ -1,4 +1,5 @@
 #pragma once
+#include "../base/util.hh"
 #include "../compiler/compiler.hh"
 #include "../scan/scan_literal.hh"
 
@@ -16,13 +17,16 @@ struct Direct {
   };
 
   static constexpr size_t capacity = 64;
+  // Fixed offsets count consuming instructions. Input positions in
+  // variable-length matches still use size_t.
+  static_assert(capacity < UINT16_MAX && program_limit < UINT16_MAX);
+  using Offsets = base::Array<uint16_t, inline_tags>;
   Range ranges[capacity]{};
   size_t length = 0;
   bool begin = false, end = false, active = false, run = false;
 
   // A miss means "use the general compiler", including for syntax errors.
-  bool parse(Compiler& c, Filter& filter,
-             std::array<size_t, inline_tags>& offsets) {
+  bool parse(Compiler& c, Filter& filter, Offsets& offsets) {
     int stack[63];
     size_t depth = 0;
     begin = c.take('^');
@@ -43,17 +47,17 @@ struct Direct {
            !rest.starts_with("(?<") && !rest.starts_with("(?P<")))
         return false;
       if (c.take('(')) {
-        if (depth >= std::size(stack)) return false;
+        if (depth >= base::size(stack)) return false;
         int id = c.open_group();
         if (size_t(id) >= offsets.size() / 2) return false;
-        if (id) offsets[2 * id] = length;
+        if (id) offsets[2 * id] = uint16_t(length);
         stack[depth++] = id;
         continue;
       }
       if (c.take(')')) {
         if (!depth) return false;
         int id = stack[--depth];
-        if (id) offsets[2 * id + 1] = length;
+        if (id) offsets[2 * id + 1] = uint16_t(length);
         continue;
       }
       if (c.take('$')) {
@@ -80,7 +84,7 @@ struct Direct {
         repeat = c.number();
         if (!c.take('}')) return false;
       }
-      if (length > std::size(ranges) || repeat > std::size(ranges) - length)
+      if (length > base::size(ranges) || repeat > base::size(ranges) - length)
         return false;
       if (repeat && r.lo == r.hi)
         filter.add(r.lo, length);

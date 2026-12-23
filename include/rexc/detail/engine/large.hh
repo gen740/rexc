@@ -1,7 +1,5 @@
 #pragma once
-#include <memory>
-#include <string>
-
+#include "../base/storage.hh"
 #include "../compiler/routes.hh"
 #include "../scan/dictionary.hh"
 #include "count_dfa.hh"
@@ -16,20 +14,20 @@ namespace rexc::detail {
 // deferred alternative each occupy one pair of words on the explicit stack.
 struct LargePlan : ThreadMachine {
   mutable CountDfa counter;
-  std::unique_ptr<Entry> entry;
-  std::unique_ptr<Dictionary> dictionary;
-  std::unique_ptr<History> history;
+  base::Box<Entry> entry;
+  base::Box<Dictionary> dictionary;
+  base::Box<History> history;
 
-  explicit LargePlan(std::unique_ptr<Dictionary> d) : dictionary(std::move(d)) {}
+  explicit LargePlan(base::Box<Dictionary> d) : dictionary(base::move(d)) {}
 
-  std::string literal;
-  std::vector<size_t> failure;
+  base::Text literal;
+  base::Vec<size_t> failure;
 
   explicit LargePlan(const Program& p, bool seed = true) {
-    if (History::supports(p)) history = std::make_unique<History>(p);
+    if (History::supports(p)) history = base::make_box<History>(p);
     if (seed && !history && !p.straight && p.code.size() > limit) {
-      auto cache = std::make_unique<Entry>();
-      if (cache->build(p)) entry = std::move(cache);
+      auto cache = base::make_box<Entry>();
+      if (cache->build(p)) entry = base::move(cache);
     }
     if (!p.straight || p.names.size() != 1) return;
     for (int pc = p.entry; pc; pc = p.code[pc].b) {
@@ -54,7 +52,7 @@ struct LargePlan : ThreadMachine {
 
   template <class Trace = IgnoreRoute>
   void run(const Program& p, View text, Mode mode, size_t pos, Capture* out,
-           std::vector<size_t>& scratch, Trace trace = {}) const {
+           base::Vec<size_t>& scratch, Trace trace = {}) const {
     if (pos > text.size()) return;
     if (dictionary) {
       trace("dictionary");
@@ -102,23 +100,7 @@ struct LargePlan : ThreadMachine {
     threads(p, text, mode, pos, out, scratch, Bytes{p}, entry.get());
   }
 
-  struct Bytes {
-    const Program& program;
-    size_t next = 0;
-    unsigned char value = 0;
-
-    void read(View s, size_t pos) {
-      next = pos + 1;
-      value = pos < s.size() ? static_cast<unsigned char>(s[pos]) : 0;
-    }
-
-    bool accepts(int id) const { return program.sets[id].has(value); }
-
-    bool boundary(View s, size_t pos) const {
-      return (pos && word(static_cast<unsigned char>(s[pos - 1]))) !=
-             (pos < s.size() && word(value));
-    }
-  };
+  using Bytes = ByteCursor<Program, View>;
 };
 
 }  // namespace rexc::detail

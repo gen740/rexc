@@ -1,9 +1,5 @@
 #pragma once
-#include <algorithm>
-#include <bit>
-#include <optional>
-#include <type_traits>
-
+#include "../base/util.hh"
 #include "../compiler/program.hh"
 #include "simd.hh"
 
@@ -14,7 +10,7 @@ namespace rexc::detail {
 // per lane makes the zero mask return the packet width (16).
 inline size_t first_true_lane(uint8x16_t lanes) {
   auto packed = vshrn_n_u16(vreinterpretq_u16_u8(lanes), 4);
-  return std::countr_zero(vget_lane_u64(vreinterpret_u64_u8(packed), 0)) / 4;
+  return base::countr_zero(vget_lane_u64(vreinterpret_u64_u8(packed), 0)) / 4;
 }
 #endif
 
@@ -52,7 +48,7 @@ constexpr int folded_key(const Bits& set) {
   int value = -1;
   for (int i = 0; i < 4; ++i)
     for (auto w = set.words[i]; w; w &= w - 1) {
-      int c = (64 * i + std::countr_zero(w)) | 32;
+      int c = (64 * i + base::countr_zero(w)) | 32;
       if (value >= 0 && value != c) return -1;
       value = c;
     }
@@ -73,7 +69,7 @@ inline size_t scan_two_keys([[maybe_unused]] View s,
   auto block = [&](const char* p) {
 #ifdef REXC_DETAIL_NEON
     auto equal = [&](int arm, int column) {
-      auto v = vld1q_u8(reinterpret_cast<const std::uint8_t*>(p + column));
+      auto v = vld1q_u8(reinterpret_cast<const uint8_t*>(p + column));
       return vceqq_u8(vorrq_u8(v, vdupq_n_u8(fold)),
                       vdupq_n_u8(key(arm, column)));
     };
@@ -101,8 +97,8 @@ inline size_t scan_two_keys([[maybe_unused]] View s,
             vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(v), 4)), 0);
       };
       auto lo = bits(a);
-      return pos + (lo ? std::countr_zero(lo) / 4
-                       : 16 + std::countr_zero(bits(b)) / 4);
+      return pos + (lo ? base::countr_zero(lo) / 4
+                       : 16 + base::countr_zero(bits(b)) / 4);
     }
   }
 #else
@@ -111,13 +107,13 @@ inline size_t scan_two_keys([[maybe_unused]] View s,
     auto a = block(p), b = block(p + 32);
     if (_mm256_movemask_epi8(_mm256_or_si256(a, b))) {
       auto bits = unsigned(_mm256_movemask_epi8(a)) |
-                  (std::uint64_t(unsigned(_mm256_movemask_epi8(b))) << 32);
-      return pos + std::countr_zero(bits);
+                  (uint64_t(unsigned(_mm256_movemask_epi8(b))) << 32);
+      return pos + base::countr_zero(bits);
     }
   }
   if (s.size() - pos >= 32 + gap) {
     auto bits = unsigned(_mm256_movemask_epi8(block(s.data() + pos)));
-    if (bits) return pos + std::countr_zero(bits);
+    if (bits) return pos + base::countr_zero(bits);
     pos += 32;
   }
 #endif
@@ -165,9 +161,9 @@ struct Interval {
     for (int i = 0; i < 4; ++i) {
       auto w = b.words[i];
       if (!w) continue;
-      lo = std::min(lo, 64 * i + std::countr_zero(w));
-      hi = 64 * i + 63 - std::countl_zero(w);
-      count += std::popcount(w);
+      lo = base::min(lo, 64 * i + base::countr_zero(w));
+      hi = 64 * i + 63 - base::countl_zero(w);
+      count += base::popcount(w);
     }
     if (count != hi - lo + 1) hi = -1;
   }
@@ -225,8 +221,7 @@ struct ByteMask {
   }
 
   // Weight each boolean byte by its bit position and sum groups of eight.
-  static std::uint64_t pack(uint8x16_t a, uint8x16_t b, uint8x16_t c,
-                            uint8x16_t d) {
+  static uint64_t pack(uint8x16_t a, uint8x16_t b, uint8x16_t c, uint8x16_t d) {
     auto weights = vld1q_u8(flags);
     auto pair = [&](uint8x16_t x, uint8x16_t y) {
       return vpaddq_u8(vandq_u8(x, weights), vandq_u8(y, weights));
@@ -263,7 +258,7 @@ struct ByteMask {
         // for longer runs, including one that begins exactly at lo.
         if (!set.has(static_cast<unsigned char>(text[i - 2]))) return i - 1;
         auto bits = mask(text.data() + i - 32);
-        i -= std::countl_one(bits);
+        i -= base::countl_one(bits);
         if (bits != ~0u) break;
       }
     }
@@ -273,7 +268,7 @@ struct ByteMask {
   constexpr size_t run_end(View s, size_t pos, size_t stop) const {
 #if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_AVX2) || \
     defined(REXC_DETAIL_WASM)
-    if (!std::is_constant_evaluated()) {
+    if (!__builtin_is_constant_evaluated()) {
 #ifdef REXC_DETAIL_NEON
       while (stop - pos >= 64) {
         const auto* p = s.data() + pos;
@@ -289,14 +284,14 @@ struct ByteMask {
         auto first = mask(p);
         auto second = mask(p + 32);
         if (~(first & second))
-          return pos + (~first ? std::countr_one(first)
-                               : 32 + std::countr_one(second));
+          return pos + (~first ? base::countr_one(first)
+                               : 32 + base::countr_one(second));
         pos += 64;
       }
 #endif
       while (stop - pos >= 32) {
         auto bits = mask(s.data() + pos);
-        if (~bits) return pos + std::countr_one(bits);
+        if (~bits) return pos + base::countr_one(bits);
         pos += 32;
       }
     }
@@ -308,7 +303,7 @@ struct ByteMask {
   static unsigned equal(const char* p, int key) {
 #ifdef REXC_DETAIL_NEON
     auto cmp = [&](const char* q) {
-      return vceqq_u8(vld1q_u8(reinterpret_cast<const std::uint8_t*>(q)),
+      return vceqq_u8(vld1q_u8(reinterpret_cast<const uint8_t*>(q)),
                       vdupq_n_u8(key));
     };
     return pack(cmp(p), cmp(p + 16));
@@ -433,13 +428,13 @@ struct OptionalRun {
 // Each bit in a byte class determines one independent match.
 constexpr size_t count_bytes(View text, const Bits& set) {
   size_t total = 0, i = 0;
-  if (!std::is_constant_evaluated()) {
+  if (!__builtin_is_constant_evaluated()) {
 #ifdef REXC_DETAIL_NEON
     for (; text.size() - i >= 16; i += 16)
       total += vaddvq_u8(vshrq_n_u8(ByteMask{set}.lanes(text.data() + i), 7));
 #elif defined(REXC_DETAIL_AVX2) || defined(REXC_DETAIL_WASM)
     for (; text.size() - i >= 32; i += 32)
-      total += std::popcount(ByteMask{set}.mask(text.data() + i));
+      total += base::popcount(ByteMask{set}.mask(text.data() + i));
 #endif
   }
   for (; i < text.size(); ++i)
@@ -453,10 +448,10 @@ inline size_t count_wide_runs(View text, const Bits& set, size_t minimum) {
   size_t total = 0, i = 0, run = 0;
   for (; text.size() - i >= 32; i += 32) {
     auto mask = ByteMask{set}.mask(text.data() + i);
-    run += std::countr_one(mask);
+    run += base::countr_one(mask);
     if (mask != UINT32_MAX) {
       total += run >= minimum;
-      run = std::countl_one(mask);
+      run = base::countl_one(mask);
     }
   }
   for (; i < text.size(); ++i) {
@@ -477,15 +472,15 @@ inline size_t count_long_runs(View text, const Bits& set, unsigned n) {
   unsigned carry = 0;
   for (; text.size() - i >= 32; i += 32) {
     auto mask = ByteMask{set}.mask(text.data() + i);
-    auto window = (std::uint64_t(mask) << 32) | carry;
+    auto window = (uint64_t(mask) << 32) | carry;
     auto ends = window;
     // Split an n-byte window into overlapping halves until each bit
     // represents the intersection of n consecutive byte predicates.
     for (unsigned len = n; len > 1; len -= len / 2) ends &= ends << (len / 2);
-    total += std::popcount((ends & ~(window << n)) >> 32);
+    total += base::popcount((ends & ~(window << n)) >> 32);
     carry = mask;
   }
-  size_t run = std::countl_one(carry);
+  size_t run = base::countl_one(carry);
   for (; i < text.size(); ++i) {
     run = set.has(static_cast<unsigned char>(text[i])) ? run + 1 : 0;
     total += run == n;
@@ -501,7 +496,7 @@ template <bool Exact = false>
 [[gnu::always_inline]] inline size_t scan_byte_blocks(View s, size_t i,
                                                       uint8x16_t needle) {
   for (; s.size() - i >= 128; i += 128) {
-    auto p = reinterpret_cast<const std::uint8_t*>(s.data() + i);
+    auto p = reinterpret_cast<const uint8_t*>(s.data() + i);
     auto match = [&](int k) { return vceqq_u8(vld1q_u8(p + k), needle); };
     auto a = match(0), b = match(16), c = match(32), d = match(48);
     auto e = match(64), f = match(80), g = match(96), h = match(112);
@@ -509,8 +504,8 @@ template <bool Exact = false>
     if (!vmaxvq_u8(lo | hi)) continue;
     if constexpr (!Exact) return i;
     auto mask = ByteMask::pack(a, b, c, d);
-    if (mask) return i + std::countr_zero(mask);
-    return i + 64 + std::countr_zero(ByteMask::pack(e, f, g, h));
+    if (mask) return i + base::countr_zero(mask);
+    return i + 64 + base::countr_zero(ByteMask::pack(e, f, g, h));
   }
   if constexpr (Exact) return s.find(char(vgetq_lane_u8(needle, 0)), i);
   return i;
@@ -520,12 +515,12 @@ template <bool Exact = false>
 #endif
 constexpr size_t sparse_byte(View s, size_t i, char byte) {
 #ifdef REXC_DETAIL_NEON
-  if (!std::is_constant_evaluated() && i < s.size()) {
+  if (!__builtin_is_constant_evaluated() && i < s.size()) {
     auto needle = vdupq_n_u8(byte);
     // Overlap the first block to align the steady-state loads without
     // reading before the caller's starting offset.
     if (s.size() - i >= 4096) {
-      auto offset = reinterpret_cast<std::uintptr_t>(s.data() + i) & 63;
+      auto offset = reinterpret_cast<uintptr_t>(s.data() + i) & 63;
       if (offset) {
         if (scan_byte_blocks(s.substr(0, i + 128), i, needle) == i)
           return s.find(byte, i);
@@ -564,13 +559,13 @@ struct ByteBlock {
       return _mm256_cmpeq_epi8(v, _mm256_set1_epi8(char(b)));
     };
     auto mask = unsigned(_mm256_movemask_epi8((eq(bytes) | ...)));
-    return Back ? std::countl_zero(mask) : std::countr_zero(mask);
+    return Back ? base::countl_zero(mask) : base::countr_zero(mask);
 #elif defined(REXC_DETAIL_NEON)
-    auto v = vld1q_u8(reinterpret_cast<const std::uint8_t*>(p));
+    auto v = vld1q_u8(reinterpret_cast<const uint8_t*>(p));
     auto eq = [&](int b) { return vceqq_u8(v, vdupq_n_u8(b)); };
     auto pairs = vreinterpretq_u16_u8((eq(bytes) | ...));
     auto mask = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(pairs, 4)), 0);
-    return (Back ? std::countl_zero(mask) : std::countr_zero(mask)) / 4;
+    return (Back ? base::countl_zero(mask) : base::countr_zero(mask)) / 4;
 #else
     for (size_t i = 0; i < width; ++i) {
       auto c = static_cast<unsigned char>(p[Back ? width - 1 - i : i]);
@@ -589,7 +584,7 @@ inline size_t scan_pair(View s, size_t i, size_t last, int a, int b,
   const char x = char(a), y = char(b);
   constexpr int bit = Fold ? 32 : 0;
 #ifdef REXC_DETAIL_NEON
-  auto load = [](const std::uint8_t* p) {
+  auto load = [](const uint8_t* p) {
     return vorrq_u8(vld1q_u8(p), vdupq_n_u8(Fold ? 32 : 0));
   };
 #elif defined(REXC_DETAIL_SSSE3)
@@ -615,13 +610,13 @@ inline size_t scan_pair(View s, size_t i, size_t last, int a, int b,
   {
     // Reduce four independent blocks together on long candidate-free spans.
     // Retain all four masks to recover the first surviving lane.
-    auto mask = [&](const std::uint8_t* ptr) {
+    auto mask = [&](const uint8_t* ptr) {
       auto lo = vceqq_u8(load(ptr), vdupq_n_u8(a));
       auto hi = vceqq_u8(load(ptr + gap), vdupq_n_u8(b));
       return Either ? vorrq_u8(lo, hi) : vandq_u8(lo, hi);
     };
     for (; i <= last && last - i >= 63; i += 64) {
-      auto ptr = reinterpret_cast<const std::uint8_t*>(s.data() + i);
+      auto ptr = reinterpret_cast<const uint8_t*>(s.data() + i);
       auto a0 = mask(ptr), a1 = mask(ptr + 16), a2 = mask(ptr + 32),
            a3 = mask(ptr + 48);
       auto lo = vorrq_u8(a0, a1), hi = vorrq_u8(a2, a3);
@@ -630,10 +625,10 @@ inline size_t scan_pair(View s, size_t i, size_t last, int a, int b,
           return vget_lane_u64(
               vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(v), 4)), 0);
         };
-        if (auto bits = lanes(a0)) return i + std::countr_zero(bits) / 4;
-        if (auto bits = lanes(a1)) return i + 16 + std::countr_zero(bits) / 4;
-        if (auto bits = lanes(a2)) return i + 32 + std::countr_zero(bits) / 4;
-        return i + 48 + std::countr_zero(lanes(a3)) / 4;
+        if (auto bits = lanes(a0)) return i + base::countr_zero(bits) / 4;
+        if (auto bits = lanes(a1)) return i + 16 + base::countr_zero(bits) / 4;
+        if (auto bits = lanes(a2)) return i + 32 + base::countr_zero(bits) / 4;
+        return i + 48 + base::countr_zero(lanes(a3)) / 4;
       }
     }
   }
@@ -655,20 +650,20 @@ inline size_t scan_pair(View s, size_t i, size_t last, int a, int b,
         auto lo = _mm256_or_si256(a0, a1), hi = _mm256_or_si256(a2, a3);
         if (!_mm256_movemask_epi8(_mm256_or_si256(lo, hi))) continue;
         if (auto bits = unsigned(_mm256_movemask_epi8(a0)))
-          return i + std::countr_zero(bits);
+          return i + base::countr_zero(bits);
         if (auto bits = unsigned(_mm256_movemask_epi8(a1)))
-          return i + 32 + std::countr_zero(bits);
+          return i + 32 + base::countr_zero(bits);
         if (auto bits = unsigned(_mm256_movemask_epi8(a2)))
-          return i + 64 + std::countr_zero(bits);
-        return i + 96 + std::countr_zero(unsigned(_mm256_movemask_epi8(a3)));
+          return i + 64 + base::countr_zero(bits);
+        return i + 96 + base::countr_zero(unsigned(_mm256_movemask_epi8(a3)));
       }
     }
     for (; i <= last && last - i >= 63; i += 64) {
       auto lo = mask(s.data() + i), hi = mask(s.data() + i + 32);
       if (_mm256_movemask_epi8(_mm256_or_si256(lo, hi))) {
         auto bits = unsigned(_mm256_movemask_epi8(lo)) |
-                    (std::uint64_t(unsigned(_mm256_movemask_epi8(hi))) << 32);
-        return i + std::countr_zero(bits);
+                    (uint64_t(unsigned(_mm256_movemask_epi8(hi))) << 32);
+        return i + base::countr_zero(bits);
       }
     }
   }
@@ -678,7 +673,7 @@ inline size_t scan_pair(View s, size_t i, size_t last, int a, int b,
     auto hi = _mm256_cmpeq_epi8(wide(ptr + gap), _mm256_set1_epi8(y));
     unsigned bits = _mm256_movemask_epi8(Either ? _mm256_or_si256(lo, hi)
                                                 : _mm256_and_si256(lo, hi));
-    if (bits) return i + std::countr_zero(bits);
+    if (bits) return i + base::countr_zero(bits);
   }
 #endif
   for (; i <= last && last - i >= 15; i += 16) {
@@ -689,19 +684,19 @@ inline size_t scan_pair(View s, size_t i, size_t last, int a, int b,
     auto mask = Either ? vorrq_u8(lo, hi) : vandq_u8(lo, hi);
     auto bits = vget_lane_u64(
         vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(mask), 4)), 0);
-    if (bits) return i + std::countr_zero(bits) / 4;
+    if (bits) return i + base::countr_zero(bits) / 4;
 #elif defined(REXC_DETAIL_WASM)
     auto lo = wasm_i8x16_eq(load(ptr), wasm_i8x16_splat(x));
     auto hi = wasm_i8x16_eq(load(ptr + gap), wasm_i8x16_splat(y));
     auto bits = wasm_i8x16_bitmask(Either ? wasm_v128_or(lo, hi)
                                           : wasm_v128_and(lo, hi));
-    if (bits) return i + std::countr_zero(bits);
+    if (bits) return i + base::countr_zero(bits);
 #else
     auto lo = _mm_cmpeq_epi8(load(ptr), _mm_set1_epi8(x));
     auto hi = _mm_cmpeq_epi8(load(ptr + gap), _mm_set1_epi8(y));
     unsigned bits =
         _mm_movemask_epi8(Either ? _mm_or_si128(lo, hi) : _mm_and_si128(lo, hi));
-    if (bits) return i + std::countr_zero(bits);
+    if (bits) return i + base::countr_zero(bits);
 #endif
   }
 #endif
@@ -716,22 +711,22 @@ inline size_t scan_pair(View s, size_t i, size_t last, int a, int b,
 // Reduce exact masks for 32..96 candidate positions. Overlap the
 // final load and merge duplicate lanes before testing uniqueness.
 // npos denotes a miss. Multiple hits require normal iteration.
-inline std::optional<size_t> unique_lane(size_t count, auto mask) {
+inline base::Option<size_t> unique_lane(size_t count, auto mask) {
   const auto last = count - 32;
-  std::uint64_t hits = mask(0);
+  uint64_t hits = mask(0);
   if (last <= 32) {
-    hits |= std::uint64_t(mask(last)) << last;
+    hits |= uint64_t(mask(last)) << last;
   } else {
-    hits |= std::uint64_t(mask(32)) << 32;
+    hits |= uint64_t(mask(32)) << 32;
     unsigned tail = mask(last) >> (64 - last);
     if (tail) {
       if (hits || (tail & (tail - 1))) return {};
-      return 64 + std::countr_zero(tail);
+      return 64 + base::countr_zero(tail);
     }
   }
   if (!hits) return View::npos;
   if (hits & (hits - 1)) return {};
-  return std::countr_zero(hits);
+  return base::countr_zero(hits);
 }
 #endif
 
@@ -743,7 +738,7 @@ struct Starts {
   constexpr explicit Starts(Bits set) {
     for (int k = 0; k < 4; ++k) {
       for (auto w = set.words[k]; w; w &= w - 1) {
-        int byte = k * 64 + std::countr_zero(w);
+        int byte = k * 64 + base::countr_zero(w);
         if (a < 0)
           a = byte;
         else if (b < 0)
@@ -771,7 +766,7 @@ struct Starts {
       auto p = s.data() + i;
 #ifdef REXC_DETAIL_NEON
       auto match = [&](const char* q) {
-        auto bytes = vld1q_u8(reinterpret_cast<const std::uint8_t*>(q));
+        auto bytes = vld1q_u8(reinterpret_cast<const uint8_t*>(q));
         auto valid = vceqq_u8(bytes, vdupq_n_u8(a));
         if (b >= 0) valid |= vceqq_u8(bytes, vdupq_n_u8(b));
         return valid & ByteMask{set}.lanes(q + displacement);
@@ -784,7 +779,7 @@ struct Starts {
       if (b >= 0) mask |= ByteMask::equal(p, b);
       mask &= ByteMask{set}.mask(p + displacement);
 #endif
-      if (mask) return i + std::countr_zero(mask);
+      if (mask) return i + base::countr_zero(mask);
     }
     for (; i < end; ++i)
       if ((s[i] == char(a) || (b >= 0 && s[i] == char(b))) &&
@@ -797,7 +792,7 @@ struct Starts {
   // Resolve a two-byte set over 32..96 bytes. Overlap the last load so
   // the end of a short input never requires a scalar loop. An empty
   // optional means multiple positions and requires the regular iterator.
-  std::optional<size_t> singleton(View s) const {
+  base::Option<size_t> singleton(View s) const {
     auto mask = [&](size_t i) {
       auto v =
           _mm256_loadu_si256(reinterpret_cast<const __m256i*>(s.data() + i));
@@ -828,19 +823,19 @@ struct Starts {
     auto lo = mask(s.data() + i), hi = mask(s.data() + i + 32);
     if (_mm256_movemask_epi8(_mm256_or_si256(lo, hi))) {
       auto bits = unsigned(_mm256_movemask_epi8(lo)) |
-                  (std::uint64_t(unsigned(_mm256_movemask_epi8(hi))) << 32);
-      return i + std::countr_zero(bits);
+                  (uint64_t(unsigned(_mm256_movemask_epi8(hi))) << 32);
+      return i + base::countr_zero(bits);
     }
   }
 #elif defined(REXC_DETAIL_NEON)
-  auto mask = [&](const std::uint8_t* p) {
-    auto eq = [](const std::uint8_t* q, int x) {
+  auto mask = [&](const uint8_t* p) {
+    auto eq = [](const uint8_t* q, int x) {
       return vceqq_u8(vld1q_u8(q), vdupq_n_u8(x));
     };
     return vandq_u8(vandq_u8(eq(p, a), eq(p + 1, b)), eq(p + 2, c));
   };
   for (; i <= last && last - i >= 63; i += 64) {
-    auto p = reinterpret_cast<const std::uint8_t*>(s.data() + i);
+    auto p = reinterpret_cast<const uint8_t*>(s.data() + i);
     auto lo = vorrq_u8(mask(p), mask(p + 16));
     auto hi = vorrq_u8(mask(p + 32), mask(p + 48));
     if (vmaxvq_u8(vorrq_u8(lo, hi))) break;
@@ -871,8 +866,8 @@ inline size_t next_in(View s, size_t pos, Interval r) {
     };
     const size_t last = s.size() - 32;
     for (; pos < last; pos += 32)
-      if (auto mask = lanes(pos)) return pos + std::countr_zero(mask);
-    if (auto mask = lanes(last)) return last + std::countr_zero(mask);
+      if (auto mask = lanes(pos)) return pos + base::countr_zero(mask);
+    if (auto mask = lanes(last)) return last + base::countr_zero(mask);
     return View::npos;
   }
 #endif
@@ -880,7 +875,7 @@ inline size_t next_in(View s, size_t pos, Interval r) {
     defined(REXC_DETAIL_WASM)
   auto packet = [&](size_t at) {
 #ifdef REXC_DETAIL_NEON
-    auto v = vld1q_u8(reinterpret_cast<const std::uint8_t*>(s.data() + at));
+    auto v = vld1q_u8(reinterpret_cast<const uint8_t*>(s.data() + at));
     auto match = vcleq_u8(vsubq_u8(v, vdupq_n_u8(r.lo)), vdupq_n_u8(span));
     auto mask = vget_lane_u64(
         vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(match), 4)), 0);
@@ -911,8 +906,8 @@ inline size_t next_in(View s, size_t pos, Interval r) {
   if (s.size() - pos >= 16) {
     const size_t last = s.size() - 16;
     for (; pos < last; pos += 16)
-      if (auto mask = packet(pos)) return pos + std::countr_zero(mask) / stride;
-    if (auto mask = packet(last)) return last + std::countr_zero(mask) / stride;
+      if (auto mask = packet(pos)) return pos + base::countr_zero(mask) / stride;
+    if (auto mask = packet(last)) return last + base::countr_zero(mask) / stride;
     return View::npos;
   }
 #endif

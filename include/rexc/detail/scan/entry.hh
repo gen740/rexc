@@ -1,4 +1,5 @@
 #pragma once
+#include "../base/storage.hh"
 #include "../engine/run.hh"
 
 namespace rexc::detail {
@@ -15,15 +16,15 @@ struct Entry {
     int slot, prev;
   };
 
-  std::vector<Tag> saves{{0, 0}};
-  std::vector<Path> starts[2][256];
+  base::Vec<Tag> saves{1};
+  base::Vec<Path> starts[2][256];
 
   bool build(const Program& p) {
     if (p.code.size() <= limit || p.straight) return false;
     size_t entries = 0;
     for (int boundary = 0; boundary <= 1; ++boundary) {
-      std::vector<bool> visited(p.code.size());
-      std::vector<Path> stack{{p.entry, 0}};
+      base::Vec<bool> visited(p.code.size());
+      auto stack = base::Vec<Path>::one({p.entry, 0});
       while (!stack.empty()) {
         auto path = stack.back();
         stack.pop_back();
@@ -97,7 +98,7 @@ struct Entry {
               if constexpr (!CaptureTags) return true;
               if (p.names.size() == 1) return true;
               size_t offsets[2 * Names::capacity];
-              std::fill_n(offsets, 2 * p.names.size(), View::npos);
+              base::fill_n(offsets, 2 * p.names.size(), View::npos);
               for (int t = path.tags; t; t = saves[t].prev)
                 offsets[saves[t].slot] = start;
               for (size_t i = 0; i < used; ++i)
@@ -117,13 +118,13 @@ struct Entry {
               break;
             case Op::save:
               if constexpr (!CaptureTags) continue;
-              if (used == std::size(log) || !valid_tag(n.a, p.names.size()))
+              if (used == base::size(log) || !valid_tag(n.a, p.names.size()))
                 return false;
               log[used++] = {n.a, pos};
               continue;
             case Op::alt:
             case Op::lazy:
-              if (top == std::size(stack)) return false;
+              if (top == base::size(stack)) return false;
               stack[top++] = {n.op == Op::alt ? n.b : n.a, pos, used};
               pc = n.op == Op::alt ? n.a : n.b;
               continue;
@@ -169,7 +170,7 @@ struct Entry {
       auto dst = next + count++ * (stride + 1);
       *dst++ = target;
       dst[0] = pos;
-      std::fill_n(dst + 1, stride - 1, View::npos);
+      base::fill_n(dst + 1, stride - 1, View::npos);
       for (int i = tags; i; i = saves[i].prev) dst[saves[i].slot] = pos;
     }
   }

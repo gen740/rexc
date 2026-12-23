@@ -1,8 +1,5 @@
 #pragma once
-#include <algorithm>
-#include <bit>
-#include <string>
-
+#include "../base/storage.hh"
 #include "../compiler/program.hh"
 #include "../scan/simd.hh"
 
@@ -44,7 +41,7 @@ struct Parallel {
   bool accept[16]{};
 
   explicit Parallel(const Program& p) {
-    if (p.rows.size() > 16) throw rexc::Error{0, "needs <=16 states"};
+    if (p.rows.size() > 16) ::rexc::detail::invalid({0, "needs <=16 states"});
     for (int b = 0; b < 256; ++b) {
       Byte lanes[16]{};
       for (size_t i = 0; i < p.rows.size(); ++i) {
@@ -79,15 +76,16 @@ struct Parallel {
 };
 
 struct Fat {
-  std::vector<std::string> words;
-  std::vector<unsigned> bucket[16], initial[256];
+  base::Vec<base::Text> words;
+  base::Vec<unsigned> bucket[16], initial[256];
   Byte lut[2][3][2][16]{};
 
-  explicit Fat(std::vector<std::string> dict) : words(std::move(dict)) {
-    if (words.size() > 1000) throw rexc::Error{0, "dictionary too large"};
+  explicit Fat(base::Vec<base::Text> dict) : words(base::move(dict)) {
+    if (words.size() > 1000)
+      ::rexc::detail::invalid({0, "dictionary too large"});
     for (unsigned i = 0; i < words.size(); ++i) {
       auto& w = words[i];
-      if (w.size() < 3) throw rexc::Error{i, "need three bytes"};
+      if (w.size() < 3) ::rexc::detail::invalid({i, "need three bytes"});
       int id = i % 16;
       initial[(Byte)w[0]].push_back(i);
       bucket[id].push_back(i);
@@ -129,7 +127,7 @@ struct Fat {
       for (int j = 0; j < 16; ++j) {
         unsigned mask = ((const Byte*)&a)[j] + 256 * ((const Byte*)&b)[j];
         for (; mask; mask &= mask - 1)
-          for (auto i : bucket[std::countr_zero(mask)])
+          for (auto i : bucket[base::countr_zero(mask)])
             if (s.substr(pos + j).starts_with(words[i])) return pos + j;
       }
     }

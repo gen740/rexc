@@ -3,6 +3,9 @@
 #endif
 #include <cassert>
 #include <rexc/diagnostics.hh>
+#include <string>
+#include <string_view>
+#include <vector>
 
 namespace {
 

@@ -1,9 +1,6 @@
 #pragma once
-#include <algorithm>
-#include <cstring>
-#include <memory>
-#include <optional>
-
+#include "../base/atomic.hh"
+#include "../base/storage.hh"
 #include "lazy_rows.hh"
 
 namespace rexc::detail {
@@ -14,11 +11,11 @@ namespace rexc::detail {
 class CountDfa : private LazyRows {
   static constexpr int eof = 256, width = eof + 1;
   static constexpr Id beginning = 1, newline = 2, is_word = 4;
-  std::atomic<bool> sampled{false};
-  std::atomic_flag busy = ATOMIC_FLAG_INIT;
+  base::Atomic<bool> sampled{false};
+  base::Flag busy{};
   Dfa rows;
-  std::vector<Id> todo, key;
-  std::vector<unsigned> seen;
+  base::Vec<Id> todo, key;
+  base::Vec<unsigned> seen;
   unsigned epoch = 0;
   Row initial[5]{};
   Row trial[5]{};
@@ -30,12 +27,12 @@ class CountDfa : private LazyRows {
     static constexpr int accepted_at = 27, stopped_at = 24;
     static constexpr Row destination = (1u << stopped_at) - 1;
     static_assert(4096 * 512 < destination);
-    std::uint16_t digits[4][256];
-    std::vector<Row> edges, totals;
+    uint16_t digits[4][256];
+    base::Vec<Row> edges, totals;
     bool replay = false;
 
     struct Prefix {
-      std::uint64_t word;
+      uint64_t word;
       Row row = 0;
     } prefix[5]{};
 
@@ -56,7 +53,7 @@ class CountDfa : private LazyRows {
       return key;
     }
 
-    bool reserve(std::vector<Row>& table, size_t states) const {
+    bool reserve(base::Vec<Row>& table, size_t states) const {
       // At most 2 MiB for each lazily populated table. On saturation
       // the ordinary one-byte transitions remain usable.
       if (table.size() >= states * columns) return true;
@@ -89,7 +86,7 @@ class CountDfa : private LazyRows {
     }
   };
 
-  std::unique_ptr<Packed> packed;
+  base::Box<Packed> packed;
   bool long_seen = false;
 
   static Id context(int c) {
@@ -101,7 +98,7 @@ class CountDfa : private LazyRows {
                              Accepts accepts) {
     auto& active = *rows.states[(state & offset) / width];
     if (++epoch == 0) {
-      std::fill(seen.begin(), seen.end(), 0);
+      base::fill(seen.begin(), seen.end(), 0);
       ++epoch;
     }
     Id flags = active.front();
@@ -237,7 +234,7 @@ class CountDfa : private LazyRows {
       if (n.op != Op::byte || n.b != active[1]) continue;
       for (unsigned k = 0; k < 4; ++k)
         for (auto bits = p.sets[n.a].words[k]; bits; bits &= bits - 1) {
-          int c = 64 * k + std::countr_zero(bits);
+          int c = 64 * k + base::countr_zero(bits);
           if (previous >= 0 &&
               packed->digits[0][previous] != packed->digits[0][c])
             return -1;
@@ -288,8 +285,8 @@ class CountDfa : private LazyRows {
   }
 
   template <unsigned span, class Accepts>
-  std::optional<size_t> dense(const Program& p, View text, Accepts accepts,
-                              Packed& cache, size_t start) {
+  base::Option<size_t> dense(const Program& p, View text, Accepts accepts,
+                             Packed& cache, size_t start) {
     auto bytes = reinterpret_cast<const unsigned char*>(text.data());
     Row state = entry(p, start ? context(bytes[start - 1]) : beginning, false);
     if (!state) return {};
@@ -342,8 +339,8 @@ class CountDfa : private LazyRows {
   // The first traversal stays on the ordinary matcher. Cache construction
   // is useful only when the compiled expression is reused.
   bool reused() {
-    if (sampled.load(std::memory_order_relaxed)) return true;
-    sampled.store(true, std::memory_order_relaxed);
+    if (sampled.load(base::relaxed)) return true;
+    sampled.store(true, base::relaxed);
     return false;
   }
 
@@ -351,10 +348,9 @@ class CountDfa : private LazyRows {
   // Decode class IDs on demand. A transition accepts the offset *before*
   // its lookahead symbol, so a lower-priority endpoint may require replay.
   template <class Accepts, class Decode, class Skip>
-  std::optional<size_t> count_symbols(const Program& p, size_t size,
-                                      Accepts accepts, Decode decode,
-                                      Skip skip) {
-    if (busy.test_and_set(std::memory_order_acquire)) return {};
+  base::Option<size_t> count_symbols(const Program& p, size_t size,
+                                     Accepts accepts, Decode decode, Skip skip) {
+    if (busy.test_and_set(base::acquire)) return {};
     Lease lease{busy};
     Row first = 0;
     size_t total = 0, budget = size;
@@ -387,30 +383,30 @@ class CountDfa : private LazyRows {
   }
 
   template <class Accepts>
-  std::optional<size_t> count(const Program& p, View text, Accepts accepts) {
+  base::Option<size_t> count(const Program& p, View text, Accepts accepts) {
     return count<Query::short_count>(
         p, text, accepts, 0, [](size_t i) { return i; }, false);
   }
 
   template <Query Q, class Accepts, class Seek>
-  std::optional<size_t> count(const Program& p, View text, Accepts accepts,
-                              size_t pos, Seek seek, bool sparse) {
+  base::Option<size_t> count(const Program& p, View text, Accepts accepts,
+                             size_t pos, Seek seek, bool sparse) {
     if (!p.min_bytes || pos > text.size() ||
         (Q == Query::short_count && text.size() > 256) ||
-        busy.test_and_set(std::memory_order_acquire))
+        busy.test_and_set(base::acquire))
       return {};
     Lease lease{busy};
     if (seen.empty()) seen.resize(p.code.size());
     [[maybe_unused]] Packed* cache = nullptr;
     if constexpr (Q != Query::short_count) {
       if (text.size() - pos >= 1024) {
-        if (!packed && long_seen) packed = std::make_unique<Packed>(p);
+        if (!packed && long_seen) packed = base::make_box<Packed>(p);
         long_seen = true;
         if (packed && packed->span) cache = packed.get();
       }
     }
-    auto fused = [&](size_t start) -> std::optional<size_t> {
-      std::optional<size_t> n;
+    auto fused = [&](size_t start) -> base::Option<size_t> {
+      base::Option<size_t> n;
       if constexpr (Q == Query::count) {
         if (cache && !cache->replay) {
           switch (cache->span) {
@@ -457,8 +453,8 @@ class CountDfa : private LazyRows {
           // exact words with no intervening acceptance or stop.
           if (sparse && text.size() - i >= 8) {
             auto& prefix = cache->prefix[left];
-            std::uint64_t word;
-            std::memcpy(&word, text.data() + i, sizeof(word));
+            uint64_t word;
+            __builtin_memcpy(&word, text.data() + i, sizeof(word));
             if (!prefix.row) {
               prefix.word = word;
               auto edge = compose(

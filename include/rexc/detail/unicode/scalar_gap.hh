@@ -1,4 +1,5 @@
 #pragma once
+#include "../base/util.hh"
 #include "../scan/scan_class.hh"
 #include "scalar_utf8.hh"
 #include "unicode_set.hh"
@@ -31,10 +32,10 @@ struct ScalarGap {
     auto start = p.code[p.entry];
     if (start.op != Op::begin || start.a) return {};
     ScalarGap g;
-    std::fill_n(g.cuts, detail::inline_tags, 255);
+    base::fill_n(g.cuts, detail::inline_tags, 255);
     int pc = start.b;
     auto put = [&](int id, bool repeat) {
-      if (g.used == std::size(g.fields)) return false;
+      if (g.used == base::size(g.fields)) return false;
       g.fields[g.used++] = {id, repeat};
       return true;
     };

@@ -1,4 +1,5 @@
 #pragma once
+#include "../base/util.hh"
 #include "../compiler/static_plan.hh"
 
 namespace rexc::detail {
@@ -103,7 +104,7 @@ struct ShortPaths {
     return true;
   }
 
-  using Tags = std::array<size_t, 2 * p.names.size()>;
+  using Tags = base::Array<size_t, 2 * p.names.size()>;
 
   template <int PC>
   static constexpr bool step(View s, size_t i, Tags tags, Capture* out) {
@@ -185,10 +186,10 @@ struct RecordPaths {
 
     Frame stack[96];
     size_t tags[inline_tags];
-    std::fill_n(tags, 2 * p.names.size(), View::npos);
+    base::fill_n(tags, 2 * p.names.size(), View::npos);
     size_t pos = 0, top = 0;
     int pc = p.code[p.entry].b;
-    for (int fuel = 1024; fuel && top < std::size(stack); --fuel) {
+    for (int fuel = 1024; fuel && top < base::size(stack); --fuel) {
       if (!pc) {
         out[0] = s.substr(0, pos);
         for (size_t i = 1; i < p.names.size(); ++i)

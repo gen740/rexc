@@ -6,7 +6,12 @@
 #include <rexc/diagnostics.hh>
 #include <rexc/dynamic.hh>
 #include <rexc/static.hh>
+#include <rexc/tuple.hh>
+#include <string>
+#include <string_view>
 #include <type_traits>
+#include <utility>
+#include <vector>
 
 #include "../bench/rebar/lines.hh"
 
@@ -134,7 +139,17 @@ void check_capture_storage(Compile compile, Buffer caps) {
   assert(plain && !plain[1] && !plain[2] && !plain[std::string_view::npos]);
   auto tagged = keywords->search("gamma");
   assert(tagged[2] == "gamma" && !tagged[3] && !tagged[std::string_view::npos]);
-  for (size_t n : {8, 9, 32, 33}) {
+  // Exercise both sides of the inline name table, including gaps and a
+  // trailing unnamed group. The compiled regex owns the names.
+  auto mixed = compile(
+      std::string("(?<first>a)()(?<third>c)(?<fourth>d)()()(?<last>g)()"));
+  assert(mixed);
+  auto fields = mixed->match("acdg");
+  assert(fields["first"] == "a" && fields[2] == "" && fields["third"] == "c");
+  assert(fields["fourth"] == "d" && fields[6] == "" && fields["last"] == "g");
+  assert(fields[8] == "" && !fields["missing"]);
+  assert(!compile("()()()(?<dup>d)()(?<dup>g)"));
+  for (size_t n : {3, 4, 8, 9, 32, 33}) {
     std::string pattern = "^(?<first>a)?";
     for (size_t i = 2; i < n; ++i) pattern += "()";
     auto re = compile(pattern + "(?<last>b+)$");
@@ -174,7 +189,110 @@ void shared_predicates() {
   assert(!u::compile(R"(\p{Letter}\p{Letter}\p{Letter)"));
 }
 
+void single_scalar_pages() {
+  using rexc::unicode::impl::ScalarIds;
+  using rexc::unicode::impl::ScalarSingle;
+  ScalarOracle plan(R"([\x{101}\x{201}\x{10ffff}]x|\p{Any})");
+  assert(ScalarSingle::supports(plan.program, plan.alphabet));
+  ScalarSingle scanner;
+  scanner.build(plan.program, plan.alphabet);
+  const auto& ids = scanner.ids;
+  assert(!ids.empty());
+  // The pages starting at U+0100 and U+0200 have identical content.
+  const auto first = ids.index[0];
+  assert(first >= 256);
+  assert(ids.index[first + 256 / ScalarIds::page_size] ==
+         ids.index[first + 512 / ScalarIds::page_size]);
+  assert(ids.index[1] == ids.index[ScalarIds::blocks - 2]);
+  for (int c = 0; c < 0x110000; ++c) {
+    unsigned bits = 0;
+    for (size_t i = 0; i < plan.alphabet.sets.size(); ++i)
+      if (plan.alphabet.sets[i].has(c)) bits |= 1u << i;
+    assert(scanner.classes[ids[c]].bits == bits);
+  }
+
+  // Page-aligned classes in a split block need no mixed-page hash table.
+  ScalarOracle aligned(R"([\x{100}-\x{1ff}]{2}|\p{Any})");
+  ScalarSingle spans;
+  spans.build(aligned.program, aligned.alphabet);
+  assert(spans.ids[255] != spans.ids[256] && spans.ids[255] == spans.ids[512]);
+
+  ScalarOracle uniform(R"([\x{800}-\x{fff}]{2}|\p{Any})");
+  assert(ScalarSingle::supports(uniform.program, uniform.alphabet));
+  ScalarSingle direct;
+  direct.build(uniform.program, uniform.alphabet);
+  assert(!direct.ids.empty() && !direct.ids.pages);
+  assert(direct.ids[2047] != direct.ids[2048] &&
+         direct.ids[2047] == direct.ids[4096]);
+
+  // Split every block with a distinct page. The directory and its page
+  // numbers must both reach beyond 255, even with just two classes.
+  rexc::unicode::impl::Alphabet alphabet;
+  auto& marks = alphabet.sets.emplace_back();
+  for (int b = 0; b < ScalarIds::blocks; ++b) {
+    int start = b * ScalarIds::block_size;
+    for (int bit = 0; bit < 10; ++bit)
+      if ((b + 1) & (1 << bit)) marks.add(start + bit, start + bit);
+  }
+  alphabet.sets.emplace_back().add(0, 0x10ffff);
+  ScalarIds dense;
+  uint32_t masks[256];
+  assert(dense.build(alphabet, masks) == 2);
+  for (int b = 0; b < ScalarIds::blocks; ++b) {
+    for (int bit = 0; bit < 10; ++bit)
+      assert(masks[dense[b * ScalarIds::block_size + bit]] ==
+             (2u | ((b + 1u) >> bit & 1u)));
+  }
+
+  // Eight overlapping sets give every scalar in U+0100..01FF a
+  // different mask. The 257th mask must leave the scanner disabled.
+  std::string pattern;
+  for (int bit = 1; bit <= 128; bit *= 2) {
+    pattern += '[';
+    for (int i = 0; i < 256; ++i)
+      if (i & bit) {
+        pattern += char(0xc4 | (i >> 6));
+        pattern += char(0x80 | (i & 63));
+      }
+    pattern += ']';
+  }
+  for (bool extra : {false, true}) {
+    ScalarOracle p(pattern + (extra ? R"(\x{200}|\p{Any})" : R"(|\p{Any})"));
+    assert(ScalarSingle::supports(p.program, p.alphabet));
+    ScalarSingle s;
+    s.build(p.program, p.alphabet);
+    assert(s.ids.empty() == extra);
+    if (!extra) assert(s.ids[0x1ff] == 255);
+  }
+}
+
 int main() {
+  single_scalar_pages();
+  // A default view is a valid empty subject. A non-null zero-length
+  // slice must retain its address, even when it points one past the end.
+  {
+    constexpr auto pattern = R"((?<x>\p{Greek})?(?<y>\p{Han}*))";
+    auto dynamic = rexc::compile(pattern);
+    assert(dynamic);
+    auto check = [](const auto& re) {
+      for (auto s : {std::string_view{}, "x"sv.substr(1)}) {
+        auto verify = [&](auto m) {
+          assert(m && m[0] && !m["x"] && m["y"] && m["y"]->empty());
+          assert(m.view().data() && m.view().data() == m[2]->data());
+          if (s.data()) assert(m[2]->data() == s.data());
+        };
+        verify(re.match(s));
+        verify(re.prefix(s));
+        verify(re.search(s));
+        assert(re.test(s) && re.contains(s));
+        auto all = re.find_all(s);
+        assert(all.count() == 1);
+        for (auto m : all) verify(m);
+      }
+    };
+    check(*dynamic);
+    check(rexc::regex<R"((?<x>\p{Greek})?(?<y>\p{Han}*))">);
+  }
   {
     auto re = u::compile(R"(\b(?:([а-я]{2})|([а-я]{3})|([а-я]{2}))\b)");
     assert(re && re->test("мир") && !re->test("мир!"));
@@ -779,6 +897,19 @@ int main() {
     std::string text(4100, 'x');
     text += "\r\n猫犬ab!a\xcc\x81\xff🦊a";
     check_range(*re, text);
+  }
+
+  // After several proven single scalars, resume at the first ambiguous
+  // head, even when its lookahead is malformed or ends the input.
+  {
+    auto re = u::compile(R"((\p{L}\p{M}+)|\p{Any})");
+    assert(re);
+    std::string text;
+    for (int i = 0; i < 512; ++i) text += "Ж猫𐐀";
+    assert(re->find_all(text).count() == 3 * 512);
+    check_range(*re, text + "\u0301\u0302" + std::string(65, 'a') + text);
+    check_range(*re, text + "\xff" + text + "\xe2\x82");
+    check_range(*re, text + "猫\u0301");
   }
 
   // An ASCII byte just before a packet boundary may start a longer

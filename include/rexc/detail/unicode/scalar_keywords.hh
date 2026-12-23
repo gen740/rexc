@@ -1,4 +1,5 @@
 #pragma once
+#include "../base/storage.hh"
 #include "../scan/keywords.hh"
 #include "unicode_set.hh"
 
@@ -64,11 +65,11 @@ struct KeywordPadding {
 
 struct PaddedKeywords {
   KeywordPadding padding;
-  std::unique_ptr<detail::Keywords> words;
+  base::Box<detail::Keywords> words;
 
   bool build(const detail::Program& p, const Alphabet& a) {
     padding = KeywordPadding::inspect(p, a.mixed, [&](int id) {
-      return disjoint(a.sets[id].spans, property("word", 0));
+      return disjoint(a.sets[id].spans, word_ranges);
     });
     if (padding.entry < 0) return false;
     words = detail::Keywords::build(

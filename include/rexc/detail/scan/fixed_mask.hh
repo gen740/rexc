@@ -1,7 +1,5 @@
 #pragma once
-#include <cstdint>
-#include <cstring>
-
+#include "../base/util.hh"
 #include "../engine/run.hh"
 #include "scan.hh"
 
@@ -58,9 +56,9 @@ inline bool all_in_class(const char* first, size_t length, const Bits& set) {
   return pos;
 }
 
-inline std::uint16_t pair_at(const char* p) {
-  std::uint16_t pair;
-  std::memcpy(&pair, p, sizeof(pair));
+inline uint16_t pair_at(const char* p) {
+  uint16_t pair;
+  __builtin_memcpy(&pair, p, sizeof(pair));
   return pair;
 }
 
@@ -84,7 +82,7 @@ inline size_t skip_tail_cluster(View s, size_t pos, char tail, size_t step) {
       auto hits = ByteMask::equal(s.data() + pos + 1, tail);
       auto ends = hits >> (step - 1);
       for (size_t j = 0; j < step - 1; ++j) ends &= ~(hits >> j);
-      if (ends) return pos + std::countr_zero(ends);
+      if (ends) return pos + base::countr_zero(ends);
       pos += 33 - step;
     }
     return pos;
@@ -99,8 +97,8 @@ inline size_t skip_tail_cluster(View s, size_t pos, char tail, size_t step) {
   // When a two-byte probe misses, widen the window and shorten the
   // stride by the same amount. Adjacent hits remain less than step apart.
   auto has = [pattern = repeated * 0x10001u](const char* p) -> unsigned {
-    std::uint32_t word;
-    std::memcpy(&word, p, sizeof(word));
+    uint32_t word;
+    __builtin_memcpy(&word, p, sizeof(word));
     auto x = word ^ pattern;
     return ((x - 0x01010101u) & ~x & 0x80808080u) != 0;
   };
@@ -213,14 +211,14 @@ struct SparseColumn {
           v, _mm256_cmpeq_epi8(v, _mm256_set1_epi8(char(ascii)))));
       if (m && (m & (m - 1))) m &= ByteMask{first}.mask(s.data() + base);
       for (; m; m &= m - 1) {
-        auto i = base + std::countr_zero(m);
+        auto i = base + base::countr_zero(m);
         if (check(i)) return s.substr(i, p.length);
       }
     }
 #elif defined(REXC_DETAIL_NEON)
     for (; count - base >= 16; base += 16) {
-      auto v = vld1q_u8(
-          reinterpret_cast<const std::uint8_t*>(s.data() + base + column));
+      auto v =
+          vld1q_u8(reinterpret_cast<const uint8_t*>(s.data() + base + column));
       auto ok =
           vorrq_u8(vcgeq_u8(v, vdupq_n_u8(128)), vceqq_u8(v, vdupq_n_u8(ascii)));
       auto m =
@@ -233,7 +231,7 @@ struct SparseColumn {
             vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(heads), 4)), 0);
       }
       for (; m; m &= m - 1) {
-        auto i = base + std::countr_zero(m) / 4;
+        auto i = base + base::countr_zero(m) / 4;
         if (check(i)) return s.substr(i, p.length);
       }
     }
@@ -250,7 +248,7 @@ struct SparseColumn {
 // A bit denotes a prefix that ends here. A fixed-length match with the
 // earliest end also has the earliest start. No capture registers are needed.
 struct FixedMask {
-  using Mask = std::uint64_t;
+  using Mask = uint64_t;
   Mask masks[256]{};
   Mask accept = 0;
   int ids[64];
@@ -268,7 +266,7 @@ struct FixedMask {
       accept = Mask{1} << length++;
       for (int j = 0; j < alphabet / 64; ++j)
         for (auto word = set.words[j]; word; word &= word - 1)
-          masks[j * 64 + std::countr_zero(word)] |= accept;
+          masks[j * 64 + base::countr_zero(word)] |= accept;
     }
     return true;
   }
@@ -286,8 +284,8 @@ struct FixedMask {
   // or a load beyond the input view.
   static bool ascii_only(View s) {
     if (s.size() < 32)
-      return std::all_of(s.begin(), s.end(),
-                         [](unsigned char c) { return c < 128; });
+      return base::all_of(s.begin(), s.end(),
+                          [](unsigned char c) { return c < 128; });
     auto last = s.size() - 32;
     for (size_t i = 0; i < last; i += 32)
       if (!ascii_block(s.data() + i)) return false;
@@ -296,7 +294,7 @@ struct FixedMask {
 
   static bool ascii_block(const char* p) {
 #ifdef REXC_DETAIL_NEON
-    auto q = reinterpret_cast<const std::uint8_t*>(p);
+    auto q = reinterpret_cast<const uint8_t*>(p);
     return vmaxvq_u8(vorrq_u8(vld1q_u8(q), vld1q_u8(q + 16))) < 128;
 #elif defined(REXC_DETAIL_AVX2)
     return !_mm256_movemask_epi8(

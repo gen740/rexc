@@ -1,4 +1,5 @@
 #pragma once
+#include "../base/util.hh"
 #include "../engine/sequence.hh"
 
 namespace rexc::detail {
@@ -20,7 +21,7 @@ struct Delimited {
 
   // C* x C* consumes an entire run of C whenever it contains x.
   // Counting needs only the right boundary of each successful run.
-  std::optional<size_t> count_marked_runs(View s) const {
+  base::Option<size_t> count_marked_runs(View s) const {
     size_t total = 0;
     for (size_t pos = 0; pos < s.size();) {
       auto hit = sparse_byte(s, pos, marker[0]);
@@ -108,7 +109,7 @@ struct Delimited {
     if (!Candidate::disjoint(p.sets[body], outside)) return;
     for (pc = next; pc; pc = p.code[pc].b) {
       auto opt = p.code[pc];
-      if (opt.op != Op::alt || count >= std::size(fields)) return;
+      if (opt.op != Op::alt || count >= base::size(fields)) return;
       auto open = p.code[opt.a];
       if (open.op != Op::byte) return;
       int content = star(p, open.b);
@@ -142,7 +143,7 @@ struct Delimited {
       return {};
     }
     for (size_t i = start; i < s.size(); ++i) {
-      if (length >= 2 && !std::is_constant_evaluated()) {
+      if (length >= 2 && !__builtin_is_constant_evaluated()) {
         if (s.size() - i < length) break;
         i = scan_pair<false>(
             s, i, s.size() - length, static_cast<unsigned char>(marker[0]),

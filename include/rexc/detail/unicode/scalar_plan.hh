@@ -1,5 +1,6 @@
 #pragma once
 #include "../api/bytes_dynamic.hh"
+#include "../base/storage.hh"
 #include "ascii_tags.hh"
 #include "scalar_chain.hh"
 #include "scalar_choices.hh"
@@ -44,7 +45,7 @@ struct Cursor {
 inline int prefix_bound(const detail::Program& p, const Alphabet& alphabet) {
   using detail::Op;
   constexpr int unknown = 10000;
-  std::vector<int> costs(p.code.size());
+  base::Vec<int> costs(p.code.size());
   for (int pc = 1; pc < int(p.code.size()); ++pc) {
     auto n = p.code[pc];
     int cost = costs[n.b];
@@ -57,7 +58,7 @@ inline int prefix_bound(const detail::Program& p, const Alphabet& alphabet) {
         cost += x.ascii.has(' ');
     } else if (n.op == Op::alt || n.op == Op::lazy) {
       if (n.a < pc)
-        cost = std::max(cost, costs[n.a]);
+        cost = base::max(cost, costs[n.a]);
       else {
         auto child = p.code[n.a];
         if (child.op != Op::byte || child.b != pc)
@@ -116,7 +117,7 @@ inline bool valid_text(View s) {
       pos += 32;
       continue;
     }
-    size_t until = pos + std::min<size_t>(32, s.size() - pos);
+    size_t until = pos + base::min<size_t>(32, s.size() - pos);
     do {
       if (utf8::impl::scalar(s, pos) < 0) return false;
     } while (pos < until);
@@ -135,9 +136,9 @@ struct ParsingAlphabet : Alphabet {
   };
 
   Entry entries[64];
-  std::uint64_t used = 0;
+  uint64_t used = 0;
 
-  int operator()(Compiler& c) {
+  int operator()(detail::Parser& c) {
     if (c.pattern.size() < 8 || c.pos >= c.pattern.size())
       return Alphabet::operator()(c);
     size_t at = c.pos;
@@ -150,7 +151,7 @@ struct ParsingAlphabet : Alphabet {
     }
     unsigned flags = c.insensitive | (c.dot_all << 1) | (c.extended << 2);
     auto slot = (hash ^ (flags * 19)) & 63;
-    auto bit = std::uint64_t{1} << slot;
+    auto bit = uint64_t{1} << slot;
     auto& e = entries[slot];
     if ((used & bit) && e.flags == flags &&
         (e.length == 1 ? c.pattern[at] == c.pattern[e.at]
@@ -160,7 +161,7 @@ struct ParsingAlphabet : Alphabet {
       return e.id;
     }
     int id = Alphabet::operator()(c);
-    if (c.pos - at <= 255) {
+    if (!c.failed() && c.pos - at <= 255) {
       e = {at, id, static_cast<unsigned char>(c.pos - at),
            static_cast<unsigned char>(flags)};
       used |= bit;
@@ -171,11 +172,11 @@ struct ParsingAlphabet : Alphabet {
 };
 
 struct Plan {
-  std::string source;
+  base::Text source;
   detail::Program program;
   Alphabet alphabet;
   bool allow_jit;
-  std::optional<bytes::Regex> byte_plan;
+  base::Option<bytes::Regex> byte_plan;
   detail::SearchEngine engine;
   detail::DeferredRows<ScalarRows> rows;
 
@@ -200,7 +201,7 @@ struct Plan {
       if constexpr (Low) return vminvq_u8(v) <= bound;
       return vmaxvq_u8(v) >= bound;
     };
-    const auto* bytes = reinterpret_cast<const std::uint8_t*>(text.data());
+    const auto* bytes = reinterpret_cast<const uint8_t*>(text.data());
     auto block = [&](size_t at) {
       auto lo = reduce(vld1q_u8(bytes + at), vld1q_u8(bytes + at + 16));
       auto hi = reduce(vld1q_u8(bytes + at + 32), vld1q_u8(bytes + at + 48));
@@ -250,7 +251,7 @@ struct Plan {
 
   template <bool Tagged>
   void mixed_threads(View text, detail::Mode mode, size_t pos,
-                     detail::Capture* out, std::vector<size_t>& scratch) const {
+                     detail::Capture* out, base::Vec<size_t>& scratch) const {
     if (mode == detail::Mode::search && !possible_mixed(text.substr(pos)))
       return;
     detail::LargePlan::threads<Tagged>(program, text, mode, pos, out, scratch,
@@ -263,26 +264,26 @@ struct Plan {
     return !ordered || ordered->possible(text);
   }
 
-  std::unique_ptr<Interior> interior;
-  std::unique_ptr<ScalarMask> mask;
-  std::unique_ptr<const ScalarLiteral> word_literal;
-  std::unique_ptr<ScalarChoices> choices;
-  std::unique_ptr<detail::AsciiTags> tags;
+  base::Box<Interior> interior;
+  base::Box<ScalarMask> mask;
+  base::Box<const ScalarLiteral> word_literal;
+  base::Box<ScalarChoices> choices;
+  base::Box<detail::AsciiTags> tags;
   bool anchored = false;
   bool any_line_scalar = false;
-  std::unique_ptr<ScalarChain> chain;
-  std::unique_ptr<const ScalarGap> gap;
+  base::Box<ScalarChain> chain;
+  base::Box<const ScalarGap> gap;
   int pairs = -1;
   detail::Prefilter prefilter;
   size_t max_width = View::npos;
   ScalarRun run;
   ScalarWords words;
-  std::unique_ptr<WordAlternatives> word_alts;
+  base::Box<WordAlternatives> word_alts;
   PaddedKeywords padded;
-  std::unique_ptr<ScalarPrefix> prefix;
-  std::unique_ptr<ScalarSingle> singles;
-  std::unique_ptr<ScalarColumns> columns;
-  std::unique_ptr<detail::CountDfa> ascii_counter;
+  base::Box<ScalarPrefix> prefix;
+  base::Box<ScalarSingle> singles;
+  base::Box<ScalarColumns> columns;
+  base::Box<detail::CountDfa> ascii_counter;
   int last_ascii = -1;
   int excluded = -1;
   bool non_ascii_tail = false, uniform_interior = false;
@@ -477,7 +478,7 @@ struct Plan {
             auto hits = detail::ByteMask::equal(ptr, last_ascii) &
                         ~detail::ByteMask::equal(ptr - 1, prev);
             if (hits) {
-              next += std::countr_zero(hits);
+              next += base::countr_zero(hits);
               break;
             }
             next += 32;
@@ -502,8 +503,8 @@ struct Plan {
             detail::FixedMask::ascii_block(s.data() + start - 32)) {
           auto& middle = alphabet.sets[program.code[2].a].ascii;
           auto bits = detail::ByteMask{middle}.mask(s.data() + start - 32);
-          size_t n = std::min<size_t>(32, program.length - pc);
-          if (size_t(std::countl_one(bits)) < n) break;
+          size_t n = base::min<size_t>(32, program.length - pc);
+          if (size_t(base::countl_one(bits)) < n) break;
           start -= n;
           pc += n;
           continue;
@@ -534,7 +535,7 @@ struct Plan {
     if (!singles ||
         (s.size() < 4096 && (!counting || !singles->counter.reused())))
       return nullptr;
-    std::call_once(singles->once, [&] { singles->build(program, alphabet); });
+    singles->once.run([&] { singles->build(program, alphabet); });
     return singles->ids.empty() ? nullptr : singles.get();
   }
 
@@ -559,9 +560,10 @@ struct Plan {
     return true;
   }
 
-  explicit Plan(View pattern, bool allow_jit = true) : allow_jit(allow_jit) {
+  explicit Plan(View pattern, bool allow_jit = true, Error* error = nullptr)
+      : allow_jit(allow_jit) {
     if (try_byte_plan(pattern)) return;
-    Compiler c{pattern, true};
+    Compiler c{pattern, true, error};
     ParsingAlphabet parsed;
     // Large alternations usually have many branches but reuse a small
     // alphabet. Reserve their common working sets once, with a cap.
@@ -570,17 +572,12 @@ struct Plan {
       parsed.sets.reserve(32);
     }
     c.parse_tree(&parsed);
-    alphabet = std::move(parsed);
-    for (size_t i = 1; i < c.p.names.size(); ++i) {
-      auto& name = c.p.names[i];
-      auto offset = source.size();
-      source.append(pattern.substr(name.offset, name.length));
-      name.offset = offset;
-    }
+    if (c.failed()) return;
+    alphabet = base::move(parsed);
+    c.p.names.retain(pattern, source);
     if (!alphabet.mixed) {
-      if (auto repeat = c.counted_repeat(32)) {
-        program = std::move(c.p);
-        program.min_bytes = repeat->minimum;
+      if (auto repeat = c.lower_counted(32)) {
+        program = base::move(c.p);
         run.minimum = repeat->minimum;
         run.maximum = repeat->maximum;
         run.set = repeat->set;
@@ -594,7 +591,8 @@ struct Plan {
       }
     }
     c.lower_tree();
-    program = std::move(c.p);
+    if (c.failed()) return;
+    program = base::move(c.p);
     // A literal pair or a selective tail already supplies a complete
     // scanner. Straight, assertion-free sequences require no graph plan.
     const bool simple = program.straight && program.names.size() == 1 &&
@@ -635,10 +633,10 @@ struct Plan {
       // Reject lines missing a mandatory literal before constructing a match.
       // Spaces are common delimiters and rarely filter a line.
       build_required();
-      if (required.byte == ' ') required = {};
+      if (required && required->byte == ' ') required.reset();
 
       anchored = true;
-      chain = std::make_unique<ScalarChain>(program, alphabet);
+      chain = base::make_box<ScalarChain>(program, alphabet);
       return;
     }
     if (facts.captured && facts.anchored && !program.straight) {
@@ -647,27 +645,27 @@ struct Plan {
       });
       if (path.groups) {
         anchored = true;
-        gap = std::make_unique<ScalarGap>(path);
+        gap = base::make_box<ScalarGap>(path);
         return;
       }
     }
     if (ScalarSingle::supports(program, alphabet))
-      singles = std::make_unique<ScalarSingle>();
+      singles = base::make_box<ScalarSingle>();
     if (c.has_boundary && padded.build(program, alphabet)) return;
     if (c.has_boundary && !alphabet.mixed && !facts.captured) {
       auto literal = ScalarLiteral::build(
           program, [&](int id) { return Spans(alphabet.sets[id].spans); }, word);
       if (literal.width) {
-        word_literal = std::make_unique<ScalarLiteral>(literal);
+        word_literal = base::make_box<ScalarLiteral>(literal);
         return;
       }
     }
     if (c.has_boundary && program.names.size() > 1) {
-      auto alt = std::make_unique<WordAlternatives>();
+      auto alt = base::make_box<WordAlternatives>();
       if (alt->build(program, alphabet)) {
         // Each disjoint word width selects its capture directly. No
         // secondary prefix or tag plan is needed for iteration.
-        word_alts = std::move(alt);
+        word_alts = base::move(alt);
         return;
       }
     }
@@ -676,29 +674,29 @@ struct Plan {
       if (facts.alternatives()) {
         ScalarChoices candidates;
         if (candidates.collect(program, alphabet, program.entry))
-          choices = std::make_unique<ScalarChoices>(std::move(candidates));
+          choices = base::make_box<ScalarChoices>(base::move(candidates));
       }
       Interior scan;
       if (scan.collect(program, alphabet, program.entry))
-        interior = std::make_unique<Interior>(std::move(scan));
+        interior = base::make_box<Interior>(base::move(scan));
     }
     if (!alphabet.mixed && !program.straight && facts.compact &&
         !facts.anchored && !interior && !choices) {
       ScalarPrefix candidate;
       if (candidate.build(c, alphabet))
-        prefix = std::make_unique<ScalarPrefix>(std::move(candidate));
+        prefix = base::make_box<ScalarPrefix>(base::move(candidate));
     }
     if (prefix && c.line_anchors && !facts.captured &&
         program.code[program.entry].op == detail::Op::begin &&
         program.code[program.entry].a && !prefix->batch)
-      prefix->batch = std::make_unique<ScalarBatch>();
+      prefix->batch = base::make_box<ScalarBatch>();
     if (!simple) analyze(c);
     if (run.set >= 0) {
       auto& set = alphabet.sets[run.set];
       if (!set.spans.empty()) {
         auto lo = set.spans.front().lo;
         auto width = utf8::impl::width(lo);
-        program.min_bytes = std::max(program.min_bytes, run.minimum * width);
+        program.min_bytes = base::max(program.min_bytes, run.minimum * width);
       }
       run.prepare(set);
       if (!run.minimum && run.maximum == View::npos && set.spans.size() == 2) {
@@ -718,7 +716,7 @@ struct Plan {
             return set.ascii;
           },
           [&] {
-            std::vector<detail::Bits> bytes;
+            base::Vec<detail::Bits> bytes;
             bytes.reserve(facts.columns);
             for (auto& x : alphabet.sets) bytes.push_back(x.ascii);
             return bytes;
@@ -726,22 +724,22 @@ struct Plan {
           true);
     if (engine.empty() && !alphabet.mixed && !facts.compact &&
         !program.straight && program.min_bytes) {
-      auto table = std::make_unique<ScalarColumns>();
-      if (table->build(program, alphabet)) columns = std::move(table);
+      auto table = base::make_box<ScalarColumns>();
+      if (table->build(program, alphabet)) columns = base::move(table);
     }
     if (!engine.get<detail::Keywords>() && !alphabet.mixed) build_required();
-    if (required.byte == detail::Required::digits)
+    if (required && required->byte == detail::Required::digits)
       pairs = prefix_bound(program, alphabet);
     if (!alphabet.mixed && program.straight && !pair_width && last_ascii < 0 &&
         program.names.size() == 1 && program.length <= 64) {
-      auto m = std::make_unique<ScalarMask>();
+      auto m = base::make_box<ScalarMask>();
       if (m->build(
               program, [&](int id) { return alphabet.sets[id].ascii; }, 128))
-        mask = std::move(m);
+        mask = base::move(m);
     }
     if (!alphabet.mixed && !singles && !columns && !fixed_width() &&
         !words.minimum && run.set < 0 && lines.set < 0 && program.min_bytes)
-      ascii_counter = std::make_unique<detail::CountDfa>();
+      ascii_counter = base::make_box<detail::CountDfa>();
     anchored = facts.anchored;
     if (!alphabet.mixed && engine.empty() && !choices && !mask && !interior &&
         (facts.captured || anchored))
@@ -750,7 +748,7 @@ struct Plan {
     if (engine.get<detail::OrderedScan>() &&
         program.names.size() > detail::inline_slots &&
         program.names.size() <= detail::AsciiTags::slots)
-      tags = std::make_unique<detail::AsciiTags>();
+      tags = base::make_box<detail::AsciiTags>();
     int pc = program.entry;
     if (program.code[pc].op == detail::Op::begin && !c.line_anchors) {
       size_t width = 0;

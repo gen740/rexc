@@ -1,4 +1,5 @@
 #pragma once
+#include "../base/storage.hh"
 #include "../scan/delimited.hh"
 #include "run.hh"
 
@@ -33,7 +34,7 @@ struct BasicChain {
     constexpr const Field& operator[](size_t i) const { return data[i]; }
   };
 
-  std::conditional_t<Frozen, InlineFields, std::vector<Field>> fields;
+  base::conditional_t<Frozen, InlineFields, base::Vec<Field>> fields;
   unsigned char cut[inline_tags]{};
   bool boundary = false, end = false;
   size_t optional = View::npos;
@@ -74,23 +75,23 @@ struct BasicChain {
 
   struct NoHead {};
 
-  [[no_unique_address]] std::conditional_t<Frozen, NoHead, Head> head;
+  [[no_unique_address]] base::conditional_t<Frozen, NoHead, Head> head;
 
   // Never skip a cut that will be needed to reconstruct a capture, or
   // an optional field that can be absent. Only cut 0 and the final cut
   // of this prefix need to be written at match time.
   void plan_head(size_t tags) {
-    auto stop = std::min(fields.size(), optional);
+    auto stop = base::min(fields.size(), optional);
     for (size_t i = 2; i < tags; ++i)
-      if (cut[i]) stop = std::min(stop, size_t(cut[i]));
+      if (cut[i]) stop = base::min(stop, size_t(cut[i]));
     size_t bytes = 0;
     for (size_t i = 0; i < stop; ++i) {
       const auto& field = fields[i];
-      if (field.loop || field.minimum > std::size(head.lo) - bytes) break;
+      if (field.loop || field.minimum > base::size(head.lo) - bytes) break;
       Interval r(field.members);
       if (r.hi < 0) break;
-      std::fill_n(head.lo + bytes, field.minimum, r.lo);
-      std::fill_n(head.width + bytes, field.minimum, r.hi - r.lo);
+      base::fill_n(head.lo + bytes, field.minimum, r.lo);
+      base::fill_n(head.width + bytes, field.minimum, r.hi - r.lo);
       bytes += field.minimum;
       if (bytes >= 16) {
         head.bytes = static_cast<unsigned char>(bytes);
@@ -193,8 +194,7 @@ struct BasicChain {
         auto v = vld1_u8(reinterpret_cast<const uint8_t*>(s.data() + i));
         auto excess = vcgt_u8(vsub_u8(v, vdup_n_u8(range.lo)), vdup_n_u8(width));
         auto bits = vget_lane_u64(vreinterpret_u64_u8(excess), 0);
-        return i +
-               std::countr_zero(bits & (~std::uint64_t{0} << (skip * 8))) / 8;
+        return i + base::countr_zero(bits & (~uint64_t{0} << (skip * 8))) / 8;
 #else
         auto v = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(s.data() + i));
         auto excess =
@@ -202,7 +202,7 @@ struct BasicChain {
                           _mm_set1_epi8(char(width)));
         auto valid = unsigned(
             _mm_movemask_epi8(_mm_cmpeq_epi8(excess, _mm_setzero_si128())));
-        return i + std::countr_one((valid | ((1u << skip) - 1)) & 255u);
+        return i + base::countr_one((valid | ((1u << skip) - 1)) & 255u);
 #endif
       };
       if (pos < last) {
@@ -213,7 +213,7 @@ struct BasicChain {
       return stop(last, unsigned(pos - last));
     }
 #endif
-    return std::min(s.size(), next_in<true>(s, pos, range));
+    return base::min(s.size(), next_in<true>(s, pos, range));
   }
 
   constexpr bool match(View s, size_t count, Capture* out,
@@ -247,7 +247,7 @@ struct BasicChain {
         break;
       }
       if (f.excluded >= 0) {
-        auto last = std::min(s.size(), s.find(char(f.excluded), pos));
+        auto last = base::min(s.size(), s.find(char(f.excluded), pos));
         if (last - pos < f.minimum) return false;
         cuts[j++] = pos = last;
         continue;
@@ -257,7 +257,7 @@ struct BasicChain {
       if (!f.loop) {
         while (pos < required)
           if (!f.members.has(at(pos++))) return false;
-      } else if (!std::is_constant_evaluated() && f.range.hi >= 0) {
+      } else if (!__builtin_is_constant_evaluated() && f.range.hi >= 0) {
         pos = interval_end(s, pos, f.range);
       } else {
         pos = ByteMask{f.members}.run_end(s, pos, s.size());

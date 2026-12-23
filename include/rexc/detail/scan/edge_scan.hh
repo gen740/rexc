@@ -1,4 +1,5 @@
 #pragma once
+#include "../base/util.hh"
 #include "../compiler/compiler.hh"
 #include "../engine/run.hh"
 #include "delimited.hh"
@@ -224,7 +225,7 @@ struct EdgeScan {
     Interval quote(p.sets[first.a]);
     if (quote.lo < 0 || quote.lo != quote.hi) return false;
     auto plain = p.code[arms.a], escape = p.code[arms.b];
-    if (plain.b != first.b) std::swap(plain, escape);
+    if (plain.b != first.b) base::swap(plain, escape);
     if (plain.op != Op::byte || plain.b != first.b || escape.op != Op::byte)
       return false;
     auto next = p.code[escape.b];
@@ -433,7 +434,7 @@ struct EdgeScan {
       if (end < 32)
         --end;
       else
-        end -= std::countl_zero(ByteMask{exits}.mask(text.data() + end - 32));
+        end -= base::countl_zero(ByteMask{exits}.mask(text.data() + end - 32));
     }
     return hits + (end != 0) + count_bytes(text.substr(end), p.sets[fallback]);
   }
@@ -458,7 +459,7 @@ struct EdgeScan {
               --end;
               continue;
             }
-            end -= std::countl_zero(
+            end -= base::countl_zero(
                 ByteMask{p.sets[tail]}.mask(s.data() + end - 32));
           }
         } else {
@@ -535,7 +536,7 @@ struct EdgeScan {
     if (kind == separated) {
       auto end = s.find(char(tail), start);
       if (end == View::npos) return {};
-      auto begin = std::min(end, s.substr(0, end).find(char(head), start));
+      auto begin = base::min(end, s.substr(0, end).find(char(head), start));
       return s.substr(begin, end + 1 - begin);
     }
     if (kind == fallback_run) {

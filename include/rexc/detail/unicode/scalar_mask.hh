@@ -1,4 +1,5 @@
 #pragma once
+#include "../base/util.hh"
 #include "../scan/fixed_mask.hh"
 #include "unicode_set.hh"
 
@@ -28,7 +29,7 @@ struct ScalarMask : detail::FixedMask {
             pos = start + 1;
           else
             for (Mask bits = (state << 1) | 1; bits; bits &= bits - 1) {
-              auto j = std::countr_zero(bits);
+              auto j = base::countr_zero(bits);
               if (alphabet.sets[ids[j]].has(c)) hits |= Mask{1} << j;
             }
         }

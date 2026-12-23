@@ -1,4 +1,5 @@
 #pragma once
+#include "../base/util.hh"
 #include "../engine/run.hh"
 #include "scan_class.hh"
 #include "triple_keys.hh"
@@ -25,7 +26,7 @@ struct BranchFilter {
   int shared_tail = -1;
   unsigned run_length = 0;
   unsigned prefix_width = 0;
-  std::uint64_t literals[4]{};
+  uint64_t literals[4]{};
   ClassRun suffix;
 
   // A common first byte allows grep to reject the whole line before
@@ -53,15 +54,14 @@ struct BranchFilter {
   void prepare_run(const Program& p) {
 #if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_SSSE3) || \
     defined(REXC_DETAIL_WASM)
-    if (std::endian::native != std::endian::little || shared_tail < 0 ||
-        !prefix_width || prefix_width > sizeof(literals[0]) ||
-        prefix_width + 16 > p.min_bytes)
+    if (!base::little_endian || shared_tail < 0 || !prefix_width ||
+        prefix_width > sizeof(literals[0]) || prefix_width + 16 > p.min_bytes)
       return;
     const auto& set = p.sets[p.code[shared_tail].a];
     if (set.words[2] || set.words[3]) return;
     for (int word = 0; word < 2; ++word) {
       for (auto bits = set.words[word]; bits; bits &= bits - 1) {
-        auto i = word * 64 + std::countr_zero(bits);
+        auto i = word * 64 + base::countr_zero(bits);
         suffix.masks[i & 15] |= 1 << (i >> 4);
       }
     }
@@ -106,7 +106,7 @@ struct BranchFilter {
   }
 
   constexpr bool collect(const auto& p, int pc) {
-    if (count == std::size(branches)) return false;
+    if (count == base::size(branches)) return false;
     auto n = p.code[pc];
     if (n.op == Op::alt)
       return n.a < pc && n.b < pc && collect(p, n.a) && collect(p, n.b);
@@ -146,7 +146,7 @@ struct BranchFilter {
       if (r.lo == r.hi) {
         b.filter.add(r.lo, b.width);
         if (candidate && b.width < sizeof(literals[0]))
-          literals[count - 1] |= std::uint64_t(r.lo) << (8 * b.width);
+          literals[count - 1] |= uint64_t(r.lo) << (8 * b.width);
         else
           candidate = false;
       } else if (candidate && count == 1) {
@@ -196,8 +196,8 @@ struct BranchFilter {
   bool fits(View text) const {
 #if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_SSSE3) || \
     defined(REXC_DETAIL_WASM)
-    std::uint64_t word = 0;
-    std::memcpy(&word, text.data(), prefix_width);
+    uint64_t word = 0;
+    __builtin_memcpy(&word, text.data(), prefix_width);
     for (size_t i = 0; i < count; ++i)
       if (word == literals[i])
         return suffix.vector_test(text.substr(prefix_width));
@@ -243,7 +243,7 @@ struct BranchFilter {
     // Limit the lookahead of each branch so repeated short matches of
     // one alternative cannot cause full rescans for an absent sibling.
     for (size_t base = start; base < s.size();) {
-      auto stop = base + std::min<size_t>(s.size() - base, 2048);
+      auto stop = base + base::min<size_t>(s.size() - base, 2048);
       size_t at[4];
       for (size_t i = 0; i < count; ++i) at[i] = base;
       for (size_t pos = base; pos < stop;) {
@@ -253,7 +253,7 @@ struct BranchFilter {
           if (at[i] <= pos) {
             at[i] = View::npos;
             if (s.size() - pos >= b.width) {
-              auto last = std::min(stop - 1, s.size() - b.width);
+              auto last = base::min(stop - 1, s.size() - b.width);
               auto& f = b.filter;
               if (i && f.byte == branches[0].filter.byte &&
                   f.second == branches[0].filter.second &&
@@ -262,7 +262,7 @@ struct BranchFilter {
                   b.width == branches[0].width &&
                   f.middle == branches[0].filter.middle) {
                 at[i] = at[0];
-                best = std::min(best, at[i]);
+                best = base::min(best, at[i]);
                 continue;
               }
               auto hit =
@@ -274,7 +274,7 @@ struct BranchFilter {
               if (hit != View::npos) at[i] = hit - f.offset;
             }
           }
-          best = std::min(best, at[i]);
+          best = base::min(best, at[i]);
         }
         if (best == stop) break;
         for (size_t i = 0; i < count; ++i)

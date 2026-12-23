@@ -1,13 +1,25 @@
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
+#include <array>
 #include <cassert>
 #include <cstdlib>
 #include <new>
+#include <string>
+#include <string_view>
+static std::size_t allocations;
+static std::size_t requested;
+
+static void* measured_allocate(std::size_t n) {
+  ++allocations;
+  requested += n;
+  return std::malloc(n);
+}
+
+#define REXC_MALLOC(n) ::measured_allocate(n)
+#define REXC_FREE(p) std::free(p)
 #include <rexc/bytes.hh>
 #include <rexc/static.hh>
-
-static std::size_t allocations;
 
 void* operator new(std::size_t n) {
   ++allocations;
@@ -21,6 +33,11 @@ void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 
 int main() {
   auto start = allocations;
+  {
+    rexc::detail::Names unnamed;
+    while (unnamed.size() < unnamed.capacity) unnamed.push_back({});
+    assert(!unnamed[unnamed.captures()].length && allocations == start);
+  }
   constexpr auto unicode = rexc::regex<R"(\b(\pL+)\b)">;
   size_t words = 0;
   for (auto m : unicode.find_all("cat 猫 Ελληνικά")) {
@@ -50,9 +67,22 @@ int main() {
   start = allocations;
   assert(anchored->search("1\ncat\n")[1] == "cat");
   assert(allocations == start);
+  // Include the shared owner. Leave some headroom for different ABIs.
+  constexpr size_t fixed_budget = 1536;
+  auto bytes = requested;
   auto direct = rexc::bytes::compile("ERROR-[0-9]{4}");
   assert(direct && direct->search("msg ERROR-1234"));
   assert(allocations - start == 1);  // shared ownership only
+  assert(requested - bytes <= fixed_budget);
+
+  // The concatenated capture names fit inside the owned pattern.
+  start = allocations;
+  bytes = requested;
+  auto names =
+      rexc::bytes::compile(R"((?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2}))");
+  assert(names && names->match("2026-12-14")["month"] == "12");
+  assert(allocations - start == 1);
+  assert(requested - bytes <= fixed_budget);
 
   constexpr auto small = rexc::bytes::regex<"(?<a>a+)(b+)">;
   auto dynamic = rexc::bytes::compile("(?<a>a+)(b+)");

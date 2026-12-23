@@ -1,6 +1,5 @@
 #pragma once
-#include <optional>
-
+#include "../base/util.hh"
 #include "../engine/sequence.hh"
 #include "scan_cursor.hh"
 
@@ -114,8 +113,8 @@ struct Suffix {
 
   // For C+xyz, the first eligible suffix fixes the left boundary.
   // Look only inside that run for a later ending.
-  std::optional<View> ending(View s, size_t start, LiteralCursor& cursor,
-                             const unsigned char* classes) const {
+  Capture ending(View s, size_t start, LiteralCursor& cursor,
+                 const unsigned char* classes) const {
     auto in = [&](size_t pos) {
       return classes[static_cast<unsigned char>(s.data()[pos])];
     };
@@ -125,7 +124,7 @@ struct Suffix {
       if (pos == View::npos) break;
       if (head >= 0) {
         if (pos + 3 == s.size() || !(in(pos + 3) & closing)) continue;
-        const auto stop = pos - std::min(pos - start, maximum);
+        const auto stop = pos - base::min(pos - start, maximum);
         auto first = pos;
         while (first > stop && (in(first - 1) & inside)) --first;
         if (first > start && (in(first - 1) & opening))
@@ -174,7 +173,7 @@ struct Suffix {
         return {};
       }
       for (size_t i = start + 2; i < s.size(); ++i) {
-        if (!std::is_constant_evaluated()) {
+        if (!__builtin_is_constant_evaluated()) {
           i = cursor && delimiters.b >= 0
                   ? cursor->delimiter<true>(s, i, delimiters.a, delimiters.b)
                   : delimiters.next(s, i);

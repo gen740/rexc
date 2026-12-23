@@ -1,10 +1,6 @@
 #pragma once
-#include <algorithm>
-#include <cassert>
-#include <memory>
-#include <mutex>
-#include <variant>
-
+#include "../base/atomic.hh"
+#include "../base/storage.hh"
 #include "../engine/bidirectional.hh"
 #include "../engine/token_dfa.hh"
 #include "../scan/branch_filter.hh"
@@ -24,8 +20,8 @@ namespace rexc::detail {
 // A prefix can advance the start. An interior witness can only reject.
 // Both are independent of how a surviving candidate is executed.
 struct Prefilter {
-  std::unique_ptr<SharedPrefix> prefix;
-  Required required;
+  base::Box<SharedPrefix> prefix;
+  base::Box<const Required> required;
   int first = -1, second = -1;
 
   void build(const Program& p) {
@@ -35,7 +31,7 @@ struct Prefilter {
       if (plan.collect(p, p.entry)) {
         for (size_t i = 0; i < plan.length; ++i)
           plan.filter.add(static_cast<unsigned char>(plan.text[i]), i);
-        prefix = std::make_unique<SharedPrefix>(plan);
+        prefix = base::make_box<SharedPrefix>(plan);
         return;
       }
     }
@@ -45,13 +41,19 @@ struct Prefilter {
   }
 
   void witness(const Program& p, auto interval, auto ascii) {
-    required.build(p, interval, ascii);
+    Required candidate;
+    candidate.build(p, interval, ascii);
+    if (candidate.byte >= 0) required = base::make_box<Required>(candidate);
+  }
+
+  bool possible(View s, size_t start) const {
+    return !required || required->possible(s, start);
   }
 
   size_t next_candidate(View s, size_t start) const {
     if (start > s.size()) return View::npos;
     if (prefix) return prefix->next(s, start);
-    return required.possible(s, start) ? start : View::npos;
+    return possible(s, start) ? start : View::npos;
   }
 
   bool possible_suffix(View s, size_t start, int byte) const {
@@ -168,7 +170,7 @@ struct Analysis {
     bool final_anchor = anchored, mandatory_last = true;
     int prev[limit];
     const bool track = compact && captured && !p.straight;
-    if (track) std::fill_n(prev, p.code.size(), 0);
+    if (track) base::fill_n(prev, p.code.size(), 0);
     for (int pc = 1; pc < int(p.code.size()); ++pc) {
       auto n = p.code[pc];
       auto edge = [&](int dst) {
@@ -227,39 +229,64 @@ struct Analysis {
 // the fallback program may still be needed by other operations.
 class SearchEngine {
   struct Deferred {
-    std::once_flag ready;
-    std::unique_ptr<Bidirectional> plan;
+    base::Once ready;
+    base::Box<Bidirectional> plan;
     bool needs_full = false;
-    std::once_flag full_ready;
-    std::unique_ptr<Program> full;
+    base::Once full_ready;
+    base::Box<Program> full;
   };
 
-  std::variant<std::monostate, std::unique_ptr<FixedMask>,
-               std::unique_ptr<KeyChoices>, std::unique_ptr<ChoiceWindow>,
-               std::unique_ptr<BranchFilter>, std::unique_ptr<TokenDfa>,
-               std::unique_ptr<Keywords>, std::unique_ptr<OrderedScan>,
-               std::unique_ptr<Bidirectional>, std::unique_ptr<Deferred>>
-      value;
+  // A small discriminator is independent of linker folding and shared
+  // library boundaries. Only destruction needs an indirect call.
+  template <class... Plans>
+  struct Types {
+    template <class T>
+    static consteval unsigned char id() {
+      static_assert((__is_same(T, Plans) || ...));
+      unsigned char i = 0;
+      (void)((++i, __is_same(T, Plans)) || ...);
+      return i;
+    }
+
+    using Drop = void (*)(void*);
+    static constexpr Drop drop[] = {
+        [](void* p) { base::destroy(static_cast<Plans*>(p)); }...};
+  };
+
+  using Plans = Types<FixedMask, KeyChoices, ChoiceWindow, BranchFilter,
+                      TokenDfa, Keywords, OrderedScan, Bidirectional, Deferred>;
+  void* plan = nullptr;
+  unsigned char kind = 0;
 
  public:
+  SearchEngine() = default;
+  SearchEngine(const SearchEngine&) = delete;
+  SearchEngine& operator=(const SearchEngine&) = delete;
+
+  ~SearchEngine() {
+    if (kind) Plans::drop[kind - 1](plan);
+  }
+
   template <class T>
   T* get() const {
-    auto slot = std::get_if<std::unique_ptr<T>>(&value);
-    return slot ? slot->get() : nullptr;
+    return kind == Plans::id<T>() ? static_cast<T*>(plan) : nullptr;
   }
 
   template <class T>
-  void set(std::unique_ptr<T> plan) {
-    assert(empty());
-    if (plan) value = std::move(plan);
+  void set(base::Box<T> value) {
+    REXC_DETAIL_ASSERT(empty());
+    if (value) {
+      plan = value.release();
+      kind = Plans::id<T>();
+    }
   }
 
-  bool empty() const { return value.index() == 0; }
+  bool empty() const { return !plan; }
 
   void defer(bool full = false) {
-    auto plan = std::make_unique<Deferred>();
+    auto plan = base::make_box<Deferred>();
     plan->needs_full = full;
-    set(std::move(plan));
+    set(base::move(plan));
   }
 
   // A search never reads the full-match table. Build it on a private
@@ -267,10 +294,10 @@ class SearchEngine {
   const Program& full_program(const Program& p) const {
     auto d = get<Deferred>();
     if (!d || !d->needs_full) return p;
-    std::call_once(d->full_ready, [&] {
+    d->full_ready.run([&] {
       Compiler compiler{View{}, true};
       compiler.p = p;
-      d->full = std::make_unique<Program>(compiler.finish());
+      d->full = base::make_box<Program>(compiler.finish());
     });
     return *d->full;
   }
@@ -282,9 +309,9 @@ class SearchEngine {
   Bidirectional* scanner(const Program& p) const {
     auto deferred = get<Deferred>();
     if (!deferred) return get<Bidirectional>();
-    std::call_once(deferred->ready, [&] {
-      auto plan = std::make_unique<Bidirectional>();
-      if (plan->build(p)) deferred->plan = std::move(plan);
+    deferred->ready.run([&] {
+      auto plan = base::make_box<Bidirectional>();
+      if (plan->build(p)) deferred->plan = base::move(plan);
     });
     return deferred->plan.get();
   }
@@ -307,7 +334,7 @@ struct Planner {
       return;
     TokenDfa plan;
     if (plan.build(p, predicates(), scalar))
-      engine.set(std::make_unique<TokenDfa>(std::move(plan)));
+      engine.set(base::make_box<TokenDfa>(base::move(plan)));
   }
 
   // Share one byte predicate type across all ordered planning sites.
@@ -318,7 +345,7 @@ struct Planner {
   void ordered(SearchEngine& engine, const Program& p, auto ascii) const {
     OrderedScan plan;
     if (plan.build(p, ascii))
-      engine.set(std::make_unique<OrderedScan>(std::move(plan)));
+      engine.set(base::make_box<OrderedScan>(base::move(plan)));
   }
 
   // Two selective heads already provide the lazy scanner's entry
@@ -363,10 +390,9 @@ struct Planner {
     // A mandatory byte and a deterministic tagged scan can handle
     // rejection and extraction without a second automaton.
     if (prefer_span(p)) return Ordered::fallback;
-    if (!facts.lazy && p.rows.empty() && filter.required.byte >= 0)
-      return Ordered::first;
+    if (!facts.lazy && p.rows.empty() && filter.required) return Ordered::first;
     if (facts.head.op == Op::begin || facts.head.op == Op::boundary ||
-        filter.prefix || (facts.splits && filter.required.byte >= 0))
+        filter.prefix || (facts.splits && filter.required))
       return Ordered::fallback;
     return Ordered::skip;
   }
@@ -432,7 +458,7 @@ struct Planner {
     if (plan.large && plan.large->dictionary) return Probe::dictionary;
     if (plan.large && !plan.large->failure.empty()) return Probe::literal;
     if (plan.sequence.end_run.length) return Probe::end_run;
-    if (plan.window.length) return Probe::window;
+    if (plan.window) return Probe::window;
     if (plan.lines.set >= 0) return Probe::lines;
     if (plan.chain) return Probe::chain;
     if (plan.one_pass && plan.one_pass->anchored) return Probe::one_pass;
@@ -470,8 +496,8 @@ struct Planner {
     if (plan.direct.active && (plan.direct.begin || plan.direct.end) &&
         !plan.direct.run && plan.direct.length && program.names.size() == 1)
       return RangeStart::fixed;
-    if (plan.scan == ScanKind::edge && (plan.edge.kind == EdgeScan::fixed ||
-                                        plan.edge.kind == EdgeScan::anchored))
+    if (plan.scan == ScanKind::edge && (plan.edge->kind == EdgeScan::fixed ||
+                                        plan.edge->kind == EdgeScan::anchored))
       return RangeStart::suffix;
 #if defined(REXC_DETAIL_AVX2) || defined(REXC_DETAIL_NEON)
     if (plan.scan == ScanKind::context) return RangeStart::short_context;
@@ -491,8 +517,8 @@ struct Planner {
     }
     if (plan.chain && plan.chain->boundary &&
         plan.chain->optional == View::npos &&
-        std::none_of(plan.chain->fields.begin(), plan.chain->fields.end(),
-                     [](const auto& field) { return field.loop; })) {
+        base::none_of(plan.chain->fields.begin(), plan.chain->fields.end(),
+                      [](const auto& field) { return field.loop; })) {
       size_t width = 0;
       for (const auto& field : plan.chain->fields) width += field.minimum;
       if (width && width == program.min_bytes) return RangeStart::fixed_boundary;
@@ -524,7 +550,7 @@ struct Planner {
         }
       }
     }
-    if (probe == Probe::ordered && plan.prefilter.required.byte >= 0)
+    if (probe == Probe::ordered && plan.prefilter.required)
       return RangeStart::required;
     return RangeStart::normal;
   }

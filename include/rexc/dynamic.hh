@@ -1,5 +1,6 @@
 #pragma once
 #include "detail/api/capture_slots.hh"
+#include "detail/base/storage.hh"
 #include "detail/unicode/scalar_plan.hh"
 
 namespace rexc::unicode {
@@ -13,14 +14,14 @@ namespace rexc::detail {
 
 template <>
 struct RangeCursor<unicode::Regex> {
-  std::vector<size_t> scratch;
+  base::Vec<size_t> scratch;
   unicode::impl::ScalarColumns::Cursor projection;
   const unicode::impl::ScalarSingle* singles = nullptr;
   size_t ascii_remaining = 0;
   bool ascii_words = false, columns = false, excluded = false, tags = false;
   bool anchored = false;
 
-  bool drain(std::optional<unicode::Match>& current);
+  bool drain(base::Option<unicode::Match>& current);
 };
 
 }  // namespace rexc::detail
@@ -30,18 +31,18 @@ namespace rexc::unicode {
 class Match : private detail::CaptureSlots {
   friend struct detail::RangeCursor<Regex>;
   friend class Regex;
-  std::shared_ptr<const impl::Plan> plan;
+  base::Shared<impl::Plan> plan;
   detail::Capture resolve_slot(size_t i) const;
-  std::string_view subject;
+  rexc::View subject;
   detail::AsciiTags::Offsets offsets{};
 
  public:
-  [[gnu::always_inline]] detail::Capture operator[](std::size_t i) const {
+  [[gnu::always_inline]] detail::Capture operator[](size_t i) const {
     if (i && !subject.empty()) {
       if (i >= detail::AsciiTags::slots) return {};
       auto a = offsets[2 * i], b = offsets[2 * i + 1];
       if (b == detail::AsciiTags::absent || a > b) return {};
-      return std::string_view(subject.data() + a, b - a);
+      return rexc::View(subject.data() + a, b - a);
     }
     if (single) return alternative(i);
     // Anonymous anchored chains own all of their inline slots. A failed
@@ -53,33 +54,31 @@ class Match : private detail::CaptureSlots {
     return slot(i);
   }
 
-  detail::Capture operator[](std::string_view name) const {
+  detail::Capture operator[](rexc::View name) const {
     if (!plan) return {};
     return (*this)[detail::lookup(plan->source, plan->program.names, name)];
   }
 
   explicit operator bool() const { return bool((*this)[0]); }
 
-  std::string_view view() const {
-    return (*this)[0].value_or(std::string_view{});
-  }
+  rexc::View view() const { return (*this)[0].value(); }
 };
 
 class Captures {
   friend class Regex;
-  std::vector<std::size_t> scratch;
+  base::Vec<size_t> scratch;
 };
 
-class Regex {
+class Regex : public detail::BufferInput<Regex> {
   friend class Match;
   friend struct detail::Diagnostics;
 
-  explicit Regex(std::shared_ptr<const impl::Plan> p) : plan(std::move(p)) {}
+  explicit Regex(base::Shared<impl::Plan> p) : plan(base::move(p)) {}
 
-  using View = std::string_view;
+  using View = rexc::View;
   using Mode = detail::Mode;
-  using Scratch = std::vector<std::size_t>;
-  std::shared_ptr<const impl::Plan> plan;
+  using Scratch = base::Vec<size_t>;
+  base::Shared<impl::Plan> plan;
 
   // Repeated anchored calls with no subgroups can produce a span
   // directly from an already initialized table. The first call follows
@@ -137,7 +136,7 @@ class Regex {
   }
 
   template <class Trace = detail::IgnoreRoute>
-  Match run(View s, Mode mode, std::size_t pos, Scratch& scratch,
+  Match run(View s, Mode mode, size_t pos, Scratch& scratch,
             Trace trace = {}) const {
     Match m;
     if (pos > s.size() || s.size() > plan->max_width ||
@@ -230,7 +229,7 @@ class Regex {
     const bool use_pairs =
         mode == Mode::search && plan->pairs >= 0 && s.size() - pos >= 256;
     if (mode == Mode::search && !use_pairs &&
-        !plan->prefilter.required.possible(s, pos)) {
+        !plan->prefilter.possible(s, pos)) {
       trace("reject required byte");
       return m;
     }
@@ -313,16 +312,30 @@ class Regex {
   }
 
   template <class R, class... Options>
-  friend detail::CompileResult<R> detail::compile_pattern(std::string_view,
+  friend detail::CompileResult<R> detail::compile_pattern(rexc::View,
                                                           Options...);
 
-  explicit Regex(View pattern) : plan(std::make_shared<impl::Plan>(pattern)) {}
+  explicit Regex(View pattern, Error* error)
+      : plan(base::Shared<impl::Plan>::make(pattern, true, error)) {}
 
-  Regex(View pattern, detail::NoJit)
-      : plan(std::make_shared<impl::Plan>(pattern, false)) {}
+  Regex(View pattern, Error* error, detail::NoJit)
+      : plan(base::Shared<impl::Plan>::make(pattern, false, error)) {}
 
  public:
-  std::size_t capture_count() const { return plan->program.names.captures(); }
+  using detail::BufferInput<Regex>::match;
+  using detail::BufferInput<Regex>::prefix;
+  using detail::BufferInput<Regex>::search;
+  using detail::BufferInput<Regex>::test;
+  using detail::BufferInput<Regex>::contains;
+  using detail::BufferInput<Regex>::operator();
+  using detail::BufferInput<Regex>::find_all;
+
+  template <detail::CString P>
+  Match search(P text, Captures& caps) const {
+    return text != nullptr ? search(rexc::View{text}, caps) : Match{};
+  }
+
+  size_t capture_count() const { return plan->program.names.captures(); }
 
   JitStatus jit_status() const {
     if (!plan->allow_jit) return JitStatus::disabled;
@@ -350,7 +363,7 @@ class Regex {
     return anchored_match<Mode::prefix>(s);
   }
 
-  Match search(View s, std::size_t pos = 0) const {
+  Match search(View s, size_t pos = 0) const {
     Scratch scratch;
     return search_at(s, pos, scratch);
   }
@@ -374,7 +387,7 @@ class Regex {
       return bool(
           plan->run.search(plan->alphabet.sets[plan->run.set], s, pos, group));
     }
-    if (!plan->prefilter.required.possible(s, pos)) return false;
+    if (!plan->prefilter.possible(s, pos)) return false;
     if (plan->chain)
       return plan->chain->match(plan->alphabet, s, false, nullptr);
     if (plan->prefix) {
@@ -411,7 +424,7 @@ class Regex {
   Match first(View s, Cursor& cursor) const;
   Match first_general(View s, Cursor& cursor) const;
   void advance(View s, size_t pos, Match& current, Cursor& cursor) const;
-  std::optional<size_t> bulk_count(View input) const;
+  base::Option<size_t> bulk_count(View input) const;
 };
 
 // Scalar projection rejects assertions, and the single-scalar plan
@@ -423,7 +436,7 @@ inline detail::Capture Match::resolve_slot(size_t i) const {
 
 [[gnu::always_inline]] inline Regex::Range Regex::find_all(View input) const {
   // A failed width check needs neither a shared plan nor an iterator.
-  if (!plan->possible(input) || !plan->prefilter.required.possible(input, 0) ||
+  if (!plan->possible(input) || !plan->prefilter.possible(input, 0) ||
       (plan->chain && plan->chain->rejects_prefix(input)))
     return {};
   return {*this, input};
@@ -510,7 +523,7 @@ inline void Regex::advance(View s, size_t pos, Match& current,
     return;
   }
   if (cursor.excluded) {
-    auto end = std::min(s.size(), s.find(char(p.excluded), pos));
+    auto end = base::min(s.size(), s.find(char(p.excluded), pos));
     current.small[0] = s.substr(pos, end - pos);
     return;
   }
@@ -518,7 +531,7 @@ inline void Regex::advance(View s, size_t pos, Match& current,
     // An ASCII run can be drained one byte at a time without another
     // dispatch or a repeated Unicode page initialization check.
     if (p.run.minimum == 1 && p.run.maximum == 1 && p.run.groups.empty()) {
-      auto limit = pos + std::min<size_t>(s.size() - pos, 64);
+      auto limit = pos + base::min<size_t>(s.size() - pos, 64);
       while (pos < limit && static_cast<unsigned char>(s[pos]) < 128) {
         if (p.run.table[static_cast<unsigned char>(s[pos])]) {
           size_t end = pos + 1;
@@ -572,7 +585,7 @@ inline void Regex::advance(View s, size_t pos, Match& current,
   }
 }
 
-inline std::optional<size_t> Regex::bulk_count(View input) const {
+inline base::Option<size_t> Regex::bulk_count(View input) const {
   const auto& p = *plan;
   if (p.byte_plan) return p.byte_plan->find_all(input).count();
   if (p.whole_run()) return test(input);
@@ -615,10 +628,10 @@ inline std::optional<size_t> Regex::bulk_count(View input) const {
       ((p.program.code[p.program.entry].op == detail::Op::begin &&
         p.program.code[p.program.entry].a) ||
        (!p.prefix->literal.empty() &&
-        std::memchr(input.data() + 1, p.prefix->literal.front(), 128)))) {
+        __builtin_memchr(input.data() + 1, p.prefix->literal.front(), 128)))) {
     auto& batch = *p.prefix->batch;
-    std::call_once(batch.once, [&] {
-      auto literal = std::span<const int>(p.prefix->literal);
+    batch.once.run([&] {
+      auto literal = base::Span<const int>(p.prefix->literal);
       if (p.prefix->count || (!literal.empty() && literal.front() >= 128))
         literal = {};
       batch.build(p.program, p.alphabet, literal);
@@ -631,12 +644,24 @@ inline std::optional<size_t> Regex::bulk_count(View input) const {
       (input.size() < 32 || !detail::FixedMask::ascii_block(input.data()))) {
     if (!p.singles->counter.reused()) return {};
     auto& single = *p.singles;
-    std::call_once(single.once, [&] { single.build(p.program, p.alphabet); });
+    single.once.run([&] { single.build(p.program, p.alphabet); });
     if (single.ids.empty()) return {};
     char symbols[256];
-    size_t count = 0;
-    for (size_t i = 0; i < input.size();) {
-      int c = utf8::impl::scalar(input, i);
+    size_t count = 0, i = 0;
+#if defined(REXC_DETAIL_NEON)
+    // Overlap two independent page lookups on ARM. With eight bytes
+    // left both decoders can use their four-byte path. The smaller
+    // single-scalar loop below is faster on x86-64.
+    while (input.size() - i >= 8) {
+      int a = utf8::impl::read(input, i);
+      int b = utf8::impl::read(input, i);
+      if (a < 0 || b < 0) return {};
+      symbols[count++] = char(single.ids[a]);
+      symbols[count++] = char(single.ids[b]);
+    }
+#endif
+    while (i < input.size()) {
+      int c = utf8::impl::read(input, i);
       if (c < 0) return {};
       symbols[count++] = char(single.ids[c]);
     }
@@ -651,7 +676,7 @@ inline std::optional<size_t> Regex::bulk_count(View input) const {
       return p.alphabet.sets[id].ascii.has(c);
     });
   // The single-scalar classifier guarantees progress and has no assertions.
-  // Consume its entire ASCII batch without materializing individual matches.
+  // Consume proven batches without materializing individual matches.
   auto singles = p.single_scanner(input, true);
   if (!singles) {
     if (input.size() >= 128 && !p.anchored && !p.alphabet.mixed &&
@@ -667,24 +692,40 @@ inline std::optional<size_t> Regex::bulk_count(View input) const {
         return c < 0 ? -1 : int(singles->ids[c]);
       },
       [&](size_t& pos, size_t& hits) {
-        size_t extra = 0;
-        auto end = singles->next<true>(input, pos, extra);
-        if (end == pos) return false;
-        hits += 1 + extra;
-        pos = end + extra;
-        return true;
+        auto batch = singles->scan<true>(input, pos);
+        hits += batch.count;
+        pos = batch.end;
+        return batch.count != 0;
       });
 }
 
 using Result = detail::CompileResult<Regex>;
 
-[[nodiscard]] inline Result compile(std::string_view pattern) {
+[[nodiscard]] inline Result compile(rexc::View pattern) {
   return detail::compile_pattern<Regex>(pattern);
 }
 
-[[nodiscard]] inline Result compile(std::string_view pattern,
-                                    detail::NoJit opt) {
+[[nodiscard]] inline Result compile(rexc::View pattern, detail::NoJit opt) {
   return detail::compile_pattern<Regex>(pattern, opt);
+}
+
+template <detail::CString P, class... Opt>
+  requires(sizeof...(Opt) == 0 ||
+           (sizeof...(Opt) == 1 && (__is_same(Opt, detail::NoJit) && ...)))
+[[nodiscard]] inline Result compile(P pattern, Opt... opt) {
+  if (pattern == nullptr) return Result{Error{0, "null pattern"}};
+  return detail::compile_pattern<Regex>(View{pattern}, opt...);
+}
+
+[[nodiscard]] inline Result compile(const char* pattern, size_t size) {
+  if (pattern == nullptr) return Result{Error{0, "null pattern"}};
+  return detail::compile_pattern<Regex>(View{pattern, size});
+}
+
+[[nodiscard]] inline Result compile(const char* pattern, size_t size,
+                                    detail::NoJit opt) {
+  if (pattern == nullptr) return Result{Error{0, "null pattern"}};
+  return detail::compile_pattern<Regex>(View{pattern, size}, opt);
 }
 
 }  // namespace rexc::unicode
@@ -692,14 +733,14 @@ using Result = detail::CompileResult<Regex>;
 namespace rexc {
 
 [[gnu::always_inline]] inline bool detail::RangeCursor<unicode::Regex>::drain(
-    std::optional<unicode::Match>& current) {
+    base::Option<unicode::Match>& current) {
   if (anchored) {
     current.reset();
     return true;
   }
   if (!ascii_remaining) return false;
   --ascii_remaining;
-  *current->small[0] = View(current->small[0]->data() + 1, 1);
+  current->small[0] = View(current->small[0]->data() + 1, 1);
   return true;
 }
 

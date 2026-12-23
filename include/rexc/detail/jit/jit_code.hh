@@ -1,9 +1,5 @@
 #pragma once
-#include <cstring>
-#include <initializer_list>
-#include <iterator>
-#include <memory>
-
+#include "../base/storage.hh"
 #include "../compiler/program.hh"
 
 namespace rexc::detail {
@@ -11,12 +7,12 @@ namespace rexc::detail {
 // Unsigned differences avoid narrowing either endpoint before checking
 // signed branch reach. The caller supplies instruction or byte units.
 template <unsigned Bits>
-constexpr bool displacement(size_t from, size_t to, std::uint32_t& out) {
+constexpr bool displacement(size_t from, size_t to, uint32_t& out) {
   static_assert(Bits > 1 && Bits <= 32);
   constexpr auto reach = size_t{1} << (Bits - 1);
   if (to >= from ? to - from >= reach : from - to > reach) return false;
-  out = static_cast<std::uint32_t>(to - from);
-  if constexpr (Bits < 32) out &= (std::uint32_t{1} << Bits) - 1;
+  out = static_cast<uint32_t>(to - from);
+  if constexpr (Bits < 32) out &= (uint32_t{1} << Bits) - 1;
   return true;
 }
 
@@ -44,7 +40,7 @@ inline bool native_rows(const Program& p, unsigned (&ends)[256]) {
 // nearer end of a self-loop to reduce comparisons on repeated visits.
 // Either order tests the same boundaries and shares adjacent targets.
 template <class Compare>
-unsigned native_transitions(const std::uint16_t* row, int width, unsigned state,
+unsigned native_transitions(const uint16_t* row, int width, unsigned state,
                             const unsigned* ends, Compare compare) {
   int last = width - 1;
   bool reverse = false;
@@ -75,7 +71,7 @@ size_t emit_predicates(Writer& w, const Program& p) {
     return 0;
 
   struct Ref {
-    std::uint16_t location, id;
+    uint16_t location, id;
   };
 
   Ref refs[127];
@@ -89,7 +85,7 @@ size_t emit_predicates(Writer& w, const Program& p) {
     if (n.op != Op::byte || offset >= p.length || unsigned(n.a) >= p.sets.size())
       return 0;
     auto at = w.predicate(offset++, p.sets[n.a]);
-    if (at) refs[table++] = {at, static_cast<std::uint16_t>(n.a)};
+    if (at) refs[table++] = {at, static_cast<uint16_t>(n.a)};
   }
   if (offset != p.length) return 0;
   size_t bytes = w.finish(0);
@@ -98,8 +94,8 @@ size_t emit_predicates(Writer& w, const Program& p) {
   auto size = p.sets.size() * sizeof(Bits);
   if (start + size > Writer::byte_capacity) return 0;
   auto dst = reinterpret_cast<unsigned char*>(w.dst);
-  std::memset(dst + bytes, 0, start - bytes);
-  std::memcpy(dst + start, p.sets.data(), size);
+  __builtin_memset(dst + bytes, 0, start - bytes);
+  __builtin_memcpy(dst + start, p.sets.data(), size);
   for (unsigned i = 0; i < table; ++i)
     w.bind_table(refs[i].location, start + sizeof(Bits) * refs[i].id);
   return start + size;
@@ -131,16 +127,18 @@ struct KernelCode {
     return true;
   }
 
-  void emit(std::initializer_list<unsigned char> x) {
-    append(x.begin(), x.size());
+  template <size_t N>
+  void emit(const unsigned char (&x)[N]) {
+    append(x, N);
   }
 
-  void words(std::initializer_list<std::uint32_t> values) {
+  template <size_t N>
+  void words(const uint32_t (&values)[N]) {
     // Both native targets use little-endian words.
-    append(values.begin(), values.size() * sizeof(std::uint32_t));
+    append(values, sizeof(values));
   }
 
-  void word(std::uint32_t v) { words({v}); }
+  void word(uint32_t v) { words({v}); }
 
  protected:
   bool append(const void* src, size_t n) {
@@ -150,7 +148,7 @@ struct KernelCode {
     }
     if (!n) return true;
     if (used + n > capacity) grow();
-    std::memcpy(bytes + used, src, n);
+    __builtin_memcpy(bytes + used, src, n);
     used += n;
     return true;
   }
@@ -159,13 +157,13 @@ struct KernelCode {
   // Assembly is temporary. Small kernels stay on the stack. Larger ones
   // grow once, preserving the byte offsets of all pending branches.
   unsigned char local[inline_bytes];
-  std::unique_ptr<unsigned char[]> spill;
+  base::Box<unsigned char[]> spill;
   unsigned char* bytes = local;
   size_t used = 0, capacity = inline_bytes;
 
   [[gnu::noinline]] void grow() {
-    spill = std::make_unique_for_overwrite<unsigned char[]>(max_bytes);
-    std::memcpy(spill.get(), local, used);
+    spill = base::uninitialized<unsigned char[]>(max_bytes);
+    __builtin_memcpy(spill.get(), local, used);
     bytes = spill.get();
     capacity = max_bytes;
   }

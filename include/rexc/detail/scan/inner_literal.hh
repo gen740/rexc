@@ -1,4 +1,5 @@
 #pragma once
+#include "../base/storage.hh"
 #include "scan_literal.hh"
 
 namespace rexc::detail {
@@ -33,14 +34,14 @@ struct InnerLiteral {
         p.code.size() > limit)
       return;
     bool loop = false;
-    std::array<int, 2> cost[limit]{};
+    base::Array<int, 2> cost[limit]{};
     for (int i = 1; i < int(p.code.size()); ++i) {
       auto n = p.code[i];
       if (n.b >= i || (n.op != Op::alt && n.op != Op::byte)) return;
       int dest = n.b;
       if (n.op == Op::alt && n.a < i) {
         for (int k = 0; k < 2; ++k)
-          cost[i][k] = std::max(cost[n.a][k], cost[dest][k]);
+          cost[i][k] = base::max(cost[n.a][k], cost[dest][k]);
         continue;
       }
       if (n.op == Op::alt) {
@@ -57,8 +58,8 @@ struct InnerLiteral {
           set.words[0] || set.words[1] || set.words[2] || set.words[3];
       if (n.b == i && lf && visible) return;
       for (int k = 0; k < 2; ++k) {
-        cost[i][k] = std::max(cost[i][k], cost[dest][0] + (k && visible));
-        if (lf) cost[i][k] = std::max(cost[i][k], cost[dest][1]);
+        cost[i][k] = base::max(cost[i][k], cost[dest][0] + (k && visible));
+        if (lf) cost[i][k] = base::max(cost[i][k], cost[dest][1]);
       }
     }
     if (!loop) {
@@ -144,12 +145,12 @@ struct InnerLiteral {
         continue;
       }
       if (bounded) {
-        auto lo = at - std::min(at, radius);
+        auto lo = at - base::min(at, radius);
         if (lo > right) {
           if (right > left && visit(text.substr(left, right - left))) return;
           left = lo;
         }
-        right = at + std::min(text.size() - at, radius);
+        right = at + base::min(text.size() - at, radius);
         if (right == text.size()) break;
         pos = at + 1;
         continue;
@@ -185,7 +186,7 @@ struct InnerLiteral {
         }
         n += limited(hi++);
       }
-      right = std::max(right, hi);
+      right = base::max(right, hi);
       if (right == text.size()) break;
       pos = at + 1;
     }
@@ -193,7 +194,7 @@ struct InnerLiteral {
   }
 
   void build(const Program& p) {
-    std::vector<int> literal;
+    base::Vec<int> literal;
     literal.reserve(p.sets.size());
     for (auto set : p.sets) {
       Interval v(set);
@@ -221,7 +222,7 @@ struct InnerLiteral {
     for (int pc = p.entry; pc && count < 64; pc = p.code[pc].b)
       enumerate(pc, [&](Pair pair) {
         if (count < 64 &&
-            std::find(choices, choices + count, pair) == choices + count)
+            base::find(choices, choices + count, pair) == choices + count)
           choices[count++] = pair;
       });
     if (!count) return;
@@ -229,7 +230,7 @@ struct InnerLiteral {
     // in a large alternation never need to enumerate their suffix pairs.
     Bits leads;
     for (size_t i = 0; i < count; ++i) leads.set(choices[i].a);
-    std::vector<std::uint64_t> necessary(p.code.size());
+    base::Vec<uint64_t> necessary(p.code.size());
     for (int i = 1; i < int(p.code.size()); ++i) {
       auto n = p.code[i];
       auto& bits = necessary[i];
@@ -240,18 +241,18 @@ struct InnerLiteral {
       if (n.op != Op::byte || literal[n.a] < 0 || !leads.has(literal[n.a]))
         continue;
       enumerate(i, [&](Pair pair) {
-        auto at = std::find(choices, choices + count, pair);
-        if (at != choices + count) bits |= std::uint64_t{1} << (at - choices);
+        auto at = base::find(choices, choices + count, pair);
+        if (at != choices + count) bits |= uint64_t{1} << (at - choices);
       });
     }
     for (auto mask = necessary[p.entry]; mask; mask &= mask - 1) {
-      auto c = choices[std::countr_zero(mask)];
+      auto c = choices[base::countr_zero(mask)];
       if (needle.a < 0 || c.cost() < needle.cost()) needle = c;
     }
     if (needle.a < 0) return;
 
     for (auto mask = necessary[p.entry]; mask; mask &= mask - 1) {
-      auto c = choices[std::countr_zero(mask)];
+      auto c = choices[base::countr_zero(mask)];
       if (c.gap && c.a != needle.a &&
           (alternate.a < 0 || c.cost() < alternate.cost()))
         alternate = c;
@@ -260,10 +261,10 @@ struct InnerLiteral {
     bound(p);
     // Stop every path at its first proven occurrence. Everything before
     // the first textual candidate must lie in this prefix alphabet.
-    std::vector<int> pending;
-    pending.reserve(std::min<size_t>(p.code.size(), 32));
+    base::Vec<int> pending;
+    pending.reserve(base::min<size_t>(p.code.size(), 32));
     pending.push_back(p.entry);
-    std::vector<unsigned char> visited(p.code.size());
+    base::Vec<unsigned char> visited(p.code.size());
     while (!pending.empty()) {
       int pc = pending.back();
       pending.pop_back();
@@ -279,8 +280,9 @@ struct InnerLiteral {
       pending.push_back(n.b);
       if (n.op == Op::alt || n.op == Op::lazy) pending.push_back(n.a);
     }
-    unrestricted = std::all_of(std::begin(prefix.words), std::end(prefix.words),
-                               [](auto bits) { return ~bits == 0; });
+    unrestricted =
+        base::all_of(base::begin(prefix.words), base::end(prefix.words),
+                     [](auto bits) { return ~bits == 0; });
   }
 
   size_t next(View text, size_t start) const {

@@ -1,4 +1,6 @@
 #pragma once
+#include "../base/atomic.hh"
+#include "../base/storage.hh"
 #include "../scan/scan_literal.hh"
 #include "scalar_chain.hh"
 #include "scalar_rows.hh"
@@ -9,12 +11,12 @@ namespace rexc::unicode::impl {
 // Count candidates whose leading literal and deterministic continuation
 // prove every match without creating capture values or new search threads.
 struct ScalarBatch {
-  std::once_flag once;
-  std::unique_ptr<ScalarChain> tail;
-  std::vector<ScalarIndex> indexes;
-  std::string key;
+  base::Once once;
+  base::Box<ScalarChain> tail;
+  base::Vec<ScalarIndex> indexes;
+  base::Text key;
   bool lines = false;
-  std::uint64_t mask = 0, value = 0;
+  uint64_t mask = 0, value = 0;
 
   // With a nonempty key, deterministic() also proves that no loop
   // can swallow another key. For counting, the minimum of a terminal
@@ -27,7 +29,7 @@ struct ScalarBatch {
     int repeat = -1, take = -1;
   };
 
-  std::vector<Step> steps;
+  base::Vec<Step> steps;
   bool line_end = false;
 
   void build_steps(const Alphabet& a) {
@@ -90,7 +92,7 @@ struct ScalarBatch {
   }
 
   void build(const detail::Program& p, const Alphabet& a,
-             std::span<const int> head) {
+             base::Span<const int> head) {
     using detail::Op;
     int pc = p.entry;
     if (p.code[pc].op == Op::begin && p.code[pc].a) {
@@ -98,7 +100,7 @@ struct ScalarBatch {
       lines = true;
     }
     if (head.empty() && (!lines || !p.min_bytes ||
-                         std::any_of(p.code.begin(), p.code.end(), [](auto n) {
+                         base::any_of(p.code.begin(), p.code.end(), [](auto n) {
                            return n.op == Op::boundary;
                          })))
       return;
@@ -111,12 +113,12 @@ struct ScalarBatch {
       pc = p.code[pc].b;
     }
     if (!key.empty() && key.size() <= 8) {
-      std::memcpy(&value, key.data(), key.size());
-      std::memset(&mask, 255, key.size());
+      __builtin_memcpy(&value, key.data(), key.size());
+      __builtin_memset(&mask, 255, key.size());
     }
     if (pc &&
         ScalarChain::deterministic(p, a, pc, head.empty() ? -1 : head.front())) {
-      tail = std::make_unique<ScalarChain>(p, a, pc);
+      tail = base::make_box<ScalarChain>(p, a, pc);
       build_steps(a);
       indexes.resize(a.sets.size());
       for (size_t i = 0; i < a.sets.size(); ++i)
@@ -127,7 +129,7 @@ struct ScalarBatch {
   // A line-anchored chain can cross LF (e.g. via Unicode whitespace).
   // Give all failed starts together a single input length. If they
   // exhaust this budget the ordinary search owns the complete result.
-  std::optional<size_t> count_lines(const Alphabet& a, View s) const {
+  base::Option<size_t> count_lines(const Alphabet& a, View s) const {
     size_t budget = s.size(), total = 0;
     for (size_t at = 0; at < s.size();) {
       size_t consumed = 0;
@@ -149,12 +151,12 @@ struct ScalarBatch {
     return total;
   }
 
-  std::optional<size_t> count(const Alphabet& a, View s) const {
+  base::Option<size_t> count(const Alphabet& a, View s) const {
     if (key.empty()) return count_lines(a, s);
     auto prefix = [&](size_t at) {
       if (!mask || s.size() - at < 8) return s.substr(at).starts_with(key);
-      std::uint64_t bits;
-      std::memcpy(&bits, s.data() + at, 8);
+      uint64_t bits;
+      __builtin_memcpy(&bits, s.data() + at, 8);
       return (bits & mask) == value;
     };
     size_t total = 0, at = 0;
@@ -199,13 +201,13 @@ struct ScalarPrefix {
   size_t count = 0;
 
   struct Pivot : ScalarWindow {
-    std::once_flag once;
+    base::Once once;
     ScalarIndex members;
   };
 
-  std::unique_ptr<Pivot> window;
-  std::unique_ptr<ScalarBatch> batch;
-  std::vector<int> literal;
+  base::Box<Pivot> window;
+  base::Box<ScalarBatch> batch;
+  base::Vec<int> literal;
   size_t width = 0;
   detail::Filter pair;
   detail::Starts starts;
@@ -230,7 +232,7 @@ struct ScalarPrefix {
         suffix = {set, min, max};
         return true;
       }
-      if (width || count == std::size(runs) ||
+      if (width || count == base::size(runs) ||
           (count &&
            !disjoint(a.sets[runs[count - 1].set].spans, a.sets[set].spans)))
         return false;
@@ -291,16 +293,15 @@ struct ScalarPrefix {
       suffix.min = 0;
     if (starts.a >= 0) return true;
     if (width) {
-      if (!count && literal.front() < 128)
-        batch = std::make_unique<ScalarBatch>();
+      if (!count && literal.front() < 128) batch = base::make_box<ScalarBatch>();
       return width > 1 || pair.byte != ' ';
     }
     if (!count) return false;
     if (count == 1) {
       auto& first = a.sets[runs[0].set];
       if (first.spans.empty() || first.spans.back().hi < 128 ||
-          std::popcount(first.ascii.words[0]) +
-                  std::popcount(first.ascii.words[1]) >
+          base::popcount(first.ascii.words[0]) +
+                  base::popcount(first.ascii.words[1]) >
               2)
         return false;
     }
@@ -325,14 +326,14 @@ struct ScalarPrefix {
         continue;
       after = runs[k + 1].set;
       count = k;
-      window = std::make_unique<Pivot>();
+      window = base::make_box<Pivot>();
       return true;
     }
     // Prefer a repeated run with a constrained left edge. A first
     // predicate with fewer possible ASCII starts can be more selective.
     auto weight = [&](int set) {
       auto& bytes = a.sets[set].ascii;
-      return std::popcount(bytes.words[0]) + std::popcount(bytes.words[1]);
+      return base::popcount(bytes.words[0]) + base::popcount(bytes.words[1]);
     };
     // ASCII weight is a poor proxy for a large property such as
     // Letter or Symbol in multilingual text. Keep the constrained
@@ -342,7 +343,7 @@ struct ScalarPrefix {
         (runs[0].max == 1 || a.sets[runs[0].set].spans.size() <= 8))
       count = 1;
     --count;
-    window = std::make_unique<Pivot>();
+    window = base::make_box<Pivot>();
     return true;
   }
 
@@ -368,7 +369,7 @@ struct ScalarPrefix {
     if (s.size() - pos < 512) return pos;
     if (detail::prefix_period(s.substr(pos), 128)) return pos;
     auto& set = a.sets[runs[count].set];
-    std::call_once(window->once, [&] {
+    window->once.run([&] {
       window->members.build(set.spans);
       window->build(set, count ? &a.sets[runs[count - 1].set] : nullptr);
     });
@@ -392,7 +393,7 @@ struct ScalarPrefix {
     for (; s.size() - i >= 32; i += 27) {
       auto mask = window->candidates(s.data() + i, count, repeated);
       for (; mask; mask &= mask - 1) {
-        auto found = try_at(i + std::countr_zero(mask));
+        auto found = try_at(i + base::countr_zero(mask));
         if (found != View::npos) return found;
       }
     }

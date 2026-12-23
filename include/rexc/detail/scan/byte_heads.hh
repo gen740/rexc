@@ -1,4 +1,5 @@
 #pragma once
+#include "../base/util.hh"
 #include "scan.hh"
 
 namespace rexc::detail {
@@ -8,7 +9,7 @@ namespace rexc::detail {
 // five bits and sharing buckets may only add candidates. A caller must
 // verify the complete alternative, including case and all high bytes.
 struct HeadPairs {
-  std::uint8_t mask[3][32]{};
+  uint8_t mask[3][32]{};
   unsigned gap = 0, extra = 0;
 
   constexpr void add(unsigned branch, unsigned column, unsigned byte) {
@@ -24,8 +25,8 @@ struct HeadPairs {
 #ifdef REXC_DETAIL_NEON
     auto left = vld1q_u8_x2(mask[0]), right = vld1q_u8_x2(mask[1]),
          other = vld1q_u8_x2(mask[2]);
-    auto probe = [&](const std::uint8_t* p) {
-      auto project = [](const std::uint8_t* x) {
+    auto probe = [&](const uint8_t* p) {
+      auto project = [](const uint8_t* x) {
         return vandq_u8(vld1q_u8(x), vdupq_n_u8(31));
       };
       auto lanes = vandq_u8(vqtbl2q_u8(left, project(p)),
@@ -45,9 +46,9 @@ struct HeadPairs {
       return _mm256_blendv_epi8(part(0), part(16), _mm256_slli_epi16(x, 3));
     };
 #endif
-    for (; text.size() - pos >= 32 + std::max(extra, gap); pos += 32) {
+    for (; text.size() - pos >= 32 + base::max(extra, gap); pos += 32) {
 #ifdef REXC_DETAIL_NEON
-      auto p = reinterpret_cast<const std::uint8_t*>(text.data() + pos);
+      auto p = reinterpret_cast<const uint8_t*>(text.data() + pos);
       auto a = probe(p), b = probe(p + 16);
       if (!vmaxvq_u8(a | b)) continue;
       auto bits = ByteMask::pack(vtstq_u8(a, a), vtstq_u8(b, b));
@@ -67,7 +68,7 @@ struct HeadPairs {
           _mm256_cmpeq_epi8(lanes, _mm256_setzero_si256())));
 #endif
       for (; bits; bits &= bits - 1) {
-        auto at = pos + std::countr_zero(bits);
+        auto at = pos + base::countr_zero(bits);
         if (confirm(at)) return at;
       }
     }
@@ -94,7 +95,7 @@ struct ByteHeads {
   static bool any(const Bits& instructions, Test test) {
     for (int k = 0; k < 4; ++k)
       for (auto w = instructions.words[k]; w; w &= w - 1)
-        if (test(k * 64 + std::countr_zero(w))) return true;
+        if (test(k * 64 + base::countr_zero(w))) return true;
     return false;
   }
 
@@ -107,12 +108,12 @@ struct ByteHeads {
   // constrain the next byte, even when other paths consume it.
   static Bits closure(const Program& p, Bits seeds) {
     Bits visited, result;
-    std::uint8_t queue[limit];
+    uint8_t queue[limit];
     int used = 0;
     auto add = [&](int pc) {
       if (visited.has(pc)) return;
       visited.set(pc);
-      queue[used++] = static_cast<std::uint8_t>(pc);
+      queue[used++] = static_cast<uint8_t>(pc);
     };
     any(seeds, [&](int pc) {
       add(pc);
@@ -137,7 +138,7 @@ struct ByteHeads {
     Bits frontier;
     frontier.set(pc);
     unsigned width = 0;
-    for (auto column : {&first, &second}) {
+    for (auto column : base::Array{&first, &second}) {
       auto bytes = closure(p, frontier);
       if (bytes.has(0)) break;
       frontier = {};
@@ -198,7 +199,7 @@ struct ByteHeads {
         if (branches > 8) {
           for (auto bits : p.sets[p.code[pc].a].words)
             if (bits) {
-              auto& group = groups[std::countr_zero(bits) & 31];
+              auto& group = groups[base::countr_zero(bits) & 31];
               if (!group) group = 1 + (bucket++ % 8);
               branch = group - 1;
               break;
@@ -219,7 +220,7 @@ struct ByteHeads {
           for (int k = 0; k < 4; ++k)
             for (auto w = set.words[k]; w; w &= w - 1) {
               if (++count > 8) return true;
-              pairs.add(branch, col, k * 64 + std::countr_zero(w));
+              pairs.add(branch, col, k * 64 + base::countr_zero(w));
             }
         }
         return false;

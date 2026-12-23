@@ -1,6 +1,5 @@
 #pragma once
-#include <cstring>
-
+#include "../base/util.hh"
 #include "scan.hh"
 
 namespace rexc::detail {
@@ -9,7 +8,7 @@ namespace rexc::detail {
 // select necessary conditions. It never decides whether a string matches.
 alignas(32) inline constexpr auto letter_ranks = [] {
   constexpr View order = "zqxjkvbpgyfwmucldrhsnioate";
-  std::array<unsigned char, 26> ranks{};
+  base::Array<unsigned char, 26> ranks{};
   for (unsigned i = 0; i < order.size(); ++i) ranks[order[i] - 'a'] = i;
   return ranks;
 }();
@@ -27,20 +26,19 @@ inline size_t periodic_prefix(View s, size_t start, size_t last, View needle) {
   // Align the vector loads for long scans. Check the omitted starts
   // with the first pair, including candidates at the seam.
   if (last - start >= 256) {
-    auto misalignment =
-        reinterpret_cast<std::uintptr_t>(s.data() + start + 3) & 31;
+    auto misalignment = reinterpret_cast<uintptr_t>(s.data() + start + 3) & 31;
     auto stop = start + ((32 - misalignment) & 31);
     for (; start < stop; ++start)
       if (s[start] == needle[0] && s[start + 1] == needle[1]) return start;
   }
 #endif
-  std::uint32_t a, b;
-  std::memcpy(&a, needle.data(), 4);
-  std::memcpy(&b, needle.data() + 1, 4);
+  uint32_t a, b;
+  __builtin_memcpy(&a, needle.data(), 4);
+  __builtin_memcpy(&b, needle.data() + 1, 4);
 #ifdef REXC_DETAIL_AVX2
   // Both rotations agree on every bit selected by the invariant mask.
   // Test four vectors before reducing. Exact verification follows.
-  if (std::popcount(a ^ b) <= 16) {
+  if (base::popcount(a ^ b) <= 16) {
     auto invariant = _mm256_set1_epi32(int(~(a ^ b)));
     auto want = _mm256_set1_epi32(int(a & b));
     auto candidate = [&](const char* p) {
@@ -68,8 +66,8 @@ inline size_t periodic_prefix(View s, size_t start, size_t last, View needle) {
     if (_mm256_movemask_epi8(_mm256_or_si256(either(p), either(p + 32)))) break;
 #else
     auto either = [&](const char* q) {
-      auto x = vreinterpretq_u32_u8(
-          vld1q_u8(reinterpret_cast<const std::uint8_t*>(q)));
+      auto x =
+          vreinterpretq_u32_u8(vld1q_u8(reinterpret_cast<const uint8_t*>(q)));
       return vorrq_u32(vceqq_u32(x, vdupq_n_u32(a)),
                        vceqq_u32(x, vdupq_n_u32(b)));
     };
@@ -102,10 +100,10 @@ struct Filter {
   constexpr void add_range(int lo, int hi, size_t pos, size_t count) {
     if (byte < 0 || hi <= lo || pos > 255 || !count) return;
     if (run && pos == run_offset + size_t(run) && lo == low && hi - lo == span)
-      run = std::min<size_t>(8, run + count);
+      run = base::min<size_t>(8, run + count);
     else if (run < 2) {
       run_offset = pos;
-      run = std::min<size_t>(8, count);
+      run = base::min<size_t>(8, count);
       low = lo;
       span = hi - lo;
     }
@@ -122,7 +120,7 @@ struct Filter {
     auto n = v.size() - Gap;
     size_t i = 0;
     auto k = _mm256_set1_epi8(a);
-    while (i < n && (std::uintptr_t(p + i) & 31)) {
+    while (i < n && (uintptr_t(p + i) & 31)) {
       if (p[i] == a && p[i + Gap] == b) return i;
       ++i;
     }
@@ -145,7 +143,7 @@ struct Filter {
       if constexpr (!Gap) break;
       // Sample one vector for density. The combined mask can make
       // scattered hits in a sparse block look like a cluster.
-      if (std::popcount(unsigned(_mm256_movemask_epi8(v0))) > 4) break;
+      if (base::popcount(unsigned(_mm256_movemask_epi8(v0))) > 4) break;
       // Only a surviving block needs the shifted loads. The Gap bytes
       // reserved above cover the last load.
       auto pair = [&](int j, __m256i first) {
@@ -194,7 +192,7 @@ struct Filter {
                                   _mm256_setzero_si256());
       unsigned bits = _mm256_movemask_epi8(ok);
       for (unsigned j = 0; j < run; ++j) candidates &= bits >> j;
-      if (candidates) return start + std::countr_zero(candidates);
+      if (candidates) return start + base::countr_zero(candidates);
     }
     return start;
   }
@@ -260,7 +258,7 @@ struct Filter {
   constexpr size_t next(View s, size_t start, size_t last) const {
     if (byte < 0 || start > last) return start;
 #if defined(REXC_DETAIL_AVX2)
-    if (!std::is_constant_evaluated() && run >= 2 && last - start >= 32) {
+    if (!__builtin_is_constant_evaluated() && run >= 2 && last - start >= 32) {
       // Sparse inputs should pay only for the library byte search.
       // Start the range filter at the first possible window.
       auto pos = s.substr(0, last + offset + 1).find(char(byte), start + offset);
@@ -272,30 +270,30 @@ struct Filter {
     }
 #endif
     if (fold) {
-      if (std::is_constant_evaluated()) return start;
+      if (__builtin_is_constant_evaluated()) return start;
       auto hit = scan_pair<false, true>(s, start + offset, last + offset, byte,
                                         second, gap);
       return hit == View::npos ? hit : hit - offset;
     }
     // Two alternatives at one position use OR instead of two constraints.
     if (second >= 0 && !gap) {
-      if (std::is_constant_evaluated()) return start;
+      if (__builtin_is_constant_evaluated()) return start;
       auto hit = scan_pair<true>(s, start + offset, last + offset, byte, second);
       return hit == View::npos ? hit : hit - offset;
     }
-    if (!std::is_constant_evaluated() && second >= 0 && last - start >= 32) {
+    if (!__builtin_is_constant_evaluated() && second >= 0 &&
+        last - start >= 32) {
 #ifdef REXC_DETAIL_NEON
       // Check the nearest candidates before setting up a wide scan.
       if (gap == 2 && middle >= 0) {
-        auto ptr =
-            reinterpret_cast<const std::uint8_t*>(s.data() + start + offset);
+        auto ptr = reinterpret_cast<const uint8_t*>(s.data() + start + offset);
         auto x = vceqq_u8(vld1q_u8(ptr), vdupq_n_u8(byte));
         auto y = vceqq_u8(vld1q_u8(ptr + 1), vdupq_n_u8(middle));
         auto z = vceqq_u8(vld1q_u8(ptr + 2), vdupq_n_u8(second));
         auto hits = vandq_u8(vandq_u8(x, y), z);
         auto bits = vget_lane_u64(
             vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(hits), 4)), 0);
-        if (bits) return start + std::countr_zero(bits) / 4;
+        if (bits) return start + base::countr_zero(bits) / 4;
         start += 16;
       }
 #endif

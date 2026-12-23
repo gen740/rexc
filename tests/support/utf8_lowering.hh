@@ -1,6 +1,9 @@
 #pragma once
 #include <rexc/bytes.hh>
 #include <rexc/detail/compiler/lower_static.hh>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 // Exercise UTF-8 lowering in isolation, bypassing the Unicode planner and
 // its scalar fallback so invalid expansions cannot pass unnoticed.

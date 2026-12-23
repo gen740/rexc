@@ -1,7 +1,5 @@
 #pragma once
-#include <cstring>
-#include <memory>
-
+#include "../base/storage.hh"
 #include "../engine/run.hh"
 #include "scan_keys.hh"
 
@@ -24,19 +22,22 @@ class Dictionary {
   unsigned char anchor = 0;
   int single_lead = -1;
   int root[256]{};
-  std::vector<std::uint16_t> pairs;
+  // All byte pairs have a fixed index. Value-initialize the table once
+  // without maintaining a vector length while clearing the 64K cells.
+  using PairTable = base::Array<uint16_t, 256 * 256>;
+  base::Box<PairTable> pairs;
 
   int fast_pair(unsigned char a, unsigned char b) const {
-    return pairs[(unsigned(a) << 8) | b];
+    return (*pairs)[(unsigned(a) << 8) | b];
   }
 
-  std::vector<State> nodes{State{}};
+  base::Vec<State> nodes{1};
 
   // Small maximum depth bounds the cost of restarting at each
   // candidate. In that case use dense rows near the root in place
   // of failure links and skip windows containing absent bytes.
-  std::vector<int> dense;
-  std::unique_ptr<int[]> first_pair;
+  base::Vec<int> dense;
+  base::Box<int[]> first_pair;
   unsigned char columns[256]{};
   size_t minimum = View::npos, maximum = 0;
   bool alphabet[256]{};
@@ -45,13 +46,13 @@ class Dictionary {
 
   // A run inside the alphabet's bounding interval is necessary. Skip
   // windows containing separators before consulting individual trie rows.
-  std::uint64_t starts(const unsigned char* data) const {
+  uint64_t starts(const unsigned char* data) const {
     auto in = [&](int at) {
       auto d = vsubq_u8(vld1q_u8(data + at), vdupq_n_u8(low));
       return vcleq_u8(d, vdupq_n_u8(high - low));
     };
-    std::uint64_t runs = ByteMask::pack(in(0), in(16));
-    runs |= std::uint64_t(ByteMask::pack(in(32), in(48))) << 32;
+    uint64_t runs = ByteMask::pack(in(0), in(16));
+    runs |= uint64_t(ByteMask::pack(in(32), in(48))) << 32;
     runs &= runs >> 1;
     runs &= runs >> 2;
     runs &= runs >> 4;
@@ -106,13 +107,13 @@ class Dictionary {
   Bits endings;
 
   struct Prefix {
-    std::uint32_t key = 0;
+    uint32_t key = 0;
     int node = 0;
   };
 
   void insert(View literal, int priority, Prefix* cache, unsigned shift) {
-    minimum = std::min(minimum, literal.size());
-    maximum = std::max(maximum, literal.size());
+    minimum = base::min(minimum, literal.size());
+    maximum = base::max(maximum, literal.size());
     if (literal.size() < 2)
       keys.count = PairKeys::capacity + 1;
     else
@@ -122,8 +123,8 @@ class Dictionary {
     // Collisions replace the entry and never change trie priority.
     Prefix* slot = nullptr;
     if (cache && literal.size() >= 4) {
-      std::uint32_t key;
-      std::memcpy(&key, literal.data(), sizeof(key));
+      uint32_t key;
+      __builtin_memcpy(&key, literal.data(), sizeof(key));
       slot = cache + ((key * 2654435761u) >> shift);
       if (slot->key == key && slot->node) {
         q = slot->node;
@@ -187,7 +188,7 @@ class Dictionary {
   }
 
   void link() {
-    std::vector<int> queue{0};
+    base::Vec<int> queue(1);
     queue.reserve(nodes.size());
     for (size_t i = 0; i < queue.size(); ++i) {
       int p = queue[i];
@@ -240,37 +241,37 @@ class Dictionary {
         pattern.find('|') == View::npos)
       return false;
     if (pattern.size() < 256 &&
-        std::count(pattern.begin(), pattern.end(), '|') < 8)
+        base::count(pattern.begin(), pattern.end(), '|') < 8)
       return false;
     return true;
   }
 
-  static std::unique_ptr<Dictionary> parse(View pattern) {
+  static base::Box<Dictionary> parse(View pattern) {
     if (!candidate(pattern)) return {};
     // Validate and insert in one pass. Do not allocate a trie until
     // the first alternative has passed the literal syntax checks.
-    std::unique_ptr<Dictionary> result;
+    base::Box<Dictionary> result;
     View common;
     // Track only two folded fingerprints. There is no need for
     // a second SIMD lookup table while inserting the alternatives.
     unsigned first = 0, second = 0;
     bool distinct = false;
     int rank = 0;
-    std::unique_ptr<Prefix[]> cache;
+    base::Box<Prefix[]> cache;
     unsigned shift =
-        32 - std::clamp(int(std::bit_width(pattern.size())) - 5, 8, 16);
+        32 - base::clamp(int(base::bit_width(pattern.size())) - 5, 8, 16);
     auto append = [&](View part) {
       if (!rank++) {
-        result = std::make_unique<Dictionary>();
+        result = base::make_box<Dictionary>();
         if (pattern.size() >= 16384)
-          cache = std::make_unique<Prefix[]>(1u << (32 - shift));
-        result->nodes.reserve(std::min<size_t>(pattern.size() / 2, 512 * 1024));
+          cache = base::make_box<Prefix[]>(1u << (32 - shift));
+        result->nodes.reserve(base::min<size_t>(pattern.size() / 2, 512 * 1024));
       }
       if (rank == 1)
         common = part.substr(0, 8);
       else if (common.size() >= 4) {
         size_t n = 0;
-        while (n < std::min(common.size(), part.size()) &&
+        while (n < base::min(common.size(), part.size()) &&
                (common[n] | 32) == (part[n] | 32))
           ++n;
         common = common.substr(0, n);
@@ -307,7 +308,7 @@ class Dictionary {
       // A short uniform dictionary needs no failure links. Restarting
       // after a rejected candidate costs at most 32 trie transitions.
       if (result->single_lead >= 0 && result->minimum == result->maximum &&
-          result->maximum <= std::size(result->prefix) &&
+          result->maximum <= base::size(result->prefix) &&
           result->nodes.size() < 1024) {
         result->prepare_uniform(child);
         return result;
@@ -364,12 +365,12 @@ class Dictionary {
       constexpr size_t cells = 256 * 256;
       if (result->minimum < 5 &&
           result->nodes.size() * sizeof(State) >= 4 * cells * sizeof(int)) {
-        result->first_pair = std::make_unique<int[]>(cells);
+        result->first_pair = base::make_box<int[]>(cells);
         for (unsigned c = 0; c < 256; ++c) {
           int first = result->root[c];
           if (!first) continue;
           auto row = result->first_pair.get() + c * 256;
-          if (result->nodes[first].accepted) std::fill_n(row, 256, -1);
+          if (result->nodes[first].accepted) base::fill_n(row, 256, -1);
           for (int i = result->nodes[first].child; i;
                i = result->nodes[i].sibling) {
             auto& node = result->nodes[i];
@@ -384,13 +385,13 @@ class Dictionary {
     // the first two transitions together when the prefix LUT saturates.
     if ((!result->keys.active() || result->keys.count >= 16) &&
         result->nodes.size() < 1024 &&
-        std::none_of(result->nodes.begin(), result->nodes.end(),
-                     [](auto& n) { return n.depth == 1 && n.priority; })) {
-      result->pairs.resize(65536);
+        base::none_of(result->nodes.begin(), result->nodes.end(),
+                      [](auto& n) { return n.depth == 1 && n.priority; })) {
+      result->pairs = base::make_box<PairTable>();
       for (unsigned a = 0; a < 256; ++a)
         if (auto q = result->root[a])
           for (auto i = result->nodes[q].child; i; i = result->nodes[i].sibling)
-            result->pairs[(a << 8) | result->nodes[i].byte] = std::uint16_t(i);
+            (*result->pairs)[(a << 8) | result->nodes[i].byte] = uint16_t(i);
     }
     return result;
   }
@@ -434,7 +435,7 @@ class Dictionary {
           while (text.size() - pos >= block) {
             auto candidates = starts(data + pos);
             if (candidates) {
-              pos += std::countr_zero(candidates);
+              pos += base::countr_zero(candidates);
               break;
             }
             pos += block - required + 1;
@@ -487,7 +488,7 @@ class Dictionary {
   }
 
   Capture run(View text, Mode mode, size_t pos) const {
-    if (!pairs.empty() && mode == Mode::search) return paired(text, pos);
+    if (pairs && mode == Mode::search) return paired(text, pos);
     if (!dense.empty() && mode == Mode::search)
       return minimum >= 5 && text.size() / 2 >= minimum
                  ? indexed<true>(text, pos)

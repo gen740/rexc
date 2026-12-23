@@ -1,4 +1,5 @@
 #pragma once
+#include "../base/util.hh"
 #include "tagged_loops.hh"
 #include "threads.hh"
 
@@ -99,14 +100,14 @@ struct StaticLoop {
       else
         return Graph.code.size();
     }();
-    std::array<size_t, ThreadMachine::storage_words(Graph.code.size(), lanes,
-                                                    Graph.names.size() * 2)>
+    base::Array<size_t, ThreadMachine::storage_words(Graph.code.size(), lanes,
+                                                     Graph.names.size() * 2)>
         scratch;
     bool attempted = false;
     ThreadMachine::threads(Graph, s, mode, pos, out, scratch,
                            Trial<Cursor>{cursor, &attempted});
     if (!attempted || out[0]) return true;
-    std::fill_n(out, Graph.names.size(), Capture{});
+    base::fill_n(out, Graph.names.size(), Capture{});
     return false;
   }
 };

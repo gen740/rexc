@@ -1,4 +1,5 @@
 #pragma once
+#include "../base/util.hh"
 #include "../engine/tagged_loops.hh"
 #include "../scan/scan_literal.hh"
 #include "scalar_graph.hh"
@@ -102,7 +103,7 @@ struct StaticSequence {
         if (x[j].lo != y[j].lo || x[j].hi != y[j].hi) return false;
       return true;
     };
-    while (pc && count < std::size(runs)) {
+    while (pc && count < base::size(runs)) {
       auto n = g.code[pc];
       if (n.op == Op::save) {
         if (exact && optional == View::npos)
@@ -162,12 +163,12 @@ struct StaticSequence {
     // alternatives entered through saves and zero-width assertions.
     if (!count && g.code.size() <= 64 && !begin) {
       auto heads =
-          detail::TaggedLoops::closure(g, std::uint64_t{1} << g.entry, false);
+          detail::TaggedLoops::closure(g, uint64_t{1} << g.entry, false);
       if (!(heads & 1)) {
         detail::Bits first;
         for (size_t i = 1; i < g.code.size(); ++i) {
           auto n = g.code[i];
-          if (!(heads & (std::uint64_t{1} << i)) || n.op != Op::byte) continue;
+          if (!(heads & (uint64_t{1} << i)) || n.op != Op::byte) continue;
           auto spans = g.intervals(n.a);
           if (spans.empty()) continue;
           if (spans.back().hi >= 128) return;
@@ -225,10 +226,10 @@ struct StaticSequence {
       filter.second |= 32;
     }
     if (count && !width) {
-      pivot = separated ? std::min(optional, count) - 1 : 0;
+      pivot = separated ? base::min(optional, count) - 1 : 0;
       auto weight = [&](size_t i) {
         auto& b = g.ascii[runs[i].set];
-        return std::popcount(b.words[0]) + std::popcount(b.words[1]);
+        return base::popcount(b.words[0]) + base::popcount(b.words[1]);
       };
       if (runs[pivot].min == 1 && weight(0) < weight(pivot) &&
           (runs[0].max == 1 || g.intervals(runs[0].set).size() <= 8))
@@ -302,7 +303,7 @@ struct StaticSequence {
     for (; s.size() - i >= 32; i += 27) {
       auto mask = window.candidates(s.data() + i, pivot != 0, r.min >= 2);
       for (; mask; mask &= mask - 1) {
-        size_t at = i + std::countr_zero(mask), next = at;
+        size_t at = i + base::countr_zero(mask), next = at;
         if (!g.accepts(r.set, utf8::impl::read(s, next))) continue;
         if (r.min >= 2 && !g.accepts(r.set, utf8::impl::read(s, next))) continue;
         auto hit = rewind(g, s, start, at);

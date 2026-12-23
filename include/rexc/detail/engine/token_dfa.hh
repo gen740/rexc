@@ -1,7 +1,6 @@
 #pragma once
-#include <atomic>
-#include <memory>
-
+#include "../base/atomic.hh"
+#include "../base/storage.hh"
 #include "run.hh"
 
 namespace rexc::detail {
@@ -10,21 +9,21 @@ namespace rexc::detail {
 // the number of the winning branch. Keep higher priority threads alive
 // after acceptance. A later accept in that frontier replaces the span.
 struct TokenDfa {
-  using Id = std::uint16_t;
+  using Id = uint16_t;
 
   struct Edge {
     Id dest, group;
     unsigned row;
   };
 
-  std::unique_ptr<Edge[]> edges;
-  std::array<unsigned char, 256> classes{};
+  base::Box<Edge[]> edges;
+  base::Array<unsigned char, 256> classes{};
   int width = 0;
   Id start[2]{};
   bool ascii = false;
 
   struct State {
-    std::vector<Id> pcs;
+    base::Vec<Id> pcs;
     bool left = false;
     bool operator==(const State&) const = default;
   };
@@ -33,20 +32,20 @@ struct TokenDfa {
   // builder touches the frontier and scratch memory. Readers can use
   // any published row without acquiring the builder lock.
   struct Cache {
-    std::atomic_flag busy = ATOMIC_FLAG_INIT;
-    std::atomic<bool> ready[512]{};
-    std::vector<State> states{1};
+    base::Flag busy{};
+    base::Atomic<bool> ready[512]{};
+    base::Vec<State> states{1};
     Id index[1024]{};
-    std::vector<int> seen, bytes, todo;
-    std::vector<bool> roots;
-    std::vector<Bits> accepted;
-    std::vector<State> targets;
+    base::Vec<int> seen, bytes, todo;
+    base::Vec<bool> roots;
+    base::Vec<Bits> accepted;
+    base::Vec<State> targets;
     bool boundary = false;
     int generation = 0;
     bool saturated = false;
   };
 
-  std::unique_ptr<Cache> cache;
+  base::Box<Cache> cache;
 
   Id intern(const State& q) const {
     auto& states = cache->states;
@@ -64,13 +63,13 @@ struct TokenDfa {
     return index[k] = Id(states.size() - 1);
   }
 
-  bool build(const Program& p, const std::vector<Bits>& sets,
+  bool build(const Program& p, const base::Vec<Bits>& sets,
              bool ascii_only = false) {
     if (p.names.size() <= inline_slots || p.code.size() > 4096 ||
         p.code[p.entry].op != Op::alt)
       return false;
     ascii = ascii_only;
-    cache = std::make_unique<Cache>();
+    cache = base::make_box<Cache>();
     auto& todo = cache->todo;
     todo.push_back(p.entry);
     auto& roots = cache->roots;
@@ -92,16 +91,17 @@ struct TokenDfa {
       if (n.op == Op::save && !roots[i] && (!(n.a & 1) || n.b)) return false;
       if (n.op == Op::begin || n.op == Op::end) return false;
     }
-    bool boundary = std::any_of(p.code.begin(), p.code.end(),
-                                [](Node n) { return n.op == Op::boundary; });
+    bool boundary = base::any_of(p.code.begin(), p.code.end(),
+                                 [](Node n) { return n.op == Op::boundary; });
     int alphabet = ascii ? 128 : 256;
     int cols = partition_bytes(classes, sets, alphabet, boundary, 128);
     if (!cols) return false;
     int reps[128];
     for (int c = 0; c < alphabet; ++c) reps[classes[c]] = c;
     width = cols + 1;  // final column is EOF
-    start[0] = intern({{Id(p.entry)}, false});
-    start[1] = boundary ? intern({{Id(p.entry)}, true}) : start[0];
+    start[0] = intern({base::Vec<Id>::one(Id(p.entry)), false});
+    start[1] =
+        boundary ? intern({base::Vec<Id>::one(Id(p.entry)), true}) : start[0];
     // Index accepted columns once per predicate. Most lexer states
     // have only a few outgoing transitions, even in large alphabets.
     auto& accepted = cache->accepted;
@@ -116,7 +116,7 @@ struct TokenDfa {
     cache->boundary = boundary;
     cache->seen.resize(p.code.size());
     cache->states.reserve(512);
-    edges = std::make_unique_for_overwrite<Edge[]>(512 * width);
+    edges = base::uninitialized<Edge[]>(512 * width);
     // For nonempty tokens the first row has no acceptance to validate.
     // Publish it on demand through the same lock as all other rows.
     if (p.min_bytes) return true;
@@ -125,15 +125,15 @@ struct TokenDfa {
 
   [[gnu::noinline]] bool fill(const Program& p, Id id) const {
     auto& c = *cache;
-    if (c.busy.test_and_set(std::memory_order_acquire)) return false;
+    if (c.busy.test_and_set(base::acquire)) return false;
 
     struct Unlock {
-      std::atomic_flag& busy;
+      base::Flag& busy;
 
-      ~Unlock() { busy.clear(std::memory_order_release); }
+      ~Unlock() { busy.clear(base::release); }
     } unlock{c.busy};
 
-    if (c.ready[id].load(std::memory_order_relaxed)) return true;
+    if (c.ready[id].load(base::relaxed)) return true;
     if (c.saturated) return false;
     auto& states = c.states;
     auto& bytes = c.bytes;
@@ -147,11 +147,13 @@ struct TokenDfa {
     int cols = width - 1;
     for (auto& target : targets) target.pcs.clear();
     edges[id * width + cols] = {};
-    for (bool right : {false, true}) {
+    for (bool right : base::Array{false, true}) {
       if (right && !boundary) break;
       ++generation;
       bytes.clear();
-      todo.assign(states[id].pcs.rbegin(), states[id].pcs.rend());
+      todo.clear();
+      for (size_t j = states[id].pcs.size(); j; --j)
+        todo.push_back(states[id].pcs[j - 1]);
       Id accept = 0;
       while (!todo.empty()) {
         int pc = todo.back();
@@ -184,7 +186,7 @@ struct TokenDfa {
         auto bits = accepted[n.a];
         for (int w = 0; w < 2; ++w)
           for (auto mask = bits.words[w]; mask; mask &= mask - 1) {
-            auto& t = targets[w * 64 + std::countr_zero(mask)];
+            auto& t = targets[w * 64 + base::countr_zero(mask)];
             if (t.left == right) t.pcs.push_back(Id(n.b));
           }
       }
@@ -201,7 +203,7 @@ struct TokenDfa {
       }
     }
 
-    c.ready[id].store(true, std::memory_order_release);
+    c.ready[id].store(true, base::release);
     return true;
   }
 
@@ -224,8 +226,7 @@ struct TokenDfa {
           if (ascii && c >= 128) return false;
           col = classes[c];
         }
-        if (!cache->ready[id].load(std::memory_order_acquire) && !fill(p, id))
-          return false;
+        if (!cache->ready[id].load(base::acquire) && !fill(p, id)) return false;
         auto e = edges[row + col];
         if (e.group) {
           end = i;

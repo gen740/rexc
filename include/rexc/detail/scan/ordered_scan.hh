@@ -1,4 +1,5 @@
 #pragma once
+#include "../base/storage.hh"
 #include "../engine/run.hh"
 #include "scan_class.hh"
 
@@ -13,7 +14,7 @@ struct OrderedScan {
     bool empty = false, loop = false;
   };
 
-  std::vector<First> first;
+  base::Vec<First> first;
   ClassRun rejected;
   bool anchored = false, skip_run = false;
   bool word_start = false, leading_run = false;
@@ -104,7 +105,7 @@ struct OrderedScan {
     const auto& entry = first[p.entry].bytes;
     for (unsigned i = 0; i < 4; ++i) {
       auto a = entry.words[i];
-      auto b = n.op == Op::byte ? first[n.b].bytes.words[i] : ~std::uint64_t{};
+      auto b = n.op == Op::byte ? first[n.b].bytes.words[i] : ~uint64_t{};
       for (unsigned j = 0; j < 64; ++j)
         starts[64 * i + j] |= ((a >> j) & 1) | (((b >> j) & 1) << 1);
     }
@@ -149,7 +150,7 @@ struct OrderedScan {
     return starts[c] & 64;
   }
 
-  template <bool Ascii, bool Tagged = true, class Seek = std::nullptr_t>
+  template <bool Ascii, bool Tagged = true, class Seek = decltype(nullptr)>
   bool search(const Program& p, View s, size_t start, Capture* out,
               Seek seek = nullptr) const {
     if (start > s.size() || s.size() - start < p.min_bytes ||
@@ -165,10 +166,10 @@ struct OrderedScan {
     size_t regs[2 * Names::compact];
     const size_t last = anchored ? 0 : s.size() - p.min_bytes;
     size_t budget =
-        128 + std::min((View::npos - 128) / 32, s.size() - start) * 32;
+        128 + base::min((View::npos - 128) / 32, s.size() - start) * 32;
     auto get = [&](size_t i) { return static_cast<unsigned char>(s[i]); };
     for (; start <= last; ++start) {
-      if constexpr (!std::is_same_v<Seek, std::nullptr_t>) {
+      if constexpr (!base::is_same_v<Seek, decltype(nullptr)>) {
         start = seek(start);
         if (start > last) return true;
       }
@@ -206,9 +207,9 @@ struct OrderedScan {
       }
       size_t top = 0, i = start;
       int pc = p.entry;
-      if constexpr (Tagged) std::fill_n(regs, 2 * p.names.size(), View::npos);
+      if constexpr (Tagged) base::fill_n(regs, 2 * p.names.size(), View::npos);
       for (;;) {
-        if (!budget-- || top == std::size(stack)) return false;
+        if (!budget-- || top == base::size(stack)) return false;
         auto n = p.code[pc];
         switch (n.op) {
           case Op::accept:
@@ -269,7 +270,7 @@ struct OrderedScan {
               return first[j].empty ||
                      (i < s.size() && first[j].bytes.has(get(i)));
             };
-            if (n.op == Op::lazy) std::swap(n.a, n.b);
+            if (n.op == Op::lazy) base::swap(n.a, n.b);
             if (viable(n.a)) {
               if (viable(n.b)) stack[top++] = {n.b, i};
               pc = n.a;

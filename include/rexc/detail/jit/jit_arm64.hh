@@ -1,13 +1,11 @@
 #pragma once
-#include <algorithm>
-#include <cstring>
-
+#include "../base/util.hh"
 #include "../engine/direct.hh"
 #include "jit_code.hh"
 
 namespace rexc::detail::arm64 {
 
-using Word = std::uint32_t;
+using Word = uint32_t;
 
 // Templates use x0 for the input, x1 for its length and x2/x3/x4 as scratch.
 // Branch immediates are patched after the labels have been bound.
@@ -27,13 +25,13 @@ struct Emitter {
   static constexpr size_t capacity = Bytes / sizeof(Word);
 
   struct Patch {
-    std::uint16_t at, target;
+    uint16_t at, target;
   };
 
   Word* dst;
   static_assert(capacity > 0 && capacity <= UINT16_MAX);
   size_t used = 0, count = 0, bound = 0;
-  std::uint16_t labels[514];
+  uint16_t labels[514];
   Patch patches[capacity];
 
   explicit Emitter(void* mem) : dst(static_cast<Word*>(mem)) {}
@@ -50,19 +48,19 @@ struct Emitter {
   }
 
   void branch(Word opcode, size_t target) {
-    if (used >= capacity || target >= std::size(labels) ||
-        count >= std::size(patches)) {
+    if (used >= capacity || target >= base::size(labels) ||
+        count >= base::size(patches)) {
       used = capacity;
       return;
     }
-    patches[count++] = {static_cast<std::uint16_t>(used),
-                        static_cast<std::uint16_t>(target)};
+    patches[count++] = {static_cast<uint16_t>(used),
+                        static_cast<uint16_t>(target)};
     put(opcode);
   }
 
   size_t finish(size_t done) {
-    if (done > std::size(labels) - 2 || done != bound || used >= capacity ||
-        count > std::size(patches))
+    if (done > base::size(labels) - 2 || done != bound || used >= capacity ||
+        count > base::size(patches))
       return 0;
     labels[done + 1] = used;
     block(success);
@@ -88,7 +86,7 @@ struct Emitter {
   // access, and the last chunk is never rounded up to a wider load.
   void literal(const Direct& plan, unsigned pos, unsigned width) {
     if (pos > 255 || (width != 2 && width != 4 && width != 8) ||
-        pos > std::size(plan.ranges) || width > std::size(plan.ranges) - pos) {
+        pos > base::size(plan.ranges) || width > base::size(plan.ranges) - pos) {
       used = capacity;
       return;
     }
@@ -130,7 +128,7 @@ struct Emitter {
 
   // Noncontiguous sets select one 64-bit word by the high two bits.
   // The variable shift uses the low six bits of the input byte.
-  std::uint16_t predicate(unsigned pos, Bits set) {
+  uint16_t predicate(unsigned pos, Bits set) {
     put(byte_check[0] | (pos << 10));
     Starts pair(set);
     if (pair.a >= 0 && (pair.b < 0 || (pair.a ^ pair.b) == 32)) {
@@ -146,7 +144,7 @@ struct Emitter {
     put(0x9ac22463);        // lsr x3,x3,x2
     put(0xf240007f);        // tst x3,#1
     branch(0x54000000, 0);  // b.eq
-    return static_cast<std::uint16_t>(ref);
+    return static_cast<uint16_t>(ref);
   }
 
   void bind_table(size_t at, size_t byte) {
@@ -155,7 +153,7 @@ struct Emitter {
   }
 
   size_t fixed(const Direct& plan) {
-    if (plan.length > std::size(plan.ranges) || plan.length > 4095 ||
+    if (plan.length > base::size(plan.ranges) || plan.length > 4095 ||
         (plan.run && plan.length > 1))
       return 0;
     if (plan.run) return repeated(plan);
@@ -190,14 +188,14 @@ struct Emitter {
   size_t dfa(const Program& p) {
     size_t done = p.rows.size();
     unsigned ends[256]{};
-    if (done > std::size(labels) - 2 || !native_rows(p, ends)) return 0;
+    if (done > base::size(labels) - 2 || !native_rows(p, ends)) return 0;
     for (size_t i = 0; i < done; ++i) {
       if (used >= capacity) return 0;
       labels[i] = used;
       ++bound;
       auto first = p.edges.data() + i * p.width;
-      if (std::all_of(first, first + p.width,
-                      [&](auto dst) { return dst == i; })) {
+      if (base::all_of(first, first + p.width,
+                       [&](auto dst) { return dst == i; })) {
         branch(jump, done + p.rows[i].accept);
         continue;
       }
@@ -231,9 +229,9 @@ struct LoopEmitter : KernelCode {
       return;
     }
     Word v;
-    std::memcpy(&v, data() + at, 4);
+    __builtin_memcpy(&v, data() + at, 4);
     v |= delta << 5;
-    std::memcpy(data() + at, &v, 4);
+    __builtin_memcpy(data() + at, &v, 4);
   }
 
   size_t end_check() {
@@ -412,7 +410,7 @@ struct LoopEmitter : KernelCode {
       word(0x8b050045);  // add x5,x2,x5
       word(0x394000a5 | (table << 18));
     }
-    word(0x710000bf | (unsigned(std::max(literal, 0)) << 10));
+    word(0x710000bf | (unsigned(base::max(literal, 0)) << 10));
     return literal < 0 ? equal : different;
   }
 

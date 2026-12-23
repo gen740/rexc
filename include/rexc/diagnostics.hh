@@ -1,7 +1,5 @@
 #pragma once
-#include <string>
-#include <string_view>
-
+#include "detail/base/storage.hh"
 #include "dynamic.hh"
 
 namespace rexc::diagnostics {
@@ -9,13 +7,13 @@ namespace rexc::diagnostics {
 // Descriptive labels, not a serialization format. These are the byte
 // dispatcher's entry points, before any subject-dependent decisions.
 struct BytePlan {
-  std::string_view scan, filter, contains, find_all;
+  rexc::View scan, filter, contains, find_all;
 };
 
 template <class M>
 struct SearchTrace {
   M match;
-  std::string path;
+  base::Text path;
 };
 
 }  // namespace rexc::diagnostics
@@ -23,36 +21,37 @@ struct SearchTrace {
 namespace rexc::detail {
 
 struct Diagnostics {
-  static std::size_t bytes(const bytes::Regex& re) { return re.code_size(); }
+  static size_t bytes(const bytes::Regex& re) { return re.code_size(); }
 
-  static std::size_t bytes(const unicode::Regex& re) {
+  static size_t bytes(const unicode::Regex& re) {
     return re.plan->byte_plan ? bytes(*re.plan->byte_plan) : 0;
   }
 
-  static constexpr std::string_view name(ScanKind kind) {
-    constexpr std::string_view labels[]{
+  static constexpr rexc::View name(ScanKind kind) {
+    constexpr rexc::View labels[]{
         "general",         "plain",         "pair",       "triple",
         "frequent triple", "folded triple", "byte class", "counted",
         "optional run",    "run",           "choices",    "keyed",
         "ending",          "context",       "fixed tail", "masked",
         "fields",          "edge"};
-    static_assert(std::size(labels) == size_t(ScanKind::edge) + 1);
+    static_assert(base::size(labels) == size_t(ScanKind::edge) + 1);
     return labels[size_t(kind)];
   }
 
   static diagnostics::BytePlan plan(const bytes::Regex& re) {
-    constexpr std::string_view probes[]{
+    constexpr rexc::View probes[]{
         "simple",  "direct",  "sparse column", "separator",
         "branch",  "ordered", "dictionary",    "literal",
         "whole",   "chain",   "one pass",      "lines",
         "end run", "window",  "choice",        "general"};
-    constexpr std::string_view starts[]{
+    constexpr rexc::View starts[]{
         "normal",     "fixed boundary", "suffix",      "short pair",
         "dictionary", "short literal",  "short class", "short context",
         "short tail", "leading run",    "required",    "branch",
         "fixed",      "compact",        "whole"};
-    static_assert(std::size(probes) == size_t(EntryPlan::Probe::general) + 1);
-    static_assert(std::size(starts) == size_t(EntryPlan::RangeStart::whole) + 1);
+    static_assert(base::size(probes) == size_t(EntryPlan::Probe::general) + 1);
+    static_assert(base::size(starts) ==
+                  size_t(EntryPlan::RangeStart::whole) + 1);
     const auto& entry = re.data->routes;
     return {name(re.data->scan),
             entry.guard_heads()   ? "heads or witness"
@@ -62,9 +61,9 @@ struct Diagnostics {
   }
 
   struct Recorder {
-    std::string& path;
+    base::Text& path;
 
-    void operator()(std::string_view label) const {
+    void operator()(rexc::View label) const {
       if (!path.empty()) path += " -> ";
       path += label;
     }
@@ -90,11 +89,11 @@ struct Diagnostics {
 namespace rexc::diagnostics {
 
 // Published machine code only. Hot loops may be compiled during a search.
-inline std::size_t code_size(const bytes::Regex& re) {
+inline size_t code_size(const bytes::Regex& re) {
   return detail::Diagnostics::bytes(re);
 }
 
-inline std::size_t code_size(const Regex& re) {
+inline size_t code_size(const Regex& re) {
   return detail::Diagnostics::bytes(re);
 }
 
@@ -105,11 +104,10 @@ inline BytePlan plan(const bytes::Regex& re) {
 // Run one actual search. Only the diagnostic call constructs a string.
 // As with search(), the returned views borrow text.
 template <class R>
-inline auto trace_search(const R& re, std::string_view text,
-                         std::size_t pos = 0) {
-  std::string path;
+inline auto trace_search(const R& re, rexc::View text, size_t pos = 0) {
+  base::Text path;
   auto match = detail::Diagnostics::search(re, text, pos, {path});
-  return SearchTrace{std::move(match), std::move(path)};
+  return SearchTrace{base::move(match), base::move(path)};
 }
 
 }  // namespace rexc::diagnostics

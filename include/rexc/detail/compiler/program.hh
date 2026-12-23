@@ -1,70 +1,44 @@
 #pragma once
-#include <algorithm>
-#include <array>
-#include <bit>
-#include <cstdint>
-#include <string_view>
-#include <vector>
+#include "../base/storage.hh"
+#include "../core/capture.hh"
+#include "../core/instruction.hh"
 
 namespace rexc {
 
 struct Error {
-  std::size_t offset;
-  std::string_view detail;
+  size_t offset;
+  rexc::View detail;
 };
 
 namespace detail {
 
-using std::size_t;
-using View = std::string_view;
-constexpr int limit = 256;
+// Only internal invariants and invalid constant expressions reach here.
+// Runtime pattern errors are propagated through CompileResult.
+[[noreturn]] inline void invalid(Error error) {
+#if defined(__cpp_exceptions)
+  throw error;
+#else
+  (void)error;
+  __builtin_trap();
+#endif
+}
+
+using rexc::View;
+
 // One whole-match slot and eight inline captures, each with two boundaries.
 constexpr size_t inline_slots = 1 + 8;
 constexpr size_t inline_tags = 2 * inline_slots;
-constexpr size_t program_limit = 16384;
 
-// Keep shared lookup tables on whole 64- and 128-byte cache lines even
-// when unrelated constants precede them. Align storage, not plan types.
-constexpr size_t table_alignment = 128;
-
-constexpr bool valid_tag(int tag, size_t groups) {
-  return tag >= 2 && size_t(tag) / 2 < groups;
-}
-
-struct Bits {
-  std::uint64_t words[4]{};
-
-  constexpr bool has(int c) const { return words[c / 64] >> (c % 64) & 1; }
-
-  constexpr void set(int c) { words[c / 64] |= std::uint64_t{1} << (c % 64); }
-
-  constexpr void range(int lo, int hi) {
-    if (lo > hi) return;
-    constexpr auto all = ~std::uint64_t{0};
-    const auto first = lo / 64, last = hi / 64;
-    const auto from = all << (lo % 64), to = all >> (63 - hi % 64);
-    if (first == last) {
-      words[first] |= from & to;
-      return;
-    }
-    words[first] |= from;
-    for (int i = first + 1; i < last; ++i) words[i] = all;
-    words[last] |= to;
-  }
-
-  constexpr void invert() {
-    for (auto& w : words) w = ~w;
-  }
-
+struct Bits : ByteSet {
   // Visit set bits in order, including when the indices represent NFA PCs.
   constexpr void for_each(auto fn) const {
     for (int i = 0; i < 4; ++i)
-      for (auto w = words[i]; w; w &= w - 1) fn(i * 64 + std::countr_zero(w));
+      for (auto w = words[i]; w; w &= w - 1) fn(i * 64 + base::countr_zero(w));
   }
 
   // Each byte selects eight consecutive membership flags.
   alignas(table_alignment) static constexpr auto unpack = [] {
-    std::array<std::array<unsigned char, 8>, 256> rows{};
+    base::Array<base::Array<unsigned char, 8>, 256> rows{};
     for (unsigned i = 0; i < rows.size(); ++i)
       for (unsigned j = 0; j < 8; ++j) rows[i][j] = (i >> j) & 1;
     return rows;
@@ -75,115 +49,149 @@ struct Bits {
       auto bits = words[i];
       for (int j = 0; j < 64; j += 8) {
         auto& row = unpack[(bits >> j) & 255];
-        std::copy_n(row.data(), 8, table + 64 * i + j);
+        base::copy_n(row.data(), 8, table + 64 * i + j);
       }
     }
   }
 
+  // Pack up to eight independent membership bits per byte. Each unpacked
+  // lane is 0 or 1, so the shifts never carry into the next byte.
+  static void expand_flags(unsigned char* table, const auto&... sets) {
+    static_assert(sizeof...(sets) > 0 && sizeof...(sets) <= 8);
+    for (int i = 0; i < 4; ++i)
+      for (int j = 0; j < 64; j += 8) {
+        uint64_t flags = 0;
+        unsigned bit = 0;
+        ((flags |= base::bit_cast<uint64_t>(unpack[(sets.words[i] >> j) & 255])
+                   << bit++),
+         ...);
+        __builtin_memcpy(table + 64 * i + j, &flags, sizeof(flags));
+      }
+  }
+
   constexpr bool operator==(const Bits&) const = default;
-};
-
-struct Name {
-  size_t offset = 0, length = 0;
-};
-enum class Op {
-  empty,
-  seq,
-  literal,
-  alt,
-  repeat,
-  group,
-  byte,
-  begin,
-  end,
-  save,
-  accept,
-  boundary,
-  lazy,
-  lazy_repeat
-};
-
-struct Node {
-  Op op;
-  int a = 0, b = 0, c = 0;
 };
 
 struct Row {
   bool accept = false;
 };
 
-// Group zero always names the whole input. The parser checks the bound
-// before appending both in the direct and general paths.
+// Counting captures and retaining names have different storage needs.
+// Group zero is implicit. Only a named group can grow the overflow table.
 struct Names {
-  static constexpr size_t compact = 33;
-  static constexpr size_t capacity = 257;
-  std::array<Name, compact> entries{};
-  std::vector<Name> extra{};
-  // Slot zero is implicit. Keep the public capture count directly so
-  // group walks have a bounded, unsigned limit without a subtraction.
+  static constexpr size_t compact = compact_names;
+  static constexpr size_t capacity = max_names;
+  static constexpr size_t local = 3;
+  base::Array<Name, local> entries{};
+  base::Vec<Name> extra{};
   static_assert(capacity - 1 <= UINT16_MAX);
-  std::uint16_t captured = 0;
+  uint16_t captured = 0;
 
   constexpr size_t size() const { return size_t(captured) + 1; }
 
-  constexpr std::uint16_t captures() const { return captured; }
-
-  constexpr const Name* begin() const { return entries.data(); }
-
-  constexpr Name& operator[](size_t i) {
-    return i < compact ? entries[i] : extra[i - compact];
-  }
+  constexpr uint16_t captures() const { return captured; }
 
   constexpr Name operator[](size_t i) const {
-    return i < compact ? entries[i] : extra[i - compact];
+    if (!i) return {};
+    if (i <= local) return entries[i - 1];
+    return i - local <= extra.size() ? extra[i - local - 1] : Name{};
   }
 
   constexpr void push_back(Name name) {
-    const size_t count = size();
-    if (count >= capacity) throw Error{0, "capture limit exceeded"};
-    if (count < compact)
-      entries[count] = name;
-    else
-      extra.push_back(name);
+    if (size() >= capacity)
+      ::rexc::detail::invalid({0, "capture limit exceeded"});
     ++captured;
+    if (!name.length) return;
+    if (captured <= local) {
+      entries[captured - 1] = name;
+    } else {
+      extra.resize(captured - local);
+      extra.back() = name;
+    }
+  }
+
+  // Rebase the parser's offsets into owned text before the pattern expires.
+  void retain(View pattern, base::Text& text) {
+    auto save = [&](Name& name) {
+      if (!name.length) return;
+      auto offset = text.size();
+      text.append(pattern.substr(name.offset, name.length));
+      name.offset = offset;
+    };
+    for (size_t i = 0; i < captured && i < local; ++i) save(entries[i]);
+    for (auto& name : extra) save(name);
+  }
+};
+
+// Only determinized programs and lazy walkers with a byte partition need a
+// column map. It is always exactly one byte per input symbol. A compiler
+// rebuilding a full verifier owns its copy, never the published map.
+class ByteColumns {
+  using Table = base::Array<unsigned char, 256>;
+  Table* table = nullptr;
+
+ public:
+  constexpr ByteColumns() = default;
+
+  constexpr ByteColumns(const ByteColumns& src) {
+    if (src.table) write() = *src.table;
+  }
+
+  constexpr ByteColumns(ByteColumns&& src) noexcept
+      : table(base::exchange(src.table, nullptr)) {}
+
+  constexpr ByteColumns& operator=(ByteColumns src) noexcept {
+    base::swap(table, src.table);
+    return *this;
+  }
+
+  constexpr ~ByteColumns() {
+    if (__builtin_is_constant_evaluated())
+      delete table;
+    else
+      base::deallocate(table);
+  }
+
+  constexpr Table& write() {
+    if (!table) {
+      if (__builtin_is_constant_evaluated())
+        table = new Table{};
+      else
+        table = base::construct(base::allocate<Table>(1));
+    }
+    return *table;
+  }
+
+  constexpr unsigned char operator[](size_t i) const {
+    REXC_DETAIL_ASSERT(table);
+    return (*table)[i];
+  }
+
+  constexpr unsigned char& operator[](size_t i) { return write()[i]; }
+
+  constexpr operator Table() const { return table ? *table : Table{}; }
+
+  constexpr bool operator==(const ByteColumns& rhs) const {
+    return table && rhs.table ? *table == *rhs.table : table == rhs.table;
   }
 };
 
 struct Program {
-  Names names;
-  std::vector<Bits> sets;
-  std::vector<Node> code;
-  int entry = 0;
+  // Entry checks need only the bounds and the leading predicate.
+  size_t min_bytes = 0, length = 0, minimum = 0;
+  int entry = 0, width = 0, run_set = -1;
   bool straight = true;
-  int run_set = -1;
-  size_t min_bytes = 0;
-  size_t minimum = 0;
-  size_t length = 0;
-  std::array<unsigned char, 256> classes{};
-  int width = 0;
-  std::vector<Row> rows;
-  std::vector<std::uint16_t> edges;
+  base::Vec<Bits> sets;
+  base::Vec<Node> code;
+  Names names;
+  ByteColumns classes;
+  base::Vec<Row> rows;
+  base::Vec<uint16_t> edges;
 };
 
-constexpr bool digit(int c) { return c >= '0' && c <= '9'; }
-
-constexpr bool letter(int c) {
-  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
-}
-
-constexpr bool word(int c) { return digit(c) || letter(c); }
-
 alignas(table_alignment) inline constexpr auto word_table = [] {
-  std::array<bool, 256> result{};
+  base::Array<bool, 256> result{};
   for (int c = 0; c < 256; ++c) result[c] = word(c);
-  return result;
-}();
-
-// Unescaped bytes outside classes have the same spelling in both front ends.
-alignas(table_alignment) inline constexpr auto ordinary_byte = [] {
-  std::array<bool, 256> result{};
-  result.fill(true);
-  for (unsigned char c : View(R"(\.[]()|^$*+?{})")) result[c] = false;
   return result;
 }();
 
@@ -200,7 +208,7 @@ constexpr Bits byte_cuts(const auto& sets, bool boundary) {
   Bits cuts;
   cuts.set(0);
   auto add = [&](const Bits& set) {
-    std::uint64_t carry = 0;
+    uint64_t carry = 0;
     for (int i = 0; i < 4; ++i) {
       auto w = set.words[i];
       cuts.words[i] |= w ^ ((w << 1) | carry);
@@ -222,7 +230,7 @@ constexpr int partition_bytes(auto& classes, const auto& sets, int alphabet,
   int ranges = 0;
   for (int w = 0; w * 64 < alphabet; ++w)
     for (auto mask = cuts.words[w]; mask; mask &= mask - 1) {
-      int c = w * 64 + std::countr_zero(mask);
+      int c = w * 64 + base::countr_zero(mask);
       if (c >= alphabet) break;
       starts[ranges++] = static_cast<unsigned char>(c);
     }
@@ -234,7 +242,7 @@ constexpr int partition_bytes(auto& classes, const auto& sets, int alphabet,
     for (int i = 0; i < ranges; ++i) columns[i] = boundary && word(starts[i]);
     for (const auto& set : sets) {
       int ids[512];
-      std::fill_n(ids, 2 * count, 0);
+      base::fill_n(ids, 2 * count, 0);
       count = 0;
       for (int i = 0; i < ranges; ++i) {
         auto& id = ids[2 * columns[i] + set.has(starts[i])];
@@ -247,11 +255,12 @@ constexpr int partition_bytes(auto& classes, const auto& sets, int alphabet,
   if (count > capacity) return 0;
   for (int i = 0; i < ranges; ++i) {
     int end = i + 1 < ranges ? starts[i + 1] : alphabet;
-    std::fill_n(&classes[starts[i]], end - starts[i],
-                static_cast<unsigned char>(refine ? columns[i] : i));
+    base::fill_n(&classes[starts[i]], end - starts[i],
+                 static_cast<unsigned char>(refine ? columns[i] : i));
   }
   return count;
 }
 
 }  // namespace detail
+
 }  // namespace rexc

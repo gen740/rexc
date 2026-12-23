@@ -1,5 +1,7 @@
 #include <iostream>
+#include <iterator>
 #include <rexc/bytes.hh>
+#include <string_view>
 #include <vector>
 
 namespace {

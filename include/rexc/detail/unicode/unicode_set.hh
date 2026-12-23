@@ -1,9 +1,6 @@
 #pragma once
-#include <cstring>
-#include <mutex>
-#include <span>
-#include <type_traits>
-
+#include "../base/atomic.hh"
+#include "../base/storage.hh"
 #include "unicode_data.hh"
 #include "utf8_lower.hh"
 
@@ -11,8 +8,8 @@ namespace rexc::unicode::impl {
 
 using detail::Compiler;
 using detail::View;
-using std::size_t;
-using Spans = std::span<const Interval>;
+
+using Spans = base::Span<const Interval>;
 
 // Sorted Unicode intervals allow the same disjoint-exit proof as for bytes.
 constexpr bool disjoint(Spans a, Spans b) {
@@ -32,16 +29,16 @@ constexpr bool disjoint(Spans a, Spans b) {
 constexpr bool same_ranges(Spans a, Spans b) {
   if (a.size() != b.size()) return false;
   if (a.empty() || a.data() == b.data()) return true;
-  if (!std::is_constant_evaluated() &&
-      std::has_unique_object_representations_v<Interval>)
-    return std::memcmp(a.data(), b.data(), a.size_bytes()) == 0;
-  return std::equal(a.begin(), a.end(), b.begin(), [](Interval x, Interval y) {
+  if (!__builtin_is_constant_evaluated() &&
+      __has_unique_object_representations(Interval))
+    return __builtin_memcmp(a.data(), b.data(), a.size_bytes()) == 0;
+  return base::equal(a.begin(), a.end(), b.begin(), [](Interval x, Interval y) {
     return x.lo == y.lo && x.hi == y.hi;
   });
 }
 
 constexpr bool contains(Spans spans, int c) {
-  if (std::is_constant_evaluated()) {
+  if (__builtin_is_constant_evaluated()) {
     auto data = spans.data();
     size_t lo = 0, hi = spans.size();
     while (lo < hi) {
@@ -53,28 +50,28 @@ constexpr bool contains(Spans spans, int c) {
     }
     return lo < spans.size() && data[lo].lo <= c;
   }
-  auto it = std::lower_bound(spans.begin(), spans.end(), c,
-                             [](Interval a, int x) { return a.hi < x; });
+  auto it = base::lower_bound(spans.begin(), spans.end(), c,
+                              [](Interval a, int x) { return a.hi < x; });
   return it != spans.end() && it->lo <= c;
 }
 
-constexpr const Property* lookup_property(View name, size_t pos) {
+constexpr const Property* lookup_property(View name) {
   if (name == "math") name = "Math";
-  for (View prefix : {"sc=", "Script=", "gc=", "General_Category="})
+  for (View prefix : base::Array{"sc=", "Script=", "gc=", "General_Category="})
     if (name.starts_with(prefix)) {
       name.remove_prefix(prefix.size());
       break;
     }
-  auto it = std::lower_bound(std::begin(properties), std::end(properties), name,
-                             [](Property p, View v) { return p.name < v; });
-  if (it == std::end(properties) || it->name != name)
-    throw Error{pos, "unknown Unicode property"};
+  auto it =
+      base::lower_bound(base::begin(properties), base::end(properties), name,
+                        [](Property p, View v) { return p.name < v; });
+  if (it == base::end(properties) || it->name != name) return nullptr;
 
   return it;
 }
 
-constexpr std::vector<Interval> decode_property(const Property* it) {
-  std::vector<Interval> result;
+constexpr base::Vec<Interval> decode_property(const Property* it) {
+  base::Vec<Interval> result;
   result.reserve(it->count);
   for (int i = 0; i < it->count; i += page_size) {
     auto data = packed + pages[it->start + i / page_size];
@@ -87,7 +84,7 @@ constexpr std::vector<Interval> decode_property(const Property* it) {
       }
     };
     int next = 0;
-    for (int j = 0; j < std::min(page_size, it->count - i); ++j) {
+    for (int j = 0; j < base::min(page_size, it->count - i); ++j) {
       int lo = next + read(), hi = lo + read();
       result.push_back({lo, hi});
       next = hi + 1;
@@ -99,7 +96,7 @@ constexpr std::vector<Interval> decode_property(const Property* it) {
 // Intervals stay sorted and disjoint after each operation. Case folding
 // closes the positive set before negation, including many-to-one mappings.
 struct Set {
-  std::vector<Interval> spans;
+  base::Vec<Interval> spans;
   detail::Bits ascii;
   bool raw = false;
   bool interned = false;
@@ -108,21 +105,21 @@ struct Set {
     if (a <= b) spans.push_back({a, b});
   }
 
-  constexpr void append(Spans s) {
-    if (spans.size() > 65536 || s.size() > 65536 - spans.size())
-      throw Error{0, "Unicode class too large"};
+  constexpr bool append(Spans s) {
+    if (spans.size() > 65536 || s.size() > 65536 - spans.size()) return false;
     spans.insert(spans.end(), s.begin(), s.end());
+    return true;
   }
 
   constexpr void normalize() {
-    std::sort(spans.begin(), spans.end(),
-              [](Interval a, Interval b) { return a.lo < b.lo; });
+    base::sort(spans.begin(), spans.end(),
+               [](Interval a, Interval b) { return a.lo < b.lo; });
     size_t n = 0;
     for (auto i : spans) {
       if (!n || spans[n - 1].hi + 1 < i.lo)
         spans[n++] = i;
       else
-        spans[n - 1].hi = std::max(spans[n - 1].hi, i.hi);
+        spans[n - 1].hi = base::max(spans[n - 1].hi, i.hi);
     }
     spans.resize(n);
   }
@@ -142,27 +139,27 @@ struct Set {
   // Emit maximal ASCII runs in order, including runs across bit 63.
   constexpr void assign_ascii(const detail::Bits& bits) {
     spans.clear();
-    for (int base : {0, 64}) {
+    for (int base : base::Array{0, 64}) {
       auto w = bits.words[base / 64];
       while (w) {
-        int lo = std::countr_zero(w);
-        int end = lo + std::countr_one(w >> lo);
+        int lo = base::countr_zero(w);
+        int end = lo + base::countr_one(w >> lo);
         if (lo == 0 && !spans.empty() && spans.back().hi == base - 1)
           spans.back().hi = base + end - 1;
         else
           add(base + lo, base + end - 1);
         if (end == 64) break;
-        w &= ~std::uint64_t{0} << end;
+        w &= ~uint64_t{0} << end;
       }
     }
   }
 
   constexpr void intersect(const Set& other) {
     Set common;
-    common.spans.reserve(std::min(spans.size(), other.spans.size()));
+    common.spans.reserve(base::min(spans.size(), other.spans.size()));
     for (size_t a = 0, b = 0; a < spans.size() && b < other.spans.size();) {
       auto x = spans[a], y = other.spans[b];
-      common.add(std::max(x.lo, y.lo), std::min(x.hi, y.hi));
+      common.add(base::max(x.lo, y.lo), base::min(x.hi, y.hi));
       if (x.hi < y.hi)
         ++a;
       else
@@ -172,18 +169,18 @@ struct Set {
   }
 
   static constexpr auto ascii_folds = [] {
-    std::array<Fold, std::size(folds)> items{};
+    base::Array<Fold, base::size(folds)> items{};
     size_t n = 0;
     for (auto f : folds)
       if (f.from >= 128 && f.to < 128) items[n++] = f;
-    return std::pair{items, n};
+    return base::Pair{items, n};
   }();
 
   static constexpr auto reverse_folds = [] {
-    std::array<Fold, std::size(folds)> a{};
+    base::Array<Fold, base::size(folds)> a{};
     for (size_t i = 0; i < a.size(); ++i) a[i] = {folds[i].to, folds[i].from};
-    std::sort(a.begin(), a.end(),
-              [](auto x, auto y) { return x.from < y.from; });
+    base::sort(a.begin(), a.end(),
+               [](auto x, auto y) { return x.from < y.from; });
     return a;
   }();
 
@@ -191,10 +188,11 @@ struct Set {
   // simple-fold equivalence class without allocating intermediate sets.
   constexpr void folded_literal(int scalar) {
     auto less = [](Fold f, int c) { return f.from < c; };
-    auto it = std::lower_bound(std::begin(folds), std::end(folds), scalar, less);
-    int key = it != std::end(folds) && it->from == scalar ? it->to : scalar;
+    auto it =
+        base::lower_bound(base::begin(folds), base::end(folds), scalar, less);
+    int key = it != base::end(folds) && it->from == scalar ? it->to : scalar;
     auto first =
-        std::lower_bound(reverse_folds.begin(), reverse_folds.end(), key, less);
+        base::lower_bound(reverse_folds.begin(), reverse_folds.end(), key, less);
     auto last = first;
     while (last != reverse_folds.end() && last->from == key) ++last;
     spans.reserve(1 + size_t(last - first));
@@ -238,8 +236,8 @@ struct Set {
       }
       if (closed) return;
     }
-    for (auto map :
-         {std::span<const Fold>(folds), std::span<const Fold>(reverse_folds)}) {
+    for (auto map : base::Array{base::Span<const Fold>(folds),
+                                base::Span<const Fold>(reverse_folds)}) {
       Set more;
       auto it = map.begin();
       // Nearby fold targets often belong to the same Unicode range.
@@ -247,14 +245,14 @@ struct Set {
       for (auto r : spans) {
         if (it == map.end()) break;
         if (it->from < r.lo)
-          it = std::lower_bound(it, map.end(), r.lo,
-                                [](auto f, int c) { return f.from < c; });
+          it = base::lower_bound(it, map.end(), r.lo,
+                                 [](auto f, int c) { return f.from < c; });
         for (; it != map.end() && it->from <= r.hi; ++it) {
           int target = it->to;
           if (hit.lo <= target && target <= hit.hi) continue;
           auto found =
-              std::lower_bound(spans.begin(), spans.end(), target,
-                               [](Interval a, int x) { return a.hi < x; });
+              base::lower_bound(spans.begin(), spans.end(), target,
+                                [](Interval a, int x) { return a.hi < x; });
           if (found != spans.end() && found->lo <= target)
             hit = *found;
           else
@@ -301,28 +299,41 @@ constexpr Set make_property(const Property* it, bool fold, bool negate) {
   return result;
 }
 
-inline const std::vector<Interval>& property(View name, size_t pos,
-                                             bool fold = false,
-                                             bool negate = false) {
-  auto it = lookup_property(name, pos);
+inline constexpr auto word_ranges = []() consteval {
+  constexpr auto prop = lookup_property("word");
+  base::Array<Interval, prop->count> out;
+  auto values = decode_property(prop);
+  base::copy(values.begin(), values.end(), out.begin());
+  return out;
+}();
 
-  struct Decoded {
-    std::once_flag once;
-    std::vector<Interval> ranges;
-  };
+// A constant-initialized catalog needs no C++ local-static guard. Decode
+// each property on demand, publishing it through the same lock as the DFA.
+struct Decoded {
+  base::Once once;
+  const base::Vec<Interval>* ranges = nullptr;
+};
 
-  static Decoded catalog[4][std::size(properties)];
-  auto& page = catalog[2 * fold + negate][it - std::begin(properties)];
-  std::call_once(page.once,
-                 [&] { page.ranges = make_property(it, fold, negate).spans; });
-  return page.ranges;
+inline constinit Decoded catalog[4][base::size(properties)];
+
+inline const base::Vec<Interval>& property(const Property* it, bool fold = false,
+                                           bool negate = false) {
+  auto& page = catalog[2 * fold + negate][it - base::begin(properties)];
+  // The fixed set of Unicode tables is shared for the life of the process,
+  // including searches from global destructors. No pattern is cached here.
+  page.once.run([&] {
+    page.ranges = base::make_box<base::Vec<Interval>>(
+                      make_property(it, fold, negate).spans)
+                      .release();
+  });
+  return *page.ranges;
 }
 
 // Uniform pages share the empty or full bitmap. Only partially occupied
 // pages need their own 256 bits, even for properties covering many planes.
 struct ScalarIndex {
-  std::vector<std::uint16_t> pages;
-  std::vector<detail::Bits> bits;
+  base::Vec<uint16_t> pages;
+  base::Vec<detail::Bits> bits;
 
   void build(Spans spans, bool bounded = false) {
     if (spans.empty() || spans.back().hi < 128) return;
@@ -332,14 +343,14 @@ struct ScalarIndex {
     bits[1].invert();
     for (auto r : spans) {
       for (int i = r.lo >> 8; i <= r.hi >> 8; ++i) {
-        int lo = std::max(0, r.lo - (i << 8)),
-            hi = std::min(255, r.hi - (i << 8));
+        int lo = base::max(0, r.lo - (i << 8)),
+            hi = base::min(255, r.hi - (i << 8));
         auto& page = pages[i];
         if (lo == 0 && hi == 255)
           page = 1;
         else {
           if (!page) {
-            page = std::uint16_t(bits.size());
+            page = uint16_t(bits.size());
             bits.emplace_back();
           }
           bits[page].range(lo, hi);
@@ -347,7 +358,7 @@ struct ScalarIndex {
       }
     }
     if (bounded)
-      for (size_t i = 0; i < std::min<size_t>(8, pages.size()); ++i)
+      for (size_t i = 0; i < base::min<size_t>(8, pages.size()); ++i)
         bits[2 + i] = bits[pages[i]];
   }
 
@@ -357,35 +368,39 @@ struct ScalarIndex {
   }
 };
 
+inline constinit const ScalarIndex* word_table = nullptr;
+inline constinit base::Once word_once{};
+
 inline bool word(int c) {
   if (c < 128) return c >= 0 && detail::word(c);
-  static const auto table = [] {
-    ScalarIndex index;
-    index.build(property("word", 0));
-    return index;
-  }();
-  return table.has(c);
+  word_once.run([] {
+    auto index = base::make_box<ScalarIndex>();
+    index->build(word_ranges);
+    word_table = index.release();
+  });
+  return word_table->has(c);
 }
 
 struct Alphabet {
-  std::vector<Set> sets;
+  base::Vec<Set> sets;
   bool mixed = false;
 
-  constexpr int raw_class(Compiler& c) {
-    c.check(c.peek() == '[' || c.peek() == '.', "expected raw byte class");
+  constexpr int raw_class(detail::Parser& c) {
+    if (!c.check(c.peek() == '[' || c.peek() == '.', "expected raw byte class"))
+      return 0;
     mixed = true;
     Set s;
     s.ascii = c.byte_set();
     s.raw = true;
-    sets.push_back(std::move(s));
+    sets.push_back(base::move(s));
     return int(sets.size() - 1);
   }
 
-  static constexpr int literal(Compiler& c) {
-    c.check(c.peek() != -1, "expected scalar");
+  static constexpr int literal(detail::Parser& c) {
+    if (!c.check(c.peek() != -1, "expected scalar")) return 0;
     if (c.peek() != '\\') {
       int v = utf8::impl::scalar(c.pattern, c.pos);
-      c.check(v >= 0, "invalid UTF-8 pattern");
+      if (!c.check(v >= 0, "invalid UTF-8 pattern")) return 0;
       return v;
     }
     auto tail = c.pattern.substr(c.pos);
@@ -396,33 +411,37 @@ struct Alphabet {
       while (c.peek() != '}') {
         int h = c.peek();
         if (h >= 'A' && h <= 'F') h += 32;
-        c.check(detail::digit(h) || (h >= 'a' && h <= 'f'),
-                "invalid scalar escape");
+        if (!c.check(detail::digit(h) || (h >= 'a' && h <= 'f'),
+                     "invalid scalar escape"))
+          return 0;
         value = value * 16 + (detail::digit(h) ? h - '0' : h - 'a' + 10);
-        c.check(value <= 0x10ffff, "scalar out of range");
+        if (!c.check(value <= 0x10ffff, "scalar out of range")) return 0;
         ++c.pos;
       }
-      c.check(c.pos != start && (value < 0xd800 || value > 0xdfff),
-              "invalid scalar");
+      if (!c.check(c.pos != start && (value < 0xd800 || value > 0xdfff),
+                   "invalid scalar"))
+        return 0;
       ++c.pos;
       return value;
     }
-    c.check(tail.size() >= 2 && static_cast<unsigned char>(tail[1]) < 128,
-            "unsupported escape");
+    if (!c.check(tail.size() >= 2 && static_cast<unsigned char>(tail[1]) < 128,
+                 "unsupported escape"))
+      return 0;
     detail::Bits unused;
     int value = c.character(unused);
-    c.check(value >= 0, "invalid range endpoint");
+    if (!c.check(value >= 0, "invalid range endpoint")) return 0;
     return value;
   }
 
-  static constexpr void space(Compiler& c) {
+  static constexpr void space(detail::Parser& c) {
     if (!c.extended) return;
     while (c.peek() != -1 &&
            View(" \n\r\t\v\f").find(c.pattern[c.pos]) != View::npos)
       ++c.pos;
   }
 
-  static constexpr bool escape(Compiler& c, Set& s, bool standalone = false) {
+  static constexpr bool escape(detail::Parser& c, Set& s,
+                               bool standalone = false) {
     auto tail = c.pattern.substr(c.pos);
     if (tail.size() < 2 || tail[0] != '\\') return false;
     char k = tail[1];
@@ -433,11 +452,11 @@ struct Alphabet {
     if (k == 'p' || k == 'P') {
       if (c.take('{')) {
         size_t end = c.pattern.find('}', c.pos);
-        c.check(end != View::npos, "unclosed property");
+        if (!c.check(end != View::npos, "unclosed property")) return true;
         name = c.pattern.substr(c.pos, end - c.pos);
         c.pos = end + 1;
       } else {
-        c.check(c.peek() != -1, "missing property");
+        if (!c.check(c.peek() != -1, "missing property")) return true;
         name = c.pattern.substr(c.pos++, 1);
       }
     } else
@@ -448,19 +467,21 @@ struct Alphabet {
     // fold before inversion. Digits and whitespace have no case pairs.
     bool fold = c.insensitive && (standalone || negate) &&
                 View("dDsS").find(k) == View::npos;
-    if (std::is_constant_evaluated()) {
-      auto values = make_property(lookup_property(name, c.pos), fold, negate);
+    auto it = lookup_property(name);
+    if (!c.check(it != nullptr, "unknown Unicode property")) return true;
+    if (__builtin_is_constant_evaluated()) {
+      auto values = make_property(it, fold, negate);
       if (s.spans.empty())
-        s.spans = std::move(values.spans);
+        s.spans = base::move(values.spans);
       else
-        s.append(values.spans);
+        c.check(s.append(values.spans), "Unicode class too large");
     } else {
-      s.append(property(name, c.pos, fold, negate));
+      c.check(s.append(property(it, fold, negate)), "Unicode class too large");
     }
     return true;
   }
 
-  static constexpr Set bracket(Compiler& c) {
+  static constexpr Set bracket(detail::Parser& c) {
     bool negate = c.take('^');
     Set result;
     bool first = true;
@@ -475,8 +496,9 @@ struct Alphabet {
       size_t terms = 0;
       View last;
       for (;;) {
+        if (c.failed()) return {};
         space(c);
-        c.check(c.peek() != -1, "unclosed Unicode class");
+        if (!c.check(c.peek() != -1, "unclosed Unicode class")) return {};
         auto rest = c.pattern.substr(c.pos);
         if (terms && (c.peek() == ']' || rest.starts_with("&&") ||
                       rest.starts_with("--")))
@@ -495,9 +517,9 @@ struct Alphabet {
             posix.invert();
           }
           if (part.spans.empty())
-            part.spans = std::move(posix.spans);
+            part.spans = base::move(posix.spans);
           else
-            part.append(posix.spans);
+            c.check(part.append(posix.spans), "Unicode class too large");
         } else if (rest.starts_with("\\p") && !last.empty() &&
                    rest.starts_with(last)) {
           // An identical property term adds no members to this union.
@@ -521,7 +543,7 @@ struct Alphabet {
               c.pattern[c.pos + 1] != ']' && c.pattern[c.pos + 1] != '-') {
             ++c.pos;
             b = literal(c);
-            c.check(b >= a, "invalid Unicode range");
+            if (!c.check(b >= a, "invalid Unicode range")) return {};
           }
           part.add(a, b);
         }
@@ -531,7 +553,7 @@ struct Alphabet {
       if (terms > 1) part.normalize();
       if (c.insensitive) part.fold();
       if (first)
-        result = std::move(part);
+        result = base::move(part);
       else {
         if (subtract) part.invert();
         result.intersect(part);
@@ -553,12 +575,12 @@ struct Alphabet {
     return result;
   }
 
-  constexpr int unite_all(const std::vector<detail::Node>& tree, int root) {
+  constexpr int unite_all(const base::Vec<detail::Node>& tree, int root) {
     using detail::Op;
     auto n = tree[root];
     if (tree[n.a].op == Op::byte && tree[n.b].op == Op::byte)
       return unite(tree[n.a].a, tree[n.b].a);
-    std::vector<int> todo{root}, ids;
+    base::Vec<int> todo = base::Vec<int>::one(root), ids;
     size_t total = 0;
     while (!todo.empty()) {
       auto t = tree[todo.back()];
@@ -591,7 +613,7 @@ struct Alphabet {
     if (!sets[id].interned) return id;
     auto copy = sets[id];
     copy.interned = false;
-    sets.push_back(std::move(copy));
+    sets.push_back(base::move(copy));
     return int(sets.size() - 1);
   }
 
@@ -606,7 +628,7 @@ struct Alphabet {
     // Both operands are normalized. Merge and coalesce in one pass,
     // avoiding a sort of interleaved Unicode property ranges.
     const auto& y = sets[b].spans;
-    std::vector<Interval> merged;
+    base::Vec<Interval> merged;
     merged.reserve(x.spans.size() + y.size());
     size_t i = 0, j = 0;
     while (i < x.spans.size() || j < y.size()) {
@@ -617,16 +639,17 @@ struct Alphabet {
       if (merged.empty() || merged.back().hi + 1 < next.lo)
         merged.push_back(next);
       else
-        merged.back().hi = std::max(merged.back().hi, next.hi);
+        merged.back().hi = base::max(merged.back().hi, next.hi);
     }
     x.spans.swap(merged);
     for (int i = 0; i < 2; ++i) x.ascii.words[i] |= sets[b].ascii.words[i];
     return a;
   }
 
-  constexpr int operator()(Compiler& c) {
-    c.check(View("*+?{}").find(char(c.peek())) == View::npos,
-            "unexpected quantifier");
+  constexpr int operator()(detail::Parser& c) {
+    if (!c.check(View("*+?{}").find(char(c.peek())) == View::npos,
+                 "unexpected quantifier"))
+      return 0;
     Set s;
     if (c.take('['))
       s = bracket(c);
@@ -635,6 +658,7 @@ struct Alphabet {
       s.invert();
     } else if (!escape(c, s, true)) {
       int v = literal(c);
+      if (c.failed()) return 0;
       if (c.insensitive && v >= 128)
         s.folded_literal(v);
       else {
@@ -644,9 +668,9 @@ struct Alphabet {
     }
     for (auto r : s.spans) {
       if (r.lo >= 128) break;
-      s.ascii.range(r.lo, std::min(r.hi, 127));
+      s.ascii.range(r.lo, base::min(r.hi, 127));
     }
-    sets.push_back(std::move(s));
+    sets.push_back(base::move(s));
     return int(sets.size() - 1);
   }
 };

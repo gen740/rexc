@@ -4,12 +4,13 @@
 #include <cstdlib>
 #include <iostream>
 #include <new>
+static std::size_t calls;
+#define REXC_MALLOC(n) (++::calls, std::malloc(n))
+#define REXC_FREE(p) std::free(p)
 #include <rexc/bytes.hh>
 #include <rexc/diagnostics.hh>
 
 namespace {
-
-std::size_t calls;
 
 struct Case {
   const char* name;

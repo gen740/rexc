@@ -1,4 +1,5 @@
 #pragma once
+#include "../base/storage.hh"
 #include "../scan/scan_keys.hh"
 #include "unicode_set.hh"
 
@@ -8,13 +9,14 @@ namespace rexc::unicode::impl {
 // selects the entire run. Every branch must share that same alphabet.
 struct Interior {
   int body = -1;
-  detail::PairKeys keys;
-  std::string markers[8];
-  size_t count = 0, offsets[8]{};
+  static constexpr size_t capacity = 8;
+  detail::PairKeyTable<capacity> keys;
+  base::Text markers[capacity];
+  size_t count = 0, offsets[capacity]{};
 
   bool collect(const detail::Program& p, const Alphabet& alphabet, int pc) {
     using namespace detail;
-    if (count == std::size(markers)) return false;
+    if (count == base::size(markers)) return false;
     auto n = p.code[pc];
     if (n.op == Op::alt)
       return n.a < pc && n.b < pc && collect(p, alphabet, n.a) &&

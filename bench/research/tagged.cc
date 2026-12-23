@@ -1,4 +1,6 @@
 #include <rexc/experimental/engines.hh>
+#include <string>
+#include <string_view>
 
 #include "time.hh"
 using View = std::string_view;

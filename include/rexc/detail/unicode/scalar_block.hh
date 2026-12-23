@@ -1,4 +1,5 @@
 #pragma once
+#include "../base/util.hh"
 #include "../scan/scan.hh"
 #include "unicode_set.hh"
 
@@ -37,15 +38,16 @@ struct ScalarBlock {
                             : 0x10ffff;
     while (first > bottom && table.lookup(first - 1) == col) {
       --first;
-      if (table.pages[first >> 8] == col) first = std::max(bottom, first & ~255);
+      if (table.pages[first >> 8] == col)
+        first = base::max(bottom, first & ~255);
     }
     while (last < top && table.lookup(last + 1) == col) {
       ++last;
-      if (table.pages[last >> 8] == col) last = std::min(top, last | 255);
+      if (table.pages[last >> 8] == col) last = base::min(top, last | 255);
     }
     by_page = (first >> 8) == (last >> 8) && last - first < 255;
     if (by_page) {
-      first = std::max(bottom, cp & ~255);
+      first = base::max(bottom, cp & ~255);
       last = cp | 255;
       for (int i = first; i <= last; ++i)
         if (table.lookup(i) == col) members.set(i & 255);
@@ -62,14 +64,14 @@ struct ScalarBlock {
         last(r.hi),
         stride(utf8::impl::width(cp)),
         by_page(false) {
-    first = std::max(first, cp < 2048     ? 128
-                            : cp < 0xd800 ? 2048
-                            : cp < 65536  ? 0xe000
-                                          : 65536);
-    last = std::min(last, cp < 2048     ? 2047
-                          : cp < 0xd800 ? 0xd7ff
-                          : cp < 65536  ? 65535
-                                        : 0x10ffff);
+    first = base::max(first, cp < 2048     ? 128
+                             : cp < 0xd800 ? 2048
+                             : cp < 65536  ? 0xe000
+                                           : 65536);
+    last = base::min(last, cp < 2048     ? 2047
+                           : cp < 0xd800 ? 0xd7ff
+                           : cp < 65536  ? 65535
+                                         : 0x10ffff);
     low = encode(first, stride);
     high = encode(last, stride);
   }
@@ -124,13 +126,13 @@ struct ScalarAlphabet {
   ScalarAlphabet(const unsigned char* ascii, unsigned col) {
     for (unsigned i = 0; i < 128; ++i)
       transitions[i] = ascii[i] == col ? 0 : invalid;
-    std::fill_n(transitions + 128, 128, invalid);
+    base::fill_n(transitions + 128, 128, invalid);
   }
 
   explicit ScalarAlphabet(const detail::Bits& ascii) {
     for (unsigned i = 0; i < 128; ++i)
       transitions[i] = ascii.has(i) ? 0 : invalid;
-    std::fill_n(transitions + 128, 128, invalid);
+    base::fill_n(transitions + 128, 128, invalid);
   }
 
   // On failure discard the entire table, including any incomplete path.

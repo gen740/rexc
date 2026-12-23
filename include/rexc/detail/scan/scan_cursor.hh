@@ -1,4 +1,5 @@
 #pragma once
+#include "../base/util.hh"
 #include "scan.hh"
 
 namespace rexc::detail {
@@ -8,7 +9,7 @@ namespace rexc::detail {
 // match.
 struct LiteralCursor {
   size_t resume = 0;
-  std::uint64_t bits = 0;
+  uint64_t bits = 0;
 
   // A delimiter fixes the right edge of a candidate. Keep the remaining
   // positions even when verification rejects a candidate inside the block.
@@ -21,11 +22,11 @@ struct LiteralCursor {
 #endif
     for (;;) {
       while (bits) {
-        auto i = resume - width + std::countr_zero(bits);
+        auto i = resume - width + base::countr_zero(bits);
         bits &= bits - 1;
         if (i >= start) return i;
       }
-      start = std::max(start, resume);
+      start = base::max(start, resume);
       if (s.size() - start < width) break;
 #ifdef REXC_DETAIL_AVX2
       auto mask = [&](size_t j) {
@@ -37,11 +38,11 @@ struct LiteralCursor {
                                _mm256_cmpeq_epi8(v, _mm256_set1_epi8(char(b))));
         return unsigned(_mm256_movemask_epi8(eq));
       };
-      bits = mask(0) | (std::uint64_t(mask(32)) << 32);
+      bits = mask(0) | (uint64_t(mask(32)) << 32);
 #else
       auto mask = [&](size_t j) {
-        auto v = vld1q_u8(
-            reinterpret_cast<const std::uint8_t*>(s.data() + start + j));
+        auto v =
+            vld1q_u8(reinterpret_cast<const uint8_t*>(s.data() + start + j));
         auto eq = vceqq_u8(v, vdupq_n_u8(a));
         if constexpr (Pair) eq = vorrq_u8(eq, vceqq_u8(v, vdupq_n_u8(b)));
         return eq;
@@ -93,12 +94,12 @@ struct LiteralCursor {
           pos = resume;
           continue;
         }
-        auto skip = std::countr_zero(lanes);
+        auto skip = base::countr_zero(lanes);
         pos += skip;
         start = pos;
         lanes >>= skip;
       }
-      pos += std::countr_one(lanes);
+      pos += base::countr_one(lanes);
       if (pos < resume) return s.substr(start, pos - start);
     }
     if (start == View::npos) {
@@ -119,7 +120,7 @@ struct LiteralCursor {
     const auto minimum = start;
     for (;;) {
       while (bits) {
-        auto i = resume - 64 + std::countr_zero(bits);
+        auto i = resume - 64 + base::countr_zero(bits);
         bits &= bits - 1;
         if (i < minimum) continue;
         // The two selected bytes already match. Check the only
@@ -129,7 +130,7 @@ struct LiteralCursor {
         } else if (s.substr(i, word.size()) == word)
           return i;
       }
-      start = std::max(start, resume);
+      start = base::max(start, resume);
       if (start > last) return View::npos;
       if (last - start < 63) {
         if (last - start >= 31) {
@@ -142,7 +143,7 @@ struct LiteralCursor {
           auto candidates =
               unsigned(_mm256_movemask_epi8(_mm256_and_si256(eq(0), eq(gap))));
           for (; candidates; candidates &= candidates - 1) {
-            auto at = start + std::countr_zero(candidates);
+            auto at = start + base::countr_zero(candidates);
             if (s.substr(at, word.size()) == word) return at;
           }
           start += 32;
@@ -160,7 +161,7 @@ struct LiteralCursor {
       };
       auto save = [&](size_t at, __m256i a, __m256i b) {
         bits = unsigned(_mm256_movemask_epi8(a)) |
-               (std::uint64_t(unsigned(_mm256_movemask_epi8(b))) << 32);
+               (uint64_t(unsigned(_mm256_movemask_epi8(b))) << 32);
         resume = at + 64;
       };
       // Stay on two vectors for dense hits. After a miss, overlap the
@@ -175,7 +176,7 @@ struct LiteralCursor {
       start += 64;
       if (start > last) return View::npos;
       if (last - start >= 127) {
-        start -= reinterpret_cast<std::uintptr_t>(s.data() + start) & 31;
+        start -= reinterpret_cast<uintptr_t>(s.data() + start) & 31;
         do {
           p = s.data() + start;
           auto a0 = mask(p), a1 = mask(p + 32);
@@ -210,16 +211,16 @@ struct LiteralCursor {
 #endif
     for (;;) {
       if (bits) {
-        auto lane = std::countr_zero(bits);
+        auto lane = base::countr_zero(bits);
         bits &= bits - 1;
         auto hit = resume - (width - lane);
         if (hit >= start) return hit;
         continue;
       }
-      start = std::max(start, resume);
+      start = base::max(start, resume);
       if (s.size() - start < 34) break;
 #ifdef REXC_DETAIL_NEON
-      auto ptr = reinterpret_cast<const std::uint8_t*>(s.data() + start);
+      auto ptr = reinterpret_cast<const uint8_t*>(s.data() + start);
       auto block = [&](int at) {
         auto compare = [&](int j) {
           auto input = vld1q_u8(ptr + at + j);
@@ -237,7 +238,7 @@ struct LiteralCursor {
       // A half packet uses the upper 32 bits. Both masks count back
       // from resume, so an increment never has to remember the width.
       auto half = s.size() - start < width + 2;
-      bits = half ? std::uint64_t(ByteMask::pack(block(0), block(16))) << 32
+      bits = half ? uint64_t(ByteMask::pack(block(0), block(16))) << 32
                   : ByteMask::pack(block(0), block(16), block(32), block(48));
       resume = start + (half ? 32 : width);
 #else

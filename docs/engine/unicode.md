@@ -156,11 +156,14 @@ resuming ordered matching. The original input supplies word context.
 
 For alternatives ending in a universal scalar, the
 [single-scalar plan](../../include/rexc/detail/unicode/scalar_single.hh) records
-which second characters could extend a higher-priority match. It checks
-32 ASCII bytes at a time and leaves the last for lookahead. When all
-31 matches are certain, the iterator returns the first and advances
-through the next 30 inline. Uncertain positions go through the regular
-matcher. The iterator resolves captures on demand. A fixed or bounded positive repeat of a single scalar
+which second characters could extend a higher-priority match. Its lazy
+[index](../../include/rexc/detail/unicode/scalar_ids.hh) stores one class ID
+per uniform block of 2,048 code points. Other blocks share identical
+32-byte pages across the entire alphabet. For non-ASCII
+runs, `count()` reuses the decoded lookahead as the next candidate.
+The scanner checks ASCII in blocks and leaves the last byte for lookahead.
+Uncertain positions go through the regular matcher. The iterator resolves
+captures on demand. A fixed or bounded positive repeat of a single scalar
 predicate can also retain just its bounds without expanding every copy.
 
 ## Capture chains

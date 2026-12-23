@@ -2,8 +2,12 @@
 #undef NDEBUG
 #endif
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <rexc/detail/api/bytes_static.hh>
+#include <string>
+#include <string_view>
+#include <vector>
 
 using rexc::detail::SpanPlan;
 static_assert(SpanPlan(rexc::detail::program<rexc::Literal{"([ab]*?)+!"}>)
@@ -144,8 +148,10 @@ static_assert(rexc::bytes::regex<R"(\b(alpha|beta|gamma|delta)\b)">.search(
 
 int main() {
   constexpr auto bounded = rexc::bytes::regex<R"(^((aaa)|(aa))$)">;
-  assert(bounded.find_all("a").begin() == std::default_sentinel);
-  assert(bounded.find_all("aaaaaa").begin() == std::default_sentinel);
+  const auto short_range = bounded.find_all("a");
+  const auto long_range = bounded.find_all("aaaaaa");
+  assert(short_range.begin() == short_range.end());
+  assert(long_range.begin() == long_range.end());
   assert((*bounded.find_all("aa").begin())[3] == "aa");
   check_spans<R"(.*[^a]|a)">();
   check_spans<R"([ab]*a|[^a])">();

@@ -1,4 +1,5 @@
 #pragma once
+#include "../base/util.hh"
 #include "scan.hh"
 
 namespace rexc::detail {
@@ -11,17 +12,17 @@ struct FixedPair {
   int heads[2]{};
   size_t length = 0;
   unsigned widths[2]{};
-  Bits short_sets[2][8];
+  int short_sets[2][8]{};
   unsigned char x[2][4]{}, offset[2][4]{};
 
-  bool build(const Program& p, unsigned char* table) {
+  bool build(const Program& p) {
     auto root = p.code[p.entry];
     if (root.op == Op::alt && p.names.size() == 1 && p.min_bytes == 1) {
       for (int j = 0; j < 2; ++j) {
         for (int i = j ? root.b : root.a; i; i = p.code[i].b) {
           auto n = p.code[i];
           if (n.op != Op::byte || widths[j] == 8) return false;
-          short_sets[j][widths[j]++] = p.sets[n.a];
+          short_sets[j][widths[j]++] = n.a;
         }
         if (!widths[j]) return false;
       }
@@ -50,27 +51,25 @@ struct FixedPair {
       }
       if (pc || (length != 2 && k < 4)) return false;
     }
-    if (length == 2) {
-      for (int j = 0; j < 2; ++j) {
-        auto head = p.code[heads[j]];
-        for (int c = 0; c < 256; ++c) {
-          if (p.sets[head.a].has(c)) table[c] |= 1 << j;
-          if (p.sets[p.code[head.b].a].has(c)) table[c] |= 4 << j;
-        }
-      }
-    }
     return true;
   }
 
-  // The short plan stores the predicates directly. Test the preferred
+  void classify(const Program& p, unsigned char* table) const {
+    const auto a = p.code[heads[0]], b = p.code[heads[1]];
+    Bits::expand_flags(table, p.sets[a.a], p.sets[b.a], p.sets[p.code[a.b].a],
+                       p.sets[p.code[b.b].a]);
+  }
+
+  // Reuse the program's predicates by index. Test the preferred
   // arm to completion before trying the second at the same position.
-  Capture short_search(View s) const {
+  Capture short_search(const Program& p, View s) const {
     for (size_t i = 0; i < s.size(); ++i) {
       for (int j = 0; j < 2; ++j) {
         const auto width = widths[j];
         if (width > s.size() - i) continue;
         unsigned k = 0;
-        while (short_sets[j][k].has(static_cast<unsigned char>(s[i + k]))) {
+        while (
+            p.sets[short_sets[j][k]].has(static_cast<unsigned char>(s[i + k]))) {
           if (++k == width) return s.substr(i, width);
         }
       }
@@ -80,7 +79,7 @@ struct FixedPair {
 
   Capture search(const Program& p, const unsigned char* table, View s) const {
     if (s.size() < length) return {};
-    if (length == 1) return short_search(s);
+    if (length == 1) return short_search(p, s);
     size_t pos = 0, last = s.size() - length;
     if (length == 2) {
       while (pos <= last) {
@@ -140,12 +139,12 @@ struct FixedPair {
       constexpr int scale = 1;
 #endif
       for (; bits; bits &= bits - 1) {
-        size_t i = base + std::countr_zero(bits) / scale;
+        size_t i = base + base::countr_zero(bits) / scale;
         if (i >= pos && check(i)) {
           return s.substr(i, length);
         }
       }
-      pos = std::max(pos, base + width);
+      pos = base::max(pos, base + width);
     }
 #endif
     while (pos <= last) {

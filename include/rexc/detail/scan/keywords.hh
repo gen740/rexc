@@ -1,7 +1,5 @@
 #pragma once
-#include <memory>
-#include <string>
-
+#include "../base/storage.hh"
 #include "../engine/run.hh"
 #include "scan.hh"
 #include "word_runs.hh"
@@ -12,7 +10,7 @@ namespace rexc::detail {
 // the entire token, so the only possible capture equals group zero.
 class Keywords {
   struct Item {
-    std::string text;
+    base::Text text;
     size_t group;
     int next;
 
@@ -20,7 +18,7 @@ class Keywords {
   };
 
   int buckets[512]{};
-  std::vector<Item> items;
+  base::Vec<Item> items;
   char suffix[2]{};
 
   static constexpr unsigned hash(View text) {
@@ -62,11 +60,11 @@ class Keywords {
                  path.length < sizeof(path.bytes)) {
         auto set = byte(n.a);
         if (set.words[2] || set.words[3]) return false;
-        int count = std::popcount(set.words[0]) + std::popcount(set.words[1]);
+        int count = base::popcount(set.words[0]) + base::popcount(set.words[1]);
         if (!count || count > 8) return false;
         for (int i = 0; i < 2; ++i)
           for (auto bits = set.words[i]; bits; bits &= bits - 1) {
-            int c = 64 * i + std::countr_zero(bits);
+            int c = 64 * i + base::countr_zero(bits);
             if (!word_table[c]) return false;
             path.bytes[path.length] = char(c);
             if (count > 1) {
@@ -93,19 +91,19 @@ class Keywords {
     int& head = buckets[hash(token)];
     for (int i = head; i; i = items[i - 1].next)
       if (items[i - 1].text == token) return true;  // First alternative wins.
-    items.push_back({std::string(token), path.group, head});
+    items.push_back({base::Text(token), path.group, head});
     head = int(items.size());
     return true;
   }
 
  public:
-  static std::unique_ptr<Keywords> build(const Program& p, auto byte,
-                                         int entry = -1, int stop = 0) {
+  static base::Box<Keywords> build(const Program& p, auto byte, int entry = -1,
+                                   int stop = 0) {
     if (entry < 0) entry = p.entry;
     if (p.straight || p.code.size() < 16 ||
         (p.code[entry].op != Op::boundary && p.code[entry].op != Op::alt))
       return {};
-    auto plan = std::make_unique<Keywords>();
+    auto plan = base::make_box<Keywords>();
     unsigned budget = 8192;
     if (!collect(*plan, p, entry, {}, byte, budget, 0, stop) ||
         plan->items.size() < 2)
@@ -113,9 +111,9 @@ class Keywords {
     auto word = plan->items.front().view();
     if (word.size() >= 2) {
       auto end = word.substr(word.size() - 2);
-      if (std::all_of(plan->items.begin(), plan->items.end(),
-                      [&](const auto& i) { return i.view().ends_with(end); }))
-        std::copy_n(end.data(), 2, plan->suffix);
+      if (base::all_of(plan->items.begin(), plan->items.end(),
+                       [&](const auto& i) { return i.view().ends_with(end); }))
+        base::copy_n(end.data(), 2, plan->suffix);
     }
     return plan;
   }
@@ -126,7 +124,7 @@ class Keywords {
 
     struct Packet {
       size_t resume = 0;
-      std::uint64_t bits = 0;
+      uint64_t bits = 0;
     } packet;
 
     return next(s, skip_partial(s, pos), group, packet, boundary);
@@ -149,18 +147,18 @@ class Keywords {
     if (!suffix[0] && pos < s.size()) {
       for (;;) {
         if (!cursor.bits) {
-          pos = std::max(pos, cursor.resume);
+          pos = base::max(pos, cursor.resume);
           if (s.size() - pos < 32) break;
           cursor.bits = WordRuns::mask(s.data() + pos);
           cursor.resume = pos + 32;
           if (!cursor.bits) continue;
         }
-        auto lane = std::countr_zero(cursor.bits);
+        auto lane = base::countr_zero(cursor.bits);
         auto start = cursor.resume - 32 + lane;
-        pos = start + std::countr_one(cursor.bits >> lane);
+        pos = start + base::countr_one(cursor.bits >> lane);
         // Adding the lowest set bit clears this whole run on intersection.
         // A run touching the right edge may continue beyond the packet.
-        cursor.bits &= cursor.bits + (std::uint64_t{1} << lane);
+        cursor.bits &= cursor.bits + (uint64_t{1} << lane);
         if (pos == cursor.resume)
           while (pos < s.size() &&
                  word_table[static_cast<unsigned char>(s[pos])])
@@ -187,7 +185,7 @@ class Keywords {
     };
 
     int buckets[512]{};
-    std::array<Word, 256> items{};
+    base::Array<Word, 256> items{};
     int count = 0;
 
     constexpr size_t size() const { return count; }
@@ -198,7 +196,7 @@ class Keywords {
       for (int i = head; i; i = items[i - 1].next)
         if (items[i - 1].view() == token) return true;
       auto& w = items[count++];
-      std::copy_n(path.bytes, path.length, w.bytes);
+      base::copy_n(path.bytes, path.length, w.bytes);
       w.group = path.group;
       w.length = path.length;
       w.next = head;

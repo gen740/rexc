@@ -2,13 +2,16 @@
 #undef NDEBUG
 #endif
 #include <cassert>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <iterator>
 #include <random>
 #include <rexc/detail/jit/jit_arm64.hh>
 #include <rexc/detail/jit/jit_x86.hh>
 #include <string>
+#include <utility>
 
 #include "support/utf8_lowering.hh"
 
@@ -143,7 +146,7 @@ std::string pattern;
 
 template <class R>
 void compare(const R& re, const Program& p, View s, bool utf = false) {
-  std::vector<size_t> scratch(bank_words(p.code.size(), p.names.size()));
+  rexc::base::Vec<size_t> scratch(bank_words(p.code.size(), p.names.size()));
   for (auto mode : {Mode::full, Mode::prefix, Mode::search}) {
     size_t start = mode == Mode::search ? rng() % (s.size() + 1) : 0;
     size_t pos = utf ? rexc::utf8::impl::boundary(s, start) : start;

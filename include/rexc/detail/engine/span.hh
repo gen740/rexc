@@ -1,4 +1,5 @@
 #pragma once
+#include "../base/util.hh"
 #include "run.hh"
 
 namespace rexc::detail {
@@ -50,13 +51,13 @@ struct SpanPlan {
 
   // The callback returns one complete encoding (most significant byte
   // first), or ~0u for a predicate with more than one possible scalar.
-  static constexpr std::optional<Cycle> cycle(const auto& p, auto encoded) {
+  static constexpr base::Option<Cycle> cycle(const auto& p, auto encoded) {
     using enum Op;
     if (p.names.size() < 2 || p.names.size() > inline_slots || p.code.empty() ||
         p.code.size() > 64)
       return {};
     Cycle result;
-    std::fill_n(result.tags.tags, slots, missing);
+    base::fill_n(result.tags.tags, slots, missing);
     unsigned from_end = 0;
     int pc = p.entry;
     if (p.code[pc].op == begin) pc = p.code[pc].b;
@@ -79,7 +80,7 @@ struct SpanPlan {
       if (result.period && result.total == result.head + result.period &&
           value == guard)
         return false;
-      for (int j = (std::bit_width(value | 1u) - 1) / 8; j >= 0; --j) {
+      for (int j = (base::bit_width(value | 1u) - 1) / 8; j >= 0; --j) {
         if (result.total == sizeof(result.bytes)) return false;
         result.bytes[result.total++] = char(value >> (8 * j));
       }
@@ -124,14 +125,14 @@ struct SpanPlan {
   // When both ends are anchored and every consuming edge accepts every
   // byte, a single unbounded class loop absorbs exactly the excess over
   // the fixed width. Resolve tags on either side without reading the input.
-  static constexpr std::optional<Recipe> universal(const auto& p) {
+  static constexpr base::Option<Recipe> universal(const auto& p) {
     if (p.names.size() <= 1 || p.names.size() > inline_slots || p.straight ||
         p.min_bytes >= missing)
       return {};
     bool begin = false, end = false, loop = false;
     int width = 0;
     Recipe result;
-    std::fill_n(result.tags, slots, missing);
+    base::fill_n(result.tags, slots, missing);
     auto any = [&](int id) {
       for (auto w : p.sets[id].words)
         if (~w) return false;

@@ -1,6 +1,5 @@
 #pragma once
-#include <cstring>
-
+#include "../base/storage.hh"
 #include "../scan/delimited.hh"
 #include "../scan/fixed_mask.hh"
 #include "../scan/word_runs.hh"
@@ -9,7 +8,7 @@
 namespace rexc::unicode::impl {
 
 inline bool word_subset(Spans ranges) {
-  auto words = property("word", 0);
+  const auto& words = word_ranges;
   auto it = words.begin();
   for (auto r : ranges) {
     while (it != words.end() && it->hi < r.lo) ++it;
@@ -28,9 +27,9 @@ struct ScalarWords {
     ScalarIndex index;
   };
 
-  std::unique_ptr<Subset> subset;
+  base::Box<Subset> subset;
 #if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_SSE2)
-  std::uint32_t complete = 0;
+  uint32_t complete = 0;
 #endif
 
   void build(const detail::Program& p, const Alphabet& alphabet) {
@@ -50,10 +49,10 @@ struct ScalarWords {
     auto tail = p.code[p.code[pc].b];
     if (tail.op != Op::boundary || tail.a || tail.b) return;
     const auto& ranges = alphabet.sets[id].spans;
-    const auto& ref = property("word", 0);
+    const auto& ref = word_ranges;
     if (!same_ranges(ranges, ref)) {
       if (!word_subset(ranges)) return;
-      subset = std::make_unique<Subset>();
+      subset = base::make_box<Subset>();
       subset->ascii = alphabet.sets[id].ascii;
       subset->index.build(ranges);
       minimum = n;
@@ -62,9 +61,9 @@ struct ScalarWords {
     minimum = n;
 #if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_SSE2)
     if (minimum < 8) {
-      static const auto blocks = [] {
-        std::uint32_t mask = 0;
-        for (auto r : property("word", 0)) {
+      static constexpr auto blocks = [] {
+        uint32_t mask = 0;
+        for (auto r : word_ranges) {
           if (r.lo >= 2048) break;
           for (int lead = 2; lead < 32; lead += 2)
             if (r.lo <= lead * 64 && r.hi >= lead * 64 + 127) mask |= 3u << lead;
@@ -77,12 +76,12 @@ struct ScalarWords {
   }
 
   static bool member(int c) {
-    alignas(detail::table_alignment) static const auto table = [] {
-      std::array<bool, 2048> map{};
-      for (auto r : property("word", 0)) {
+    alignas(detail::table_alignment) static constexpr auto table = [] {
+      base::Array<bool, 2048> map{};
+      for (auto r : word_ranges) {
         if (r.lo >= 2048) break;
-        std::fill(map.begin() + r.lo, map.begin() + std::min(r.hi + 1, 2048),
-                  true);
+        base::fill(map.begin() + r.lo, map.begin() + base::min(r.hi + 1, 2048),
+                   true);
       }
       return map;
     }();
@@ -100,12 +99,12 @@ struct ScalarWords {
     if (s.size() < minimum) return false;
     if (s.size() - minimum <= minimum - 8) {
       auto p = s.data() + minimum - 8;
-      std::uint64_t v;
-      std::memcpy(&v, p, 8);
+      uint64_t v;
+      __builtin_memcpy(&v, p, 8);
       if ((v - 0x2121212121212121ULL) & ~v & 0x8080808080808080ULL) return false;
       if (s.size() < 32) return true;
     }
-    for (size_t i = 0;; i = std::min(i + 32, s.size() - 32)) {
+    for (size_t i = 0;; i = base::min(i + 32, s.size() - 32)) {
 #ifdef REXC_DETAIL_AVX2
       auto v =
           _mm256_loadu_si256(reinterpret_cast<const __m256i*>(s.data() + i));
@@ -117,7 +116,7 @@ struct ScalarWords {
       if (run & (run >> 4) & (run >> 8)) return true;
 #else
       // Any 24-byte span contains a complete aligned eight-byte lane.
-      auto p = reinterpret_cast<const std::uint8_t*>(s.data() + i);
+      auto p = reinterpret_cast<const uint8_t*>(s.data() + i);
       auto a = vpminq_u8(vld1q_u8(p), vld1q_u8(p + 16));
       auto b = vpminq_u8(a, a);
       if (vmaxvq_u8(vpminq_u8(b, b)) > 32) return true;
@@ -174,11 +173,11 @@ struct ScalarWords {
           if ((bits & 65535) == 65535) {
             count += 16;
           } else {
-            auto n = std::countr_one(bits);
+            auto n = base::countr_one(bits);
             if (!skip && count + n >= minimum && emit(start, pos + n - start))
               return;
             skip = false;
-            count = std::countl_one(bits << 16);
+            count = base::countl_one(bits << 16);
             start = pos + 16 - count;
           }
           pos += 16;
@@ -193,11 +192,11 @@ struct ScalarWords {
           // Each pair of lead bytes covers 128 word scalars. Check both
           // bytes of four encodings at once and consume only the complete
           // leading pairs. Unmatched bytes go through the normal decoder.
-          std::uint64_t block;
-          std::memcpy(&block, s.data() + pos, sizeof block);
+          uint64_t block;
+          __builtin_memcpy(&block, s.data() + pos, sizeof block);
           const auto key = (0x8000u | (lead & ~1u)) * 0x0001000100010001ULL;
           auto different = (block ^ key) & 0xc0fec0fec0fec0feULL;
-          auto run = std::countr_zero(different) / 16;
+          auto run = base::countr_zero(different) / 16;
           if (run) {
             count += run;
             pos += run * 2;
@@ -238,8 +237,8 @@ struct ScalarWords {
 // complete words can match. Record the first alternative at each width.
 struct WordAlternatives {
   int id = -1;
-  std::array<unsigned char, 65> group{};
-  std::array<bool, 2048> accepts{};
+  base::Array<unsigned char, 65> group{};
+  base::Array<bool, 2048> accepts{};
 
   bool build(const detail::Program& p, const Alphabet& a) {
     using detail::Op;
@@ -248,7 +247,7 @@ struct WordAlternatives {
         p.names.size() > detail::inline_slots || p.names.size() < 2 ||
         p.code.size() > detail::limit)
       return false;
-    std::vector<int> todo{head.b};
+    base::Vec<int> todo = base::Vec<int>::one(head.b);
     size_t budget = p.code.size();
     while (!todo.empty()) {
       if (!budget--) return false;
@@ -283,8 +282,8 @@ struct WordAlternatives {
     if (!word_subset(a.sets[id].spans)) return false;
     for (auto r : a.sets[id].spans) {
       if (r.lo < 2048)
-        std::fill(accepts.begin() + r.lo,
-                  accepts.begin() + std::min(2048, r.hi + 1), true);
+        base::fill(accepts.begin() + r.lo,
+                   accepts.begin() + base::min(2048, r.hi + 1), true);
     }
     return true;
   }

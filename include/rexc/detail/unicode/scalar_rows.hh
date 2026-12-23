@@ -1,4 +1,5 @@
 #pragma once
+#include "../base/storage.hh"
 #include "../engine/full_rows.hh"
 #include "../engine/tagged_rows.hh"
 #include "scalar_block.hh"
@@ -9,24 +10,24 @@ namespace rexc::unicode::impl {
 // Partition the scalar alphabet by the instructions that can consume
 // each interval. Uniform pages store a single column instead of 256 IDs.
 struct ScalarRows : detail::TaggedRows {
-  using Page = std::array<unsigned char, 256>;
+  using Page = base::Array<unsigned char, 256>;
   static constexpr int split = 256;
-  std::uint16_t pages[0x1100];
-  std::vector<Page> partial;
-  std::vector<std::uint64_t> uses;
+  uint16_t pages[0x1100];
+  base::Vec<Page> partial;
+  base::Vec<uint64_t> uses;
   // One- and two-byte scalars need a single indexed load.
   unsigned char narrow[2048];
-  std::vector<ScalarBlock> blocks;
+  base::Vec<ScalarBlock> blocks;
   HotEdges hot;
   detail::FullRows full;
   unsigned uniform = 0;
   bool wide_only = false;
-  std::uint64_t count_heads = 0;
+  uint64_t count_heads = 0;
 
   // If the only required scalar is followed by nullable, disjoint
   // repetitions, each occurrence starts exactly one non-overlapping hit.
   // Only count() can ignore the optional trailing scalars.
-  static std::uint64_t starts(const detail::Program& p, const Alphabet& a) {
+  static uint64_t starts(const detail::Program& p, const Alphabet& a) {
     using detail::Op;
     auto head = p.code[p.entry];
     if (head.op != Op::byte || p.names.captures()) return 0;
@@ -40,10 +41,10 @@ struct ScalarRows : detail::TaggedRows {
         return 0;
       pc = n.b;
     }
-    return std::uint64_t{1} << p.entry;
+    return uint64_t{1} << p.entry;
   }
 
-  std::optional<size_t> count(const detail::Program& p, View s, ScalarRows& t) {
+  base::Option<size_t> count(const detail::Program& p, View s, ScalarRows& t) {
     if (!count_heads) return TaggedRows::count(p, s, t);
     size_t total = 0;
     for (size_t pos = 0; pos < s.size();)
@@ -105,7 +106,7 @@ struct ScalarRows : detail::TaggedRows {
       if (at == s.size() || next(s, at) != column) return pos;
       if (at - prior != stride) return mixed_run(s, pos, column, last);
     }
-    auto block = std::find_if(blocks.begin(), blocks.end(), [&](const auto& b) {
+    auto block = base::find_if(blocks.begin(), blocks.end(), [&](const auto& b) {
       return b.column == column && b.first <= cp && cp <= b.last;
     });
     if (block == blocks.end()) {
@@ -124,7 +125,7 @@ struct ScalarRows : detail::TaggedRows {
   void assign(int lo, int hi, unsigned id) {
     while (lo < hi) {
       auto& page = pages[lo >> 8];
-      int len = std::min(256 - (lo & 255), hi - lo);
+      int len = base::min(256 - (lo & 255), hi - lo);
       if (len == 256)
         page = id;
       else {
@@ -132,20 +133,20 @@ struct ScalarRows : detail::TaggedRows {
           partial.emplace_back().fill(page);
           page = split + partial.size() - 1;
         }
-        std::fill_n(partial[page - split].data() + (lo & 255), len, id);
+        base::fill_n(partial[page - split].data() + (lo & 255), len, id);
       }
       lo += len;
     }
   }
 
   bool build(const detail::Program& p, const Alphabet& alphabet) {
-    using Mask = std::uint64_t;
+    using Mask = uint64_t;
     uses.resize(alphabet.sets.size());
     for (size_t pc = 1; pc < p.code.size(); ++pc) {
       auto n = p.code[pc];
       if (n.op == detail::Op::byte) uses[n.a] |= Mask{1} << pc;
     }
-    std::vector<std::pair<int, Mask>> events;
+    base::Vec<base::Pair<int, Mask>> events;
     bool all_wide = true;
     for (size_t i = 0; i < uses.size(); ++i) {
       if (!uses[i]) continue;
@@ -160,8 +161,8 @@ struct ScalarRows : detail::TaggedRows {
         events.emplace_back(interval.hi + 1, uses[i]);
       }
     }
-    std::sort(events.begin(), events.end());
-    std::fill_n(pages, std::size(pages), 1);
+    base::sort(events.begin(), events.end());
+    base::fill_n(pages, base::size(pages), 1);
     Mask bits = 0;
     int last = 0;
     for (auto [at, change] : events) {
@@ -173,19 +174,19 @@ struct ScalarRows : detail::TaggedRows {
       bits ^= change;
       last = at;
     }
-    for (size_t i = 0; i < std::size(narrow); i += 256) {
+    for (size_t i = 0; i < base::size(narrow); i += 256) {
       auto page = pages[i >> 8];
       if (page < split)
-        std::fill_n(narrow + i, 256, page);
+        base::fill_n(narrow + i, 256, page);
       else
-        std::copy_n(partial[page - split].data(), 256, narrow + i);
+        base::copy_n(partial[page - split].data(), 256, narrow + i);
     }
-    wide_only = std::all_of(std::begin(narrow), std::end(narrow),
-                            [](auto c) { return c == 1; });
+    wide_only = base::all_of(base::begin(narrow), base::end(narrow),
+                             [](auto c) { return c == 1; });
     if (wide_only) {
       // Materialize one shared page per uniform column when every
       // consuming predicate excludes the narrow alphabet.
-      std::uint16_t shared[256]{};
+      uint16_t shared[256]{};
       for (size_t i = 0; i < 256; ++i) {
         auto& id = pages[i];
         if (id >= split) continue;
@@ -226,7 +227,7 @@ struct ScalarRows : detail::TaggedRows {
       ++pos;
       return narrow[lead];
     }
-    if constexpr (std::endian::native == std::endian::little) {
+    if constexpr (base::little_endian) {
       if (lead >= 224 && s.size() - pos >= 4) {
         int cp = utf8::impl::three(s.data() + pos);
         if (cp >= 0) {

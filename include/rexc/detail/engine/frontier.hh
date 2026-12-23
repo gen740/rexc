@@ -1,7 +1,7 @@
 #pragma once
-#include <unordered_map>
-
+#include "../base/storage.hh"
 #include "../scan/entry.hh"
+#include "state_index.hh"
 
 namespace rexc::detail {
 
@@ -9,8 +9,8 @@ namespace rexc::detail {
 // Cache only reachable frontiers. The last edge that killed every old
 // thread is a safe restart point for the ordered capture machine.
 class Frontier {
-  using Id = std::uint16_t;
-  using Key = std::vector<Id>;
+  using Id = uint16_t;
+  using Key = base::Vec<Id>;
   static constexpr Id reset = 32768, accept = 65535;
 
   struct Hash {
@@ -27,33 +27,33 @@ class Frontier {
 
   const Program& p;
   const Entry& entry;
-  std::unordered_map<Key, Id, Hash> index;
+  StateIndex<Key, Id, Hash> index;
   // Keep the hot transition table at a power-of-two stride. Only a
   // cache miss or the final EOF check needs the active instruction list.
-  std::vector<Row> rows{1};
-  std::vector<const Key*> keys{nullptr};
-  std::vector<unsigned> seen;
+  base::Vec<Row> rows{1};
+  base::Vec<const Key*> keys{1};
+  base::Vec<unsigned> seen;
   unsigned epoch = 0;
   Key stack, next, transient;
   size_t stored = 0;
 
   Id intern(Key& key) {
-    if (auto it = index.find(key); it != index.end()) return it->second;
+    if (auto it = index.find(key); it) return it->id;
     if (rows.size() >= reset - 1 || stored + key.size() > (1u << 20)) {
       transient.swap(key);
       return 0;
     }
     stored += key.size();
-    auto it = index.emplace(key, Id(rows.size())).first;
+    auto it = index.insert(key, Id(rows.size()));
     rows.emplace_back();
-    keys.push_back(&it->first);
-    return it->second;
+    keys.push_back(&it->key);
+    return it->id;
   }
 
   Id step(const Key& active, unsigned char c) {
     bool boundary = (active[0] == 1) != word(c);
     if (!++epoch) {
-      std::fill(seen.begin(), seen.end(), 0);
+      base::fill(seen.begin(), seen.end(), 0);
       ++epoch;
     }
     next.assign(1, word(c) ? 1 : c == '\n' ? 2 : 0);

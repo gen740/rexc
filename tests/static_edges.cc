@@ -1,10 +1,15 @@
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
+#include <algorithm>
 #include <cassert>
 #include <iostream>
+#include <iterator>
 #include <random>
 #include <rexc/rexc.hh>
+#include <string>
+#include <string_view>
+#include <vector>
 
 #include "../bench/edges/workloads.hh"
 

@@ -31,7 +31,7 @@ struct History {
     return n >= 6;
   }
 
-  std::uint64_t masks[256]{};
+  uint64_t masks[256]{};
   bool body[256]{};
   size_t width = 0;
   Interval range;
@@ -56,7 +56,7 @@ struct History {
       }
       for (int c = 0; c < 256; ++c)
         if (set.has(c)) {
-          masks[c] |= std::uint64_t(1) << width;
+          masks[c] |= uint64_t(1) << width;
           if (body[c] != (!pair && n.b != 0)) delimited = false;
         }
       if (pair) {
@@ -67,7 +67,7 @@ struct History {
   }
 
   constexpr size_t body_end(View s) const {
-    if (!std::is_constant_evaluated() && s.size() >= 16) {
+    if (!__builtin_is_constant_evaluated() && s.size() >= 16) {
       if (excluded >= 0) return s.find(char(excluded));
       if (range.hi >= 0) return next_in<true>(s, 0, range);
     }
@@ -80,7 +80,7 @@ struct History {
     auto split = s.size() - width;
     for (size_t i = 0; i < width; ++i)
       if (!(masks[static_cast<unsigned char>(s[split + i])] &
-            (std::uint64_t(1) << i)))
+            (uint64_t(1) << i)))
         return false;
     return true;
   }
@@ -106,8 +106,8 @@ struct History {
       }
       return {};
     }
-    std::uint64_t live = 0;
-    auto done = std::uint64_t(1) << (width - 1);
+    uint64_t live = 0;
+    auto done = uint64_t(1) << (width - 1);
     size_t end = View::npos;
     for (size_t i = start; i < s.size(); ++i) {
       live = ((live << 1) | 1) & masks[static_cast<unsigned char>(s[i])];

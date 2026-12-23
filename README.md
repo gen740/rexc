@@ -18,11 +18,14 @@ dependencies. Include `<rexc/static.hh>` for compile-time patterns,
 `<rexc/dynamic.hh>` for runtime patterns, or `<rexc/rexc.hh>` for both.
 For byte patterns, `<rexc/bytes_static.hh>` and `<rexc/bytes_dynamic.hh>`
 keep the unused compiler and Unicode implementation out of the translation unit.
+All six headers work [without the C++ standard library](docs/api.md#without-the-c-standard-library).
+The example uses `<rexc/tuple.hh>` for structured bindings and `<iostream>` for output.
 Save the following program as `example.cc`.
 
 ```cpp
 #include <iostream>
 #include <rexc/rexc.hh>
+#include <rexc/tuple.hh>
 
 constexpr auto date =
     rexc::regex<R"((?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2}))">;
@@ -30,7 +33,7 @@ constexpr auto date =
 static_assert(date.match("2026-12-14").group<"year">() == "2026");
 
 int main() {
-  std::string_view input = "2026-12-14";
+  rexc::View input = "2026-12-14";
   if (auto m = date.match(input)) {
     auto [full, year, month, day] = m;
     std::cout << year << ' ' << month << ' ' << day << '\n';
@@ -71,7 +74,7 @@ target_link_libraries(app PRIVATE rexc::rexc)
 | `re.find_all(s)` | Iterate over non-overlapping matches |
 
 Use `m[1]` or `m["year"]` for optional captures with either API.
-Static matches also support `m.group<"year">()` and structured bindings.
+Static matches also support `m.group<"year">()`. Add `<rexc/tuple.hh>` for structured bindings.
 Keep the input alive and unchanged while using matches and ranges.
 
 ## Scope and platforms

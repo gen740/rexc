@@ -1,4 +1,5 @@
 #pragma once
+#include "../base/storage.hh"
 #include "byte_heads.hh"
 #include "scan_literal.hh"
 
@@ -11,10 +12,10 @@ struct Required {
   static constexpr int digits = 128;
 
   static constexpr int choose(Bits mask) {
-    for (int c : {'@', '#', ':', '/', '=', ';', '!', '-', '.'})
+    for (int c : base::Array{'@', '#', ':', '/', '=', ';', '!', '-', '.'})
       if (mask.has(c)) return c;
     for (int i = 0; i < 2; ++i)
-      if (mask.words[i]) return i * 64 + std::countr_zero(mask.words[i]);
+      if (mask.words[i]) return i * 64 + base::countr_zero(mask.words[i]);
     return mask.has(digits) ? digits : -1;
   }
 
@@ -22,7 +23,7 @@ struct Required {
   // branches or variable-width scalars. Skipping saves preserves offsets.
   struct Tail {
     // Store only ASCII membership. Non-ASCII guards are never recorded.
-    std::uint64_t sets[4][2]{};
+    uint64_t sets[4][2]{};
     unsigned count = 0;
 
     bool accepts(View s, size_t i) const {
@@ -43,7 +44,7 @@ struct Required {
     if (p.code.size() > 1024 ||
         (p.names.size() < 2 && p.code[p.entry].op != Op::begin))
       return;
-    std::vector<Bits> needed(p.code.size());
+    base::Vec<Bits> needed(p.code.size());
     for (int i = 1; i < int(p.code.size()); ++i) {
       auto n = p.code[i];
       auto& mask = needed[i];
@@ -75,7 +76,7 @@ struct Required {
         if (pc >= 0) return;
         pc = n.b;
       }
-      while (pc > 0 && tail.count < std::size(tail.sets)) {
+      while (pc > 0 && tail.count < base::size(tail.sets)) {
         auto n = p.code[pc];
         pc = n.b;
         if (n.op == Op::save) continue;
@@ -83,7 +84,7 @@ struct Required {
         if (interval(n.a).hi >= 128) break;
         auto bits = ascii(n.a);
         if (bits.words[2] || bits.words[3]) break;
-        std::copy_n(bits.words, 2, tail.sets[tail.count++]);
+        base::copy_n(bits.words, 2, tail.sets[tail.count++]);
       }
     };
     extend(a, byte);
@@ -95,7 +96,7 @@ struct Required {
       auto mask = needed[p.entry];
       for (int i = 0; i < 2; ++i)
         for (auto bits = mask.words[i]; bits; bits &= bits - 1) {
-          int c = i * 64 + std::countr_zero(bits);
+          int c = i * 64 + base::countr_zero(bits);
           Tail candidate;
           extend(candidate, c);
           if (candidate.count >= 2 && candidate.count > a.count) {

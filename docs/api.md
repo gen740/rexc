@@ -11,13 +11,18 @@ Compile with C++20. Pick the narrowest header that provides the APIs you use.
 | [`<rexc/bytes_dynamic.hh>`](../include/rexc/bytes_dynamic.hh) | Dynamic byte patterns without static or Unicode plans |
 | [`<rexc/bytes.hh>`](../include/rexc/bytes.hh) | Both byte APIs without Unicode tables |
 
+All six headers work [without the C++ standard library](#without-the-c-standard-library).
+Include [tuple.hh](../include/rexc/tuple.hh) for structured bindings on static matches.
+
 **Optional headers** — [diagnostics.hh](../include/rexc/diagnostics.hh)
 reports search paths and emitted code size. [experimental/engines.hh](../include/rexc/experimental/engines.hh)
 contains research engines with separate stability guarantees.
 
 **Unicode 16.0 is the default.** Supply UTF-8 in ordinary `char` strings.
 The default headers also expose their byte counterparts under `rexc::bytes`.
-All inputs are `std::string_view` values. Offsets and lengths count bytes.
+Inputs and results use `rexc::View`, a borrowed pointer and byte count.
+It accepts C strings, `std::string` and `std::string_view`. You can assign
+a result to `std::string_view` without copying. Offsets and lengths count bytes.
 
 ## Creating a pattern
 
@@ -110,7 +115,7 @@ Use a fixed pattern or dereference a successful `rexc::compile` result.
 | `re.search(s, offset)` | Start searching at a byte offset, keeping anchors relative to the original input |
 | `re.capture_count()` | Number of capturing groups, excluding group 0 |
 | `re.find_all(s)` | An input range of non-overlapping matches in order |
-| `re.find_all(s).count()` | Number of matches in the range as `std::size_t`, including empty matches |
+| `re.find_all(s).count()` | Number of matches in the range as `size_t`, including empty matches |
 | `re.test(s)` or `re(s)` | A Boolean indicating a full match |
 | `re.contains(s)` | A Boolean indicating a match anywhere |
 
@@ -134,11 +139,12 @@ int main() {
   success. Both `m.view()` and group 0 refer to the entire match. Capture
   groups are numbered from 1 in order of opening parenthesis.
 - For static patterns, `m.group<1>()`, `m.group<"year">()`, and structured
-  bindings yield `std::string_view` values. A group that did not participate
+  bindings yield `rexc::View` values. A group that did not participate
   yields an empty view. An invalid index or name is a compile-time error.
-- `m[i]` and the name lookup `m["name"]` return
-  `std::optional<std::string_view>`. An unknown or unmatched group yields
-  `std::nullopt`.
+- `m[i]` and `m["name"]` return a `rexc::Capture`. A null pointer means the
+  group is absent. A group that matched zero bytes has a non-null pointer
+  at its position in the input. When the input is `std::string_view{}`,
+  a successful empty match points to a shared empty string.
 - **Matches and ranges borrow the input.** Keep the input buffer alive and
   unchanged while using them. Dynamic matches that need group metadata retain
   the compiled pattern. A dynamic range retains it unless the search
@@ -153,11 +159,19 @@ A successful empty capture and a missing capture are distinct.
 int main() {
   constexpr auto fields = rexc::regex<"(?<first>a)?(?<second>b*)">;
   constexpr auto m = fields.match("");
-  static_assert(m && !m["first"]);
-  static_assert(m["second"].has_value() && m["second"]->empty());
+  static_assert(m && m["first"] == nullptr);
+  static_assert(m["second"] != nullptr && m["second"]->empty());
   static_assert(fields.capture_count() == 2);
 }
 ```
+
+| Member | Meaning |
+| --- | --- |
+| `pointer`, `length` | Borrowed bytes. An absent capture stores `{nullptr, 0}`. |
+| `operator bool()`, `has_value()`, `!= nullptr` | Whether the group participated, including an empty match. |
+| `operator*()`, `operator->()`, `value()` | Read the view. An absent capture yields a default empty view without throwing. |
+| `value_or(fallback)` | Read the capture or return a fallback view. |
+| `reset()` | Mark the capture absent. |
 
 ### Reusing capture storage
 
@@ -176,7 +190,8 @@ int main() {
   auto re = rexc::compile("(a)(b)(c)(d)(e)(f)(g)(h)(?<tail>i+)");
   if (!re) return 1;
   rexc::Captures caps;
-  for (auto text : {"abcdefghi", "abcdefghii"}) {
+  const char* lines[] = {"abcdefghi", "abcdefghii"};
+  for (auto text : lines) {
     auto m = re->search(text, caps);
     if (!m || !m["tail"]) return 1;
   }
@@ -197,8 +212,8 @@ and unchanged.
 int main() {
   auto re = rexc::compile(R"((\w+)=(\d+))");
   if (!re) return 1;
-  std::size_t bytes = 0;
-  std::string_view last;
+  size_t bytes = 0;
+  rexc::View last;
   for (const auto& m : re->find_all("x=3 y=12")) {
     bytes += m.view().size();
     last = *m[2];
@@ -250,8 +265,9 @@ Backreferences, lookahead and lookbehind are unsupported. See
 
 ### Compilation limits
 
-The following limits apply to byte plans. See [Unicode properties](#unicode-properties)
-for scalar storage limits. Both byte compilers allow 63 levels of nested parentheses.
+The following limits apply to `rexc::bytes`. Both byte compilers allow 63
+levels of nested parentheses. See [Unicode properties](#unicode-properties)
+for scalar storage limits.
 
 | Resource | Static | Dynamic |
 | --- | ---: | ---: |
@@ -297,25 +313,69 @@ The earlier lightweight UTF-8 wrapper is internal. When migrating, use
 explicit ASCII ranges such as `[0-9]` if Unicode shorthand classes are too
 broad. Validate separately if you need to reject a malformed subject in full.
 
+## Without the C++ standard library
+
+Use the same headers for SIMD scans, DFA execution, capture extraction, Unicode
+and native JIT. No build switch selects a different matcher.
+
+```cpp
+#include <rexc/rexc.hh>
+
+int main() {
+  constexpr char input[] = {'i', 'd', '='};
+  constexpr auto field = rexc::regex<"(?<key>[a-z]+)=(?<value>.*)">;
+  auto m = field.match(input, sizeof(input));
+  if (!m || m["key"] != "id" || !m["value"] || !m["value"]->empty()) return 1;
+
+  auto keys = rexc::compile(R"(\p{L}+)");
+  if (!keys) return 2;
+  return keys->search({input, sizeof(input)}).view() == "id" ? 0 : 3;
+}
+```
+
+- `compile`, `match`, `prefix`, `test`, `contains` and `find_all` accept
+  `(data, size)`. Counted buffers may contain zero bytes and need no terminator.
+  A null pointer fails even at size zero. Pass `""` for an empty string.
+- `search(text, offset)` keeps its existing meaning. For a counted buffer, use
+  `search({data, size})` or `search(data, size, offset)`.
+- `m.view()` and `*m[i]` are borrowed views. Use `data()` and `size()`
+  together. Check `if (m[i])` before dereferencing a capture.
+
+For a standalone Clang or GCC build, disable exception handling and link with
+the C driver. With exceptions enabled, the compiler can emit references to
+the C++ exception runtime even when no C++ library headers are included.
+
+```sh
+c++ -std=c++20 -O2 -Iinclude -nostdinc++ -fno-exceptions -fno-rtti -c example.cc
+cc example.o -o example
+```
+
+The engine uses C memory routines. Dynamic storage defaults to `malloc` and
+`free`. To supply your own allocator, define both `REXC_MALLOC(n)` and
+`REXC_FREE(p)` consistently before including rexc in every translation unit.
+Required allocations must succeed. Allocation failure terminates execution.
+Native JIT also needs operating system support for executable memory.
+
 ## Experimental execution paths
 
 Include [experimental/engines.hh](../include/rexc/experimental/engines.hh) and use
 `rexc::experimental`. Constructors take a pattern unless otherwise noted.
-They throw `rexc::Error` for unsupported plans. Use the standard API
-when a plan is unavailable. See the [measurements](engine/jit.md#experiments).
+These constructors throw `rexc::Error` for unsupported plans when exceptions
+are enabled. Without exceptions this terminates execution. Use `compile()`
+for recoverable pattern errors. See the [measurements](engine/jit.md#experiments).
 
 - `LoopDfa::test(text)` performs a full match. Each instance lazily
   expands up to 512 states and can throw on reaching that limit during
   matching. Use one instance per worker.
-- `TaggedDfa::match(text)` returns `std::optional<Groups>`. The nine
-  optional views hold the whole match and up to eight captures. Only
+- `TaggedDfa::match(text)` returns an optional group array. The nine
+  `Capture` slots hold the whole match and up to eight captures. Only
   deterministic chains of bytes, capture boundaries and greedy byte
   loops with disjoint exits qualify. Requires native JIT support and
   at most 16 distinct table-backed classes. Use one instance per worker.
 - `ChunkDfa::test(text)` performs a full match with up to 16 DFA states.
-- `Dictionary(std::vector<std::string>)` owns up to 1,000 byte literals
+- `Dictionary(words)` owns up to 1,000 byte literals
   of at least three bytes each. `find(text)` returns the earliest byte
-  offset or `std::string_view::npos`. Both Dictionary and ChunkDfa
+  offset or `rexc::View::npos`. Both Dictionary and ChunkDfa
   require little-endian AArch64 NEON or SSSE3 enabled at compile time.
 
 ## Unicode properties
@@ -377,6 +437,10 @@ int main() {
 
 ## Migrating existing code
 
+Add `#include <rexc/tuple.hh>` if you destructure a static match. Include
+`<string_view>` directly if you name `std::string_view`. Use `auto` or
+`rexc::View` for views and `range.end()` for the iterator sentinel.
+
 To migrate from the earlier Unicode headers, drop the `unicode::` qualifier
 and include the corresponding default header. For earlier byte semantics,
 add `bytes::` to expression and match types and to pattern creation calls.
@@ -384,5 +448,6 @@ add `bytes::` to expression and match types and to pattern creation calls.
 Use member calls such as
 `re.search(text, offset)` and `re.find_all(text)` for both kinds of expression.
 Replace `jit_enabled()` with a comparison against `JitStatus::ready`.
-To count participating groups, inspect slots zero through `re.capture_count()`
-and count engaged optionals, including empty captures.
+Use `auto` or `rexc::Capture` for indexed groups previously declared as
+`std::optional<std::string_view>`. Check `if (capture)` before reading a
+group when absence matters. `value()` no longer throws on a missing group.

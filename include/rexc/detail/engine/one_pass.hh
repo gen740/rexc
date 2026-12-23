@@ -1,4 +1,5 @@
 #pragma once
+#include "../base/storage.hh"
 #include "../jit/tagged.hh"
 #include "../scan/scan.hh"
 
@@ -15,14 +16,14 @@ struct OnePass {
     unsigned char status = 0;
   };
 
-  std::vector<First> first;
+  base::Vec<First> first;
 
   struct Run {
     int excluded = -1, delimiter = -1, suffix = -1, second = -1;
     size_t before = 0, after = 0;
   };
 
-  std::vector<Run> runs;
+  base::Vec<Run> runs;
 
   // Collapse a negated singleton loop. For a lazy loop followed by a
   // fixed prefix, a second negated loop and a fixed tail, the last byte
@@ -79,7 +80,7 @@ struct OnePass {
     if (!tail || p.code[tail].op == Op::end) r.suffix = excluded(child);
   }
 
-  std::unique_ptr<Tagged> native;
+  base::Box<Tagged> native;
   bool anchored = false, speculative = false;
 
   bool build(const Program& p, bool whole = true, bool jit = false) {
@@ -154,7 +155,7 @@ struct OnePass {
       if (!native->match(s, tags)) return false;
     } else {
       if constexpr (TaggedOutput)
-        std::fill_n(tags, 2 * p.names.size(), View::npos);
+        base::fill_n(tags, 2 * p.names.size(), View::npos);
       size_t pos = 0;
       int bounded = -1;
       int pc = anchored ? p.code[p.entry].b : p.entry;
@@ -171,7 +172,7 @@ struct OnePass {
           const auto& r = runs[pc];
           if (r.excluded >= 0) {
             if (r.delimiter < 0) {
-              pos = std::min(s.size(), s.find(char(r.excluded), pos));
+              pos = base::min(s.size(), s.find(char(r.excluded), pos));
               pc = n.b;
               continue;
             }
@@ -182,8 +183,8 @@ struct OnePass {
 #ifdef REXC_DETAIL_NEON
               auto key = vdupq_n_u8(r.suffix);
               while (prefix.size() >= 32) {
-                auto ptr = reinterpret_cast<const std::uint8_t*>(
-                    prefix.data() + prefix.size() - 32);
+                auto ptr = reinterpret_cast<const uint8_t*>(prefix.data() +
+                                                            prefix.size() - 32);
                 auto hi = vceqq_u8(vld1q_u8(ptr + 16), key);
                 auto lo = vceqq_u8(vld1q_u8(ptr), key);
                 if (vmaxvq_u8(vorrq_u8(lo, hi))) break;
@@ -205,7 +206,7 @@ struct OnePass {
 #endif
               auto last = prefix.rfind(char(r.suffix));
               if (last != View::npos && last >= r.before)
-                from = std::max(pos, last + 1 - r.before);
+                from = base::max(pos, last + 1 - r.before);
             }
             // A common first byte (often a space) can cause many
             // failed exits. Locate both bytes before leaving the loop.

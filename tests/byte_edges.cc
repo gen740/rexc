@@ -1,12 +1,17 @@
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
+#include <array>
 #include <cassert>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
 #include <random>
 #include <rexc/bytes.hh>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 #include "../bench/edges/byte_cases.hh"
 
@@ -194,6 +199,20 @@ void check_literal_choices() {
   check("ab(?:cabc|c|cab|a)c",
         std::array<View, 4>{"abcabcc", "abcacc", "abccabcc", "aabcabcc"});
 
+  // Every branch must cover the chosen displacement. Exercise duplicate
+  // keys, a short alternative, and a false pair before a true match.
+  subjects.clear();
+  for (size_t n = 0; n <= 68; ++n) {
+    auto pad = std::string(n, '.');
+    subjects.push_back(pad + "tXm YEP fIN saw fox toy Tom");
+    subjects.push_back(pad + "taM TO sAw ABC cAZ dEZ eOz gEX");
+    subjects.push_back(pad + "TOM" + pad + "ta");
+    subjects.push_back(pad + "to");
+  }
+  for (auto pattern : {"(?i)Tom|Saw|Fin", "(?i)Tom|Tam|Toy|Yep",
+                       "(?i)Tom|Saw|To", "(?i)Tom|Saw|Fin|Fox|Caz|Dez|Eoz|Gex"})
+    check(pattern, subjects);
+
   // Vary every final byte, including collisions in a five-bit projection.
   // Cross the compact list / dictionary boundary and every SIMD tail.
   subjects.clear();
@@ -249,6 +268,19 @@ int main() {
   using namespace std::literals;
   check_literal_choices();
   check_leading_runs();
+  {
+    constexpr std::array<View, 8> inputs{
+        "", "a", "cb", "ab", "cz", "xayzxabbbbbcza", "\xff\x00"sv, "a:3 b:17"};
+    for (auto pattern : {"[ab]|[cy]z", "[ab][c-f]|[d-f][a-m]", "[a-z]+:[0-9]+",
+                         R"([\x80-\xff]\x00|[a-z][0-9])"})
+      check(pattern, inputs);
+    auto fixed = rexc::bytes::compile("a{300}(b)(c)");
+    std::string text = std::string(300, 'a') + "bc";
+    assert(fixed);
+    auto hit = fixed->search(text);
+    assert(hit[1] == "b" && hit[1]->data() == text.data() + 300);
+    assert(hit[2] == "c" && hit[2]->data() == text.data() + 301);
+  }
   // These are storage guarantees for the shared tables and the actual
   // loads in static matchers. The plan types need no extra alignment.
   auto aligned = [](const void* data, size_t bytes) {
@@ -499,6 +531,19 @@ int main() {
     unsigned char table[256];
     set.expand(table);
     for (int i = 0; i < 256; ++i) assert(table[i] == set.has(i));
+  }
+  {
+    Bits sets[8];
+    for (int i = 0; i < 256; ++i)
+      for (int k = 0; k < 8; ++k)
+        if (i & (1 << k)) sets[k].set(i);
+    unsigned char table[256];
+    Bits::expand_flags(table, sets[4], sets[7]);
+    for (int i = 0; i < 256; ++i)
+      assert(table[i] == ((i >> 4 & 1) | (i >> 6 & 2)));
+    Bits::expand_flags(table, sets[0], sets[1], sets[2], sets[3], sets[4],
+                       sets[5], sets[6], sets[7]);
+    for (int i = 0; i < 256; ++i) assert(table[i] == i);
   }
 
   // A token may cross a packet boundary, end exactly on it, or fill

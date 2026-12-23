@@ -1,11 +1,6 @@
 #pragma once
-#include <algorithm>
-#include <atomic>
-#include <bit>
-#include <cstring>
-#include <memory>
-#include <type_traits>
-
+#include "../base/atomic.hh"
+#include "../base/storage.hh"
 #include "../engine/direct.hh"
 
 #if !defined(REXC_DISABLE_JIT) && (defined(__APPLE__) || defined(__linux__)) && \
@@ -24,7 +19,7 @@
 #if defined(__APPLE__) && defined(__aarch64__) && defined(MAP_JIT) && \
     !defined(REXC_DISABLE_MAP_JIT)
 #include <TargetConditionals.h>
-#if TARGET_OS_OSX
+#if TARGET_OS_OSX && __has_builtin(__builtin_available)
 #include <pthread.h>
 #define REXC_APPLE_JIT
 #endif
@@ -44,22 +39,22 @@ constexpr size_t slab_size = 16 * 1024 * 1024;
 constexpr size_t quantum = 64;
 
 struct Slab {
-  std::atomic_flag busy{};
+  base::Flag busy{};
   unsigned char* base = nullptr;
   size_t unit = 0;
   bool per_thread = false;
-  std::uint64_t occupied[slab_size / quantum / 64]{};
+  uint64_t occupied[slab_size / quantum / 64]{};
   size_t hint = 0;
 
   struct Guard {
-    std::atomic_flag& flag;
+    base::Flag& flag;
 
-    explicit Guard(std::atomic_flag& f) : flag(f) {
-      while (flag.test_and_set(std::memory_order_acquire)) {
+    explicit Guard(base::Flag& f) : flag(f) {
+      while (flag.test_and_set(base::acquire)) {
       }
     }
 
-    ~Guard() { flag.clear(std::memory_order_release); }
+    ~Guard() { flag.clear(base::release); }
   };
 
   bool open() {
@@ -87,9 +82,9 @@ struct Slab {
 
   // Intersect [first, end) with the bitmap word containing first.
   // Both shifts stay in [0,63], including a full 64-slot allocation.
-  static std::uint64_t mask(size_t first, size_t end) {
-    constexpr auto all = ~std::uint64_t{0};
-    auto last = std::min(end - first, 64 - first % 64);
+  static uint64_t mask(size_t first, size_t end) {
+    constexpr auto all = ~uint64_t{0};
+    auto last = base::min(end - first, 64 - first % 64);
     return (all >> (64 - last)) << (first % 64);
   }
 
@@ -117,7 +112,7 @@ struct Slab {
         while (i < last) {
           auto used = occupied[i / 64] & mask(i, last);
           if (used) {
-            first = i / 64 * 64 + std::bit_width(used);
+            first = i / 64 * 64 + base::bit_width(used);
             break;
           }
           i = (i / 64 + 1) * 64;
@@ -133,7 +128,7 @@ struct Slab {
     // must never span the end of the mapping.
     const auto stop = end - count + 1;
     if (auto* image = find(hint, stop)) return image;
-    return find(0, std::min(hint, stop));
+    return find(0, base::min(hint, stop));
   }
 
   void recycle(void* ptr, size_t bytes) {
@@ -153,7 +148,7 @@ inline void recycle(void* ptr, size_t bytes) { slab.recycle(ptr, bytes); }
 inline void* publish(const void* code, size_t bytes, bool& protection_failed) {
   if (!bytes || bytes > mapping_size) return nullptr;
   constexpr auto trap = REXC_NATIVE_EMITTER<mapping_size>::trap;
-  using Unit = std::remove_const_t<decltype(trap)>;
+  using Unit = base::remove_const_t<decltype(trap)>;
   if (bytes % sizeof(Unit)) return nullptr;
   auto* dst = slab.acquire(bytes);
   if (!dst) return nullptr;
@@ -170,9 +165,9 @@ inline void* publish(const void* code, size_t bytes, bool& protection_failed) {
     if (slab.per_thread) pthread_jit_write_protect_np(0);
   }
 #endif
-  std::memcpy(dst, code, bytes);
-  std::fill(reinterpret_cast<Unit*>(dst + bytes),
-            reinterpret_cast<Unit*>(dst + length), trap);
+  __builtin_memcpy(dst, code, bytes);
+  base::fill(reinterpret_cast<Unit*>(dst + bytes),
+             reinterpret_cast<Unit*>(dst + length), trap);
 #if defined(REXC_APPLE_JIT)
   if (__builtin_available(macOS 11.0, *)) {
     if (slab.per_thread) pthread_jit_write_protect_np(1);
@@ -285,7 +280,7 @@ class Native {
       publish(small, emit(small.writer));
     } else {
       using Buffer = Workspace<pages::mapping_size>;
-      std::unique_ptr<Buffer> large(new (std::nothrow) Buffer);
+      auto large = base::try_box<Buffer>();
       if (!large) {
         state = JitStatus::allocation_failed;
         return;

@@ -1,6 +1,5 @@
 #pragma once
-#include <optional>
-
+#include "../base/util.hh"
 #include "../scan/scan_literal.hh"
 #include "candidate.hh"
 
@@ -12,7 +11,7 @@ namespace rexc::detail {
 struct Separator {
   int byte = -1;
   bool exact = false;
-  Bits left, right;
+  int first_set = -1, last_set = -1;
   int loop = -1;
   char marker[8]{};
   unsigned length = 0;
@@ -25,7 +24,7 @@ struct Separator {
     skip();
     auto head = p.code[pc];
     if (head.op != Op::byte) return;
-    left = p.sets[head.a];
+    first_set = head.a;
     pc = head.b;
     skip();
     auto split = p.code[pc];
@@ -50,11 +49,11 @@ struct Separator {
         tail = t.b;
       }
       if (!tail && length) {
-        right = p.sets[n.a];
+        last_set = n.a;
         byte = static_cast<unsigned char>(marker[0]);
         // Greedy, untagged runs on each side of a disjoint separator
         // determine both endpoints without replaying the matcher.
-        if (length == 1 && p.names.size() == 1 && !left.has(byte)) {
+        if (length == 1 && p.names.size() == 1 && !p.sets[first_set].has(byte)) {
           int middle = Candidate::plus(p, p.entry);
           exact = middle > 0 && p.code[middle].op == Op::byte &&
                   Candidate::plus(p, p.code[middle].b) == 0;
@@ -76,8 +75,7 @@ struct Separator {
     if (s.size() >= 16 && s.size() <= 128) {
       auto key = vdupq_n_u8(byte);
       auto block = [&](size_t offset) {
-        auto v =
-            vld1q_u8(reinterpret_cast<const std::uint8_t*>(s.data() + offset));
+        auto v = vld1q_u8(reinterpret_cast<const uint8_t*>(s.data() + offset));
         return vceqq_u8(v, key);
       };
       auto ends = [&](size_t j) {
@@ -90,6 +88,8 @@ struct Separator {
     }
 #endif
     if (length > 1 || loop >= 0) {
+      const auto& left = p.sets[first_set];
+      const auto& right = p.sets[last_set];
       for (size_t i = 1; i < s.size(); ++i) {
         i = s.find(marker[0], i);
         if (i == View::npos || s.size() - i <= length) break;
@@ -105,11 +105,13 @@ struct Separator {
       return false;
     }
     size_t stop = 0;
-    return locate<false>(s, 0, stop).has_value();
+    return locate<false>(p, s, 0, stop).has_value();
   }
 
   template <bool Span>
-  std::optional<View> locate(View s, size_t start, size_t& stop) const {
+  Capture locate(const Program& p, View s, size_t start, size_t& stop) const {
+    const auto& left = p.sets[first_set];
+    const auto& right = p.sets[last_set];
     if (s.size() - start < 3) return {};
 #ifdef REXC_DETAIL_NEON
     // Search positive blocks locally until both neighbors qualify.
@@ -119,15 +121,15 @@ struct Separator {
       while (i < s.size()) {
         if (i >= stop) {
           auto block = scan_byte_blocks(s, i & ~size_t(127), needle);
-          i = std::max(block, i);
-          stop = block + std::min(size_t(128), s.size() - block);
+          i = base::max(block, i);
+          stop = block + base::min(size_t(128), s.size() - block);
         }
         while (stop - i >= 16) {
           auto eq = vceqq_u8(
               vld1q_u8(reinterpret_cast<const uint8_t*>(s.data() + i)), needle);
           auto bits = vget_lane_u64(
               vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(eq), 4)), 0);
-          if (bits) return i + std::countr_zero(bits) / 4;
+          if (bits) return i + base::countr_zero(bits) / 4;
           i += 16;
         }
         for (; i < stop; ++i)
@@ -229,17 +231,18 @@ struct EndRun {
     if (start > s.size() || s.size() - start < size_t(length)) return;
     size_t boundary = s.size();
 #ifdef REXC_DETAIL_NEON
-    if (!std::is_constant_evaluated() && low >= 0 && boundary > start + length) {
+    if (!__builtin_is_constant_evaluated() && low >= 0 &&
+        boundary > start + length) {
       // The anchored prefix can overlap the loop's alphabet. Never
       // consume the required prefix bytes.
       while (boundary - start >= 16) {
-        auto v = vld1q_u8(
-            reinterpret_cast<const std::uint8_t*>(s.data() + boundary - 16));
+        auto v =
+            vld1q_u8(reinterpret_cast<const uint8_t*>(s.data() + boundary - 16));
         auto hits = vcleq_u8(vsubq_u8(v, vdupq_n_u8(low)), vdupq_n_u8(span));
         auto mask = vget_lane_u64(
             vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(hits), 4)), 0);
-        auto n = std::countl_one(mask) / 4;
-        boundary -= std::min<size_t>(n, boundary - start - length);
+        auto n = base::countl_one(mask) / 4;
+        boundary -= base::min<size_t>(n, boundary - start - length);
         if (n != 16 || boundary == start + length) break;
       }
     }
@@ -323,7 +326,7 @@ struct Sequence {
         if (!in(pos) ||
             (left > 1 && !s.substr(start).starts_with(View(bytes, left))))
           continue;
-        auto limit = pos + std::min(maximum, s.size() - pos - right);
+        auto limit = pos + base::min(maximum, s.size() - pos - right);
         do {
           ++pos;
         } while (pos < limit && in(pos));

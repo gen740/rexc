@@ -1,4 +1,5 @@
 #pragma once
+#include "../base/storage.hh"
 #include "../engine/bidirectional.hh"
 #include "../scan/fixed_mask.hh"
 #include "unicode_set.hh"
@@ -11,7 +12,7 @@ namespace rexc::unicode::impl {
 struct ScalarColumns {
   detail::Program projected;
   detail::Bidirectional scanner;
-  std::vector<Spans> predicates;
+  base::Vec<Spans> predicates;
   // Direct projection for every non-ASCII two-byte UTF-8 scalar.
   unsigned char pairs[2048 - 128];
 
@@ -33,7 +34,7 @@ struct ScalarColumns {
     projected.min_bytes = p.min_bytes;
     projected.straight = false;
     projected.code = p.code;
-    std::vector<int> ids(a.sets.size(), -1);
+    base::Vec<int> ids(a.sets.size(), -1);
     for (auto& n : projected.code) {
       if (n.op != detail::Op::byte) continue;
       auto& id = ids[n.a];
@@ -44,35 +45,35 @@ struct ScalarColumns {
         if (!ranges.empty()) {
           size_t i = 0;
           while (i < predicates.size() &&
-                 !std::equal(
+                 !base::equal(
                      ranges.begin(), ranges.end(), predicates[i].begin(),
                      predicates[i].end(),
                      [](Interval x, Interval y) {
-                       return std::max(x.lo, 128) == std::max(y.lo, 128) &&
+                       return base::max(x.lo, 128) == base::max(y.lo, 128) &&
                               x.hi == y.hi;
                      }))
             ++i;
           if (i == 7) return false;
           if (i == predicates.size()) predicates.push_back(ranges);
-          constexpr std::uint64_t stripes[] = {
+          constexpr uint64_t stripes[] = {
               0xaaaaaaaaaaaaaaaaULL, 0xccccccccccccccccULL,
               0xf0f0f0f0f0f0f0f0ULL, 0xff00ff00ff00ff00ULL,
               0xffff0000ffff0000ULL, 0xffffffff00000000ULL};
           bits.words[2] = i == 6 ? 0 : stripes[i];
-          bits.words[3] = i == 6 ? ~std::uint64_t(0) : stripes[i];
+          bits.words[3] = i == 6 ? ~uint64_t(0) : stripes[i];
         }
         auto& sets = projected.sets;
-        id = int(std::find(sets.begin(), sets.end(), bits) - sets.begin());
+        id = int(base::find(sets.begin(), sets.end(), bits) - sets.begin());
         if (id == int(sets.size())) sets.push_back(bits);
       }
       n.a = id;
     }
     if (!scanner.build(projected)) return false;
-    std::fill_n(pairs, sizeof(pairs), 128);
+    base::fill_n(pairs, sizeof(pairs), 128);
     for (size_t i = 0; i < predicates.size(); ++i)
       for (auto span : predicates[i]) {
         if (span.lo >= 2048) break;
-        for (int c = std::max(128, span.lo); c <= std::min(2047, span.hi); ++c)
+        for (int c = base::max(128, span.lo); c <= base::min(2047, span.hi); ++c)
           pairs[c - 128] |= 1u << i;
       }
     return true;
@@ -81,8 +82,8 @@ struct ScalarColumns {
   // Project once per iterator. Keep offsets rather than pointers so a
   // copied iterator can move its string without invalidating a match.
   struct Cursor {
-    std::string bytes;
-    std::vector<size_t> cuts;
+    base::Text bytes;
+    base::Vec<size_t> cuts;
     size_t start = 0, delta = 0;
 
     size_t original(size_t index) {
@@ -100,7 +101,7 @@ struct ScalarColumns {
   }
 
   // Counts do not need byte-offset reconstruction or a growable string.
-  std::optional<size_t> count(View input) {
+  base::Option<size_t> count(View input) {
     char bytes[512];
     if (input.size() > sizeof(bytes)) return {};
     if (detail::FixedMask::ascii_only(input))

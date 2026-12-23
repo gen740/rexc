@@ -5,6 +5,7 @@
 #include <hosq/document.hh>
 #include <hosq/format/json/reader.hh>
 #include <rexc/static.hh>
+#include <string>
 
 using namespace hosq;
 using Code =

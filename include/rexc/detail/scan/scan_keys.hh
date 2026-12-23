@@ -1,13 +1,15 @@
 #pragma once
+#include "../base/util.hh"
 #include "scan_alternatives.hh"
 
 namespace rexc::detail {
 
 // Necessary two-byte keys. Ignoring bit 5 merges ASCII case variants
 // and occasionally admits extra candidates. The caller verifies every hit.
-struct PairKeys {
+template <size_t Capacity>
+struct PairKeyTable {
   Alternatives::PrefixFilter lut;
-  static constexpr size_t capacity = 64;
+  static constexpr size_t capacity = Capacity;
   unsigned char x[capacity]{}, y[capacity]{};
   bool fold = true;
   size_t count = 0;
@@ -48,9 +50,9 @@ struct PairKeys {
     if (count >= 3) {
       constexpr auto width = Alternatives::PrefixFilter::width;
       for (; s.size() - pos >= width + gap; pos += width) {
-        std::uint8_t bits[width];
+        uint8_t bits[width];
         if (auto mask = lut.candidates(s.data() + pos, bits, gap)) {
-          auto lane = std::countr_zero(mask);
+          auto lane = base::countr_zero(mask);
 #ifdef REXC_DETAIL_NEON
           lane /= 4;
 #endif
@@ -73,10 +75,10 @@ struct PairKeys {
     }
     // Limit the lookahead of each stream when keys have unequal density.
     for (; s.size() - pos > gap;) {
-      size_t stop = pos + std::min<size_t>(256, s.size() - pos - gap),
+      size_t stop = pos + base::min<size_t>(256, s.size() - pos - gap),
              best = stop;
       for (size_t i = 0; i < count && best > pos; ++i)
-        best = std::min(
+        best = base::min(
             best, scan_pair<false, Fold>(s, pos, best - 1, x[i], y[i], gap));
       if (best < stop) return best;
       pos = stop;
@@ -84,5 +86,7 @@ struct PairKeys {
     return View::npos;
   }
 };
+
+using PairKeys = PairKeyTable<64>;
 
 }  // namespace rexc::detail

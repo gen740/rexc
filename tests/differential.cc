@@ -1,9 +1,36 @@
 #include <cstdlib>
 #include <iostream>
+#include <iterator>
 #include <random>
 #include <rexc/bytes.hh>
 #include <string>
+#include <string_view>
 #include <vector>
+
+// Compare raw pointer/length pairs with the independent ordered runner,
+// including missing slots and zero-width captures at both ends of a buffer.
+template <rexc::Literal P>
+void check_buffer(std::string_view s, rexc::detail::Mode mode, size_t start,
+                  const rexc::Capture* expected) {
+  using rexc::detail::Mode;
+  constexpr auto re = rexc::bytes::regex<P>;
+  auto got = mode == Mode::search   ? re.search(s.data(), s.size(), start)
+             : mode == Mode::prefix ? re.prefix(s.data(), s.size())
+                                    : re.match(s.data(), s.size());
+  for (size_t i = 0; i <= re.capture_count(); ++i) {
+    if (got[i].pointer != expected[i].pointer ||
+        got[i].length != expected[i].length) {
+      std::cerr << "counted input mismatch " << P.view() << " at " << s.size()
+                << " group " << i << '\n';
+      std::abort();
+    }
+  }
+  if (mode == Mode::full && re.test(s.data(), s.size()) != bool(got))
+    std::abort();
+  if (mode == Mode::search && !start &&
+      re.contains(s.data(), s.size()) != bool(got))
+    std::abort();
+}
 
 // Build the oracle without determinization or run skipping. Compare the
 // address of every captured span, including unmatched and empty groups.
@@ -54,6 +81,8 @@ unsigned pressure(std::mt19937& rng) {
       check(*re);
       check(*portable);
       check(fixed);
+      check_buffer<P>(s, mode, pos, expected);
+      ++checks;
     }
   };
   for (int j = 0; j < 64; ++j) {
@@ -138,6 +167,8 @@ unsigned spans() {
           }
           ++checks;
         };
+        check_buffer<P>(s, mode, start, expected);
+        ++checks;
         check(rexc::bytes::regex<P>);
         check(*native);
         check(*portable);
@@ -259,7 +290,7 @@ int main() {
     }
     auto p = Compiler{pat}.build();
     LargePlan wide(p);
-    std::vector<size_t> workspace;
+    rexc::base::Vec<size_t> workspace;
     std::vector<size_t> scratch(bank_words(p.code.size(), p.names.size()));
     for (int i = 0; i < 50; i++) {
       std::string s;
@@ -365,6 +396,10 @@ int main() {
   n += pressure<R"(a((?:[ab]|\xc2[\x80-\xbf]){18})([ab]))">(rng);
   n += pressure<R"(a((?:[ab]|\xc2[\x80-\xbf]){18})b)">(rng);
   n += pressure<"a([ab]{0,40})([ab]{0,44})b">(rng);
+  // Fixed-width paths must keep the last repeated capture, a missing
+  // zero-count group and a participating empty group at the end distinct.
+  n += spans<"([ab]){2}()$">();
+  n += spans<"^(a){0}()$">();
   n += spans<"(a*?)+b">();
   n += spans<"([ab]*?)+!">();
   n += spans<"^(a+?)(a+)$">();

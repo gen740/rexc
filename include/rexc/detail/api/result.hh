@@ -1,7 +1,5 @@
 #pragma once
-#include <optional>
-#include <utility>
-
+#include "../base/util.hh"
 #include "../compiler/program.hh"
 
 namespace rexc::detail {
@@ -12,11 +10,11 @@ struct NoJit {
 
 template <class Regex>
 class CompileResult {
-  std::optional<Regex> value;
+  base::Option<Regex> value;
   Error failure{};
 
  public:
-  explicit CompileResult(Regex re) : value(std::move(re)) {}
+  explicit CompileResult(Regex re) : value(base::move(re)) {}
 
   explicit CompileResult(Error error) : failure(error) {}
 
@@ -31,11 +29,10 @@ class CompileResult {
 
 template <class Regex, class... Options>
 CompileResult<Regex> compile_pattern(View pattern, Options... options) {
-  try {
-    return CompileResult<Regex>{Regex(pattern, options...)};
-  } catch (Error e) {
-    return CompileResult<Regex>{e};
-  }
+  Error error{};
+  Regex regex(pattern, &error, options...);
+  if (error.detail.data()) return CompileResult<Regex>{error};
+  return CompileResult<Regex>{base::move(regex)};
 }
 
 }  // namespace rexc::detail

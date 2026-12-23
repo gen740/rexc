@@ -1,8 +1,5 @@
 #pragma once
-#include <algorithm>
-#include <cstring>
-#include <iterator>
-
+#include "../base/util.hh"
 #include "../engine/direct.hh"
 #include "jit_code.hh"
 
@@ -13,16 +10,16 @@ namespace rexc::detail::x86 {
 template <size_t Bytes>
 struct Emitter {
   static constexpr size_t capacity = Bytes;
-  using Byte = std::uint8_t;
+  using Byte = uint8_t;
 
   struct Fix {
-    std::uint16_t at, target;
+    uint16_t at, target;
   };
 
   Byte* dst;
   static_assert(capacity > 0 && capacity <= UINT16_MAX);
   size_t used = 0, count = 0, bound = 0;
-  std::uint16_t labels[514];
+  uint16_t labels[514];
   Fix fixes[(capacity + 4) / 5];  // minimum five bytes per branch
 
   explicit Emitter(void* p) : dst(static_cast<Byte*>(p)) {
@@ -41,8 +38,8 @@ struct Emitter {
   }
 
   void branch(unsigned cc, size_t target) {
-    if (used >= capacity || target >= std::size(labels) ||
-        count >= std::size(fixes)) {
+    if (used >= capacity || target >= base::size(labels) ||
+        count >= base::size(fixes)) {
       used = capacity;
       return;
     }
@@ -50,14 +47,14 @@ struct Emitter {
       emit(0x0f, cc);
     else
       put(0xe9);
-    fixes[count++] = {static_cast<std::uint16_t>(used),
-                      static_cast<std::uint16_t>(target)};
+    fixes[count++] = {static_cast<uint16_t>(used),
+                      static_cast<uint16_t>(target)};
     emit(0, 0, 0, 0);
   }
 
   size_t finish(size_t states) {
-    if (states > std::size(labels) - 2 || states != bound || used >= capacity ||
-        count > std::size(fixes))
+    if (states > base::size(labels) - 2 || states != bound || used >= capacity ||
+        count > base::size(fixes))
       return 0;
     labels[states + 1] = used;
     emit(0xb8, 1, 0, 0, 0, 0xc3);  // return true
@@ -66,7 +63,7 @@ struct Emitter {
     if (used >= capacity) return 0;
     for (size_t i = 0; i < count; ++i) {
       auto [at, target] = fixes[i];
-      std::uint32_t rel;
+      uint32_t rel;
       if (at > used || used - at < 4 || target > states + 1 ||
           labels[target] >= used ||
           !displacement<32>(at + 4, labels[target], rel))
@@ -99,7 +96,7 @@ struct Emitter {
     branch(0x85, 0);
   }
 
-  std::uint16_t predicate(unsigned pos, Bits set) {
+  uint16_t predicate(unsigned pos, Bits set) {
     Starts pair(set);
     if (pair.a >= 0 && pair.b < 0) {
       emit(0x80, 0x7f, pos, pair.a);
@@ -117,16 +114,16 @@ struct Emitter {
     auto ref = used;
     emit(0, 0, 0, 0);
     branch(0x83, 0);  // jnc
-    return static_cast<std::uint16_t>(ref);
+    return static_cast<uint16_t>(ref);
   }
 
   void bind_table(size_t at, size_t byte) {
-    std::uint32_t rel = static_cast<std::uint32_t>(byte - at - 4);
-    std::memcpy(dst + at, &rel, 4);
+    uint32_t rel = static_cast<uint32_t>(byte - at - 4);
+    __builtin_memcpy(dst + at, &rel, 4);
   }
 
   size_t fixed(const Direct& p) {
-    if (p.length > std::size(p.ranges) || p.length > 127 ||
+    if (p.length > base::size(p.ranges) || p.length > 127 ||
         (p.run && p.length > 1))
       return 0;
     if (p.run) {
@@ -160,14 +157,14 @@ struct Emitter {
   size_t dfa(const Program& p) {
     auto done = p.rows.size();
     unsigned ends[256]{};
-    if (done > std::size(labels) - 2 || !native_rows(p, ends)) return 0;
+    if (done > base::size(labels) - 2 || !native_rows(p, ends)) return 0;
     for (size_t i = 0; i < done; ++i) {
       if (used >= capacity) return 0;
       labels[i] = used;
       ++bound;
       auto row = p.edges.data() + i * p.width;
       // An absorbing state has the same result for every remaining suffix.
-      if (std::all_of(row, row + p.width, [&](auto dst) { return dst == i; })) {
+      if (base::all_of(row, row + p.width, [&](auto dst) { return dst == i; })) {
         branch(0, done + p.rows[i].accept);
         continue;
       }
@@ -200,12 +197,12 @@ struct LoopEmitter : KernelCode {
   }
 
   void patch(size_t at, size_t target) {
-    std::uint32_t v;
+    uint32_t v;
     if (!patchable(at, target) || !displacement<32>(at + 4, target, v)) {
       failed = true;
       return;
     }
-    std::memcpy(data() + at, &v, 4);
+    __builtin_memcpy(data() + at, &v, 4);
   }
 
   size_t end_check() {
@@ -421,9 +418,9 @@ struct LoopEmitter : KernelCode {
     // Both broadcast operands use signed disp32 relative to the
     // first scalar table. The vectors are stored in reverse table order.
     static_assert(loop[20] == 0x8a && loop[29] == 0x92);
-    std::uint32_t lo = 0u - 32u * (table + 1), hi = lo + 16;
-    std::memcpy(data() + pos + 21, &lo, sizeof(lo));
-    std::memcpy(data() + pos + 30, &hi, sizeof(hi));
+    uint32_t lo = 0u - 32u * (table + 1), hi = lo + 16;
+    __builtin_memcpy(data() + pos + 21, &lo, sizeof(lo));
+    __builtin_memcpy(data() + pos + 30, &hi, sizeof(hi));
   }
 
 #endif

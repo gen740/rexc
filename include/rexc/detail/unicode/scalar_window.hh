@@ -1,4 +1,5 @@
 #pragma once
+#include "../base/util.hh"
 #include "../scan/scan.hh"
 #include "unicode_set.hh"
 
@@ -21,7 +22,7 @@ struct ScalarWindow {
       while (lo <= range.hi) {
         int n = utf8::impl::width(lo);
         constexpr int ends[] = {0, 127, 2047, 65535, 0x10ffff};
-        int hi = std::min(range.hi, ends[n]);
+        int hi = base::min(range.hi, ends[n]);
         widths |= 1u << n;
         if (n == 1) {
           leads.range(lo, hi);
@@ -42,9 +43,9 @@ struct ScalarWindow {
     }
     if (!previous.empty()) {
       for (auto r : previous) {
-        if (r.lo < 128) prior.range(r.lo, std::min(127, r.hi));
+        if (r.lo < 128) prior.range(r.lo, base::min(127, r.hi));
         if (r.hi < 128) continue;
-        auto lo = std::max(r.lo, 128);
+        auto lo = base::max(r.lo, 128);
         if ((lo >> 6) != (r.hi >> 6)) {
           prior.range(128, 191);
           break;

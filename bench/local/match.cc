@@ -2,6 +2,7 @@
 #include <chrono>
 #include <iostream>
 #include <rexc/bytes.hh>
+#include <string_view>
 
 using namespace std::literals;
 

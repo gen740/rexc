@@ -1,4 +1,6 @@
 #pragma once
+#include "../base/atomic.hh"
+#include "../base/storage.hh"
 #include "../scan/inner_literal.hh"
 #include "../scan/triple_keys.hh"
 #include "lazy_rows.hh"
@@ -13,7 +15,7 @@ class Bidirectional : private LazyRows {
   Dfa forward, reverse;
   InnerLiteral inner;
   TripleKeys prefixes;
-  std::atomic_flag busy = ATOMIC_FLAG_INIT;
+  base::Flag busy{};
   unsigned char classes[256]{};
   int width = 0, stride = 0;
 
@@ -23,15 +25,15 @@ class Bidirectional : private LazyRows {
     int next;
   };
 
-  std::vector<int> heads;
-  std::vector<Edge> incoming;
-  std::vector<Id> stack, key;
-  std::vector<unsigned> seen;
+  base::Vec<int> heads;
+  base::Vec<Edge> incoming;
+  base::Vec<Id> stack, key;
+  base::Vec<unsigned> seen;
   unsigned epoch = 0;
 
   void reset(bool locked) {
     if (++epoch == 0) {
-      std::fill(seen.begin(), seen.end(), 0);
+      base::fill(seen.begin(), seen.end(), 0);
       ++epoch;
     }
     key.assign(1, locked ? stop : 0);
@@ -88,7 +90,7 @@ class Bidirectional : private LazyRows {
     Status status;
     unsigned char a, b, c;
 
-    void observe(const Program& p, const std::vector<Id>& active,
+    void observe(const Program& p, const base::Vec<Id>& active,
                  unsigned char byte) {
       if (status == ready || status == disabled) return;
       // All bytes agreeing on every active predicate yield the very same
@@ -119,7 +121,7 @@ class Bidirectional : private LazyRows {
             a = byte;
             return;
           }
-          stop[n++] = i * 64 + std::countr_zero(word);
+          stop[n++] = i * 64 + base::countr_zero(word);
         }
       }
       // Duplicates and an extra stop at NUL are always conservative.
@@ -159,9 +161,9 @@ class Bidirectional : private LazyRows {
     if (stride != width && next == state && !(state & (accept | terminal)) &&
         state != d.initial) {
       auto& hint = d.edges[state + width];
-      auto loop = std::bit_cast<Loop>(hint);
+      auto loop = base::bit_cast<Loop>(hint);
       loop.observe(p, active, c);
-      hint = std::bit_cast<Row>(loop);
+      hint = base::bit_cast<Row>(loop);
     }
     d.edges[edge] = next;
     return next;
@@ -252,7 +254,7 @@ class Bidirectional : private LazyRows {
   // For a subject exactly as wide as the shortest match, every byte
   // must participate. Represent each shortest path by one bit. Intersect
   // the masks for independent columns instead of chasing dependent rows.
-  std::vector<std::uint64_t> shortest;
+  base::Vec<uint64_t> shortest;
   unsigned requests = 0;
 
   void build_shortest(const Program& p) {
@@ -262,7 +264,7 @@ class Bidirectional : private LazyRows {
       unsigned length, paths;
     };
 
-    std::vector<Cost> cost(p.code.size());
+    base::Vec<Cost> cost(p.code.size());
     cost[0] = {0, 1};
     for (int i = 1; i < int(p.code.size()); ++i) {
       auto n = p.code[i];
@@ -275,7 +277,7 @@ class Bidirectional : private LazyRows {
         if (left.length < v.length)
           v = left;
         else if (left.length == v.length)
-          v.paths = std::min(65u, v.paths + left.paths);
+          v.paths = base::min(65u, v.paths + left.paths);
       }
       cost[i] = v;
     }
@@ -285,9 +287,9 @@ class Bidirectional : private LazyRows {
     // Taking its exit suffices for all shortest paths.
     unsigned char representative[256];
     for (unsigned c = 0; c < 256; ++c) representative[classes[c]] = c;
-    std::vector<std::uint64_t> rows(p.min_bytes * width);
-    std::vector<std::uint64_t> paths(p.code.size());
-    paths[p.entry] = ~std::uint64_t(0) >> (64 - root.paths);
+    base::Vec<uint64_t> rows(p.min_bytes * width);
+    base::Vec<uint64_t> paths(p.code.size());
+    paths[p.entry] = ~uint64_t(0) >> (64 - root.paths);
     for (int i = p.entry; i; --i) {
       auto active = paths[i];
       if (!active) continue;
@@ -309,9 +311,9 @@ class Bidirectional : private LazyRows {
           continue;
         }
         while (active) {
-          auto shift = std::countr_zero(active);
-          auto mask = (~std::uint64_t(0) >> (64 - cost[i].paths)) << shift;
-          auto take = ((std::uint64_t(1) << left) - 1) << shift;
+          auto shift = base::countr_zero(active);
+          auto mask = (~uint64_t(0) >> (64 - cost[i].paths)) << shift;
+          auto take = ((uint64_t(1) << left) - 1) << shift;
           paths[n.a] |= take;
           paths[n.b] |= mask ^ take;
           active &= ~mask;
@@ -326,14 +328,14 @@ class Bidirectional : private LazyRows {
  public:
   // At minimum width no intermediate row can accept. Keep plain row
   // offsets on the hot path and test acceptance only on the last byte.
-  std::optional<bool> minimum_match(const Program& p, View text) {
+  base::Option<bool> minimum_match(const Program& p, View text) {
     if (text.empty() || text.size() != p.min_bytes) return {};
-    if (busy.test_and_set(std::memory_order_acquire)) return {};
+    if (busy.test_and_set(base::acquire)) return {};
     Lease lease{busy};
     if (requests < 8 && ++requests == 8) build_shortest(p);
     if (!shortest.empty()) {
       auto masks = shortest.data();
-      std::uint64_t paths = ~std::uint64_t(0);
+      uint64_t paths = ~uint64_t(0);
       for (unsigned char byte : text) {
         paths &= masks[classes[byte]];
         masks += width;
@@ -357,15 +359,15 @@ class Bidirectional : private LazyRows {
   }
 
   // Existence needs no reverse walk. Stop at the first accepting row.
-  std::optional<bool> contains(const Program& p, View text) {
+  base::Option<bool> contains(const Program& p, View text) {
     auto i = inner.next(text, 0);
     if (i == View::npos) return false;
-    if (busy.test_and_set(std::memory_order_acquire)) return {};
+    if (busy.test_and_set(base::acquire)) return {};
     Lease lease{busy};
     Row state = forward.initial;
     // All edges that carry flags terminate this query. The remaining
     // targets can be used directly as the next row base.
-    auto walk = [&]<bool Prefixed>() -> std::optional<bool> {
+    auto walk = [&]<bool Prefixed>() -> base::Option<bool> {
       for (; i < text.size(); ++i) {
         if (Prefixed && state == forward.initial) {
           i = prefixes.next(text, i);
@@ -393,15 +395,15 @@ class Bidirectional : private LazyRows {
       out.reset();
       return true;
     }
-    if (busy.test_and_set(std::memory_order_acquire)) return false;
+    if (busy.test_and_set(base::acquire)) return false;
     Lease lease{busy};
     return walk(p, text, start, out);
   }
 
   // The forward DFA rejects nullable programs at construction. For counts
   // each winning end is the next start, even with ordered alternatives.
-  std::optional<size_t> count(const Program& p, View text) {
-    if (busy.test_and_set(std::memory_order_acquire)) return {};
+  base::Option<size_t> count(const Program& p, View text) {
+    if (busy.test_and_set(base::acquire)) return {};
     Lease lease{busy};
     size_t total = 0, start = 0;
     while (start < text.size() && text.size() - start >= p.min_bytes) {
@@ -423,7 +425,7 @@ class Bidirectional : private LazyRows {
     // Most dense hits are short even when the remaining input is long.
     // Pay for repeated-block detection only after the first cache line.
     if (!prefixes.ready) {
-      auto stop_at = start + std::min<size_t>(64, text.size() - start);
+      auto stop_at = start + base::min<size_t>(64, text.size() - start);
       for (size_t i = start; i < stop_at; ++i) {
         auto c = static_cast<unsigned char>(text[i]);
         auto edge = state + classes[c];
@@ -468,7 +470,7 @@ class Bidirectional : private LazyRows {
         auto from = state;
         if (advance(i) && advance(++i) && advance(++i) && advance(++i)) {
           if (stride != width && from == state)
-            i = std::bit_cast<Loop>(edges[state + width])
+            i = base::bit_cast<Loop>(edges[state + width])
                     .skip<false>(text, i + 1) -
                 1;
           continue;
@@ -521,13 +523,13 @@ class Bidirectional : private LazyRows {
       state = step<true>(p, reverse, state, text[--i]);
       if (!state) return false;
       if (stride != width && state == prev && !(state & (accept | terminal))) {
-        auto loop = std::bit_cast<Loop>(reverse.edges[state + width]);
+        auto loop = base::bit_cast<Loop>(reverse.edges[state + width]);
         i = start + loop.skip<true>(text.substr(start), i - start);
       }
       if (i - start >= 16 && state == prev && text[i - 1] == text[i] &&
           text[i - 16] == text[i]) {
         while (i - start >= 16 &&
-               !std::memcmp(text.data() + i - 16, text.data() + i - 15, 16))
+               !__builtin_memcmp(text.data() + i - 16, text.data() + i - 15, 16))
           i -= 16;
         while (i > start && text[i - 1] == text[i]) --i;
       }

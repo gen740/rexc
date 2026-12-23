@@ -1,4 +1,5 @@
 #pragma once
+#include "../base/util.hh"
 #include "scan.hh"
 
 namespace rexc::detail {
@@ -28,7 +29,7 @@ struct WordRuns {
         _mm256_cmpeq_epi8(_mm256_and_si256(a, b), _mm256_setzero_si256())));
 #elif defined(REXC_DETAIL_NEON)
     auto block = [&](const char* p) {
-      auto v = vld1q_u8(reinterpret_cast<const std::uint8_t*>(p));
+      auto v = vld1q_u8(reinterpret_cast<const uint8_t*>(p));
       auto a = vqtbl1q_u8(vld1q_u8(low), vandq_u8(v, vdupq_n_u8(15)));
       auto b = vqtbl1q_u8(vld1q_u8(high), vshrq_n_u8(v, 4));
       const uint8x16_t bits = {1, 2, 4, 8, 16, 32, 64, 128,
@@ -64,9 +65,9 @@ struct WordRuns {
       return each(text, minimum, [](size_t, size_t) { return true; });
     size_t carry = 0;
     for (size_t i = 0; i < text.size(); i += 32) {
-      size_t n = std::min<size_t>(32, text.size() - i);
+      size_t n = base::min<size_t>(32, text.size() - i);
       unsigned bits = mask(text.data() + i + n - 32) >> (32 - n);
-      size_t prefix = std::countr_one(bits);
+      size_t prefix = base::countr_one(bits);
       if (prefix + carry >= minimum) return true;
       if (minimum <= 32) {
         auto runs = bits & (bits >> 1);
@@ -76,7 +77,7 @@ struct WordRuns {
         if (runs & (runs >> (minimum - 16))) return true;
       }
       if (n < 32) break;
-      carry = prefix == 32 ? carry + 32 : std::countl_one(bits);
+      carry = prefix == 32 ? carry + 32 : base::countl_one(bits);
     }
     return false;
   }
@@ -89,10 +90,10 @@ struct WordRuns {
     for (; text.size() - pos >= 32; pos += 32) {
       unsigned bits = mask(text.data() + pos);
       if (bits == ~0u) continue;
-      unsigned prefix = std::countr_one(bits);
+      unsigned prefix = base::countr_one(bits);
       if (pos + prefix - begin >= minimum && emit(begin, pos + prefix - begin))
         return true;
-      begin = pos + 32 - std::countl_one(bits);
+      begin = pos + 32 - base::countl_one(bits);
       if (minimum > 30) continue;
       unsigned ends = bits & ~(bits >> 1) & 0x7fffffff;
       if (minimum >= 8) {
@@ -102,8 +103,8 @@ struct WordRuns {
       // The first run and any trailing open run are handled separately.
       ends &= ~((1u << prefix) - 1);
       while (ends) {
-        unsigned end = 1 + std::countr_zero(ends);
-        unsigned len = std::countl_one(bits << (32 - end));
+        unsigned end = 1 + base::countr_zero(ends);
+        unsigned len = base::countl_one(bits << (32 - end));
         if (len >= minimum && emit(pos + end - len, len)) return true;
         ends &= ends - 1;
       }

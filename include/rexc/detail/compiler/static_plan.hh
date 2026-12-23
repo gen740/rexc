@@ -1,4 +1,5 @@
 #pragma once
+#include "../base/util.hh"
 #include "../engine/run.hh"
 #include "../scan/suffix.hh"
 #include "compiler.hh"
@@ -11,12 +12,12 @@ struct Shape {
 
 template <Shape S>
 struct Frozen {
-  std::array<Name, S.names> names{};
-  std::array<Bits, S.sets> sets{};
-  std::array<Node, S.code> code{};
-  std::array<Row, S.rows> rows{};
-  std::array<std::uint16_t, S.edges> edges{};
-  std::array<unsigned char, 256> classes;
+  base::Array<Name, S.names> names{};
+  base::Array<Bits, S.sets> sets{};
+  base::Array<Node, S.code> code{};
+  base::Array<Row, S.rows> rows{};
+  base::Array<uint16_t, S.edges> edges{};
+  base::Array<unsigned char, 256> classes;
   int entry, width;
   bool straight;
   size_t length, min_bytes;
@@ -34,9 +35,9 @@ struct Frozen {
     run_set = p.run_set;
     minimum = p.minimum;
     for (size_t i = 0; i < used.names; ++i) names[i] = p.names[i];
-    std::copy_n(p.sets.begin(), used.sets, sets.begin());
-    std::copy_n(p.code.begin(), used.code, code.begin());
-    std::copy_n(p.rows.begin(), used.rows, rows.begin());
+    base::copy_n(p.sets.begin(), used.sets, sets.begin());
+    base::copy_n(p.code.begin(), used.code, code.begin());
+    base::copy_n(p.rows.begin(), used.rows, rows.begin());
   }
 
   constexpr Frozen() = default;
@@ -45,7 +46,7 @@ struct Frozen {
     copy_program(p, used);
     bank_size = p.bank_size;
     empty_after = p.empty_after;
-    std::copy_n(p.edges.begin(), used.edges, edges.begin());
+    base::copy_n(p.edges.begin(), used.edges, edges.begin());
   }
 };
 
@@ -69,14 +70,14 @@ struct Staged {
     // Only consuming instructions enqueue threads. Each can enqueue at
     // most once, and all of them see the same byte at a given position.
     if (c.p.code.size() > limit || c.p.names.size() > Names::compact) {
-      data.bank_size = std::max(size_t{1}, c.p.length);
+      data.bank_size = base::max(size_t{1}, c.p.length);
       if (data.bank_size * c.p.names.size() > limit * Names::compact) {
         unsigned frequency[Compiler::static_limit]{}, lanes[256]{};
         for (auto n : c.p.code)
           if (n.op == Op::byte) ++frequency[n.a];
         for (size_t i = 0; i < c.p.sets.size(); ++i)
           c.p.sets[i].for_each([&](int byte) { lanes[byte] += frequency[i]; });
-        data.bank_size = std::max(1u, *std::max_element(lanes, lanes + 256));
+        data.bank_size = base::max(1u, *base::max_element(lanes, lanes + 256));
         c.check(data.bank_size * c.p.names.size() <= limit * Names::compact,
                 "static capture scratch limit exceeded");
       }
@@ -123,7 +124,7 @@ struct LeadTail {
   consteval LeadTail() {
     auto head = p.code[p.entry];
     if (head.op != Op::byte || p.sets[head.a].words[2]) return;
-    std::array<unsigned short, p.code.size()> widths{};
+    base::Array<unsigned short, p.code.size()> widths{};
     for (size_t i = 1; i < p.code.size(); ++i) {
       auto n = p.code[i];
       if (size_t(n.b) >= i) return;
@@ -139,7 +140,7 @@ struct LeadTail {
       }
     }
     unsigned count = 0;
-    for (auto w : final.words) count += std::popcount(w);
+    for (auto w : final.words) count += base::popcount(w);
     if (!count || count > 64) return;
     width = widths[p.entry];
     if (count == 1) literal = Interval(final).lo;
@@ -182,7 +183,7 @@ template <auto P>
 struct Fixed {
   static constexpr auto& p = program<P>;
   static constexpr auto sets = [] {
-    std::array<int, p.length> result{};
+    base::Array<int, p.length> result{};
     size_t pos = 0;
     for (int pc = p.entry; pc; pc = p.code[pc].b) {
       auto n = p.code[pc];
@@ -190,7 +191,7 @@ struct Fixed {
     }
     return result;
   }();
-  std::array<size_t, 2 * p.names.size()> offsets{};
+  base::Array<size_t, 2 * p.names.size()> offsets{};
   bool begin = false, end = false, possible = true;
 
   consteval Fixed() {
@@ -201,7 +202,7 @@ struct Fixed {
       if (n.op == Op::byte) ++pos;
       if (n.op == Op::save) {
         if (!valid_tag(n.a, p.names.size()))
-          throw Error{0, "invalid static tag"};
+          ::rexc::detail::invalid({0, "invalid static tag"});
         offsets[n.a] = pos;
       }
       if (n.op == Op::begin) {
@@ -226,7 +227,7 @@ struct Fixed {
   }
 
   template <size_t... I>
-  constexpr bool accepts(View s, size_t start, std::index_sequence<I...>) const {
+  constexpr bool accepts(View s, size_t start, base::Indices<I...>) const {
     return (check<I>(static_cast<unsigned char>(s[start + I])) && ...);
   }
 
@@ -234,7 +235,7 @@ struct Fixed {
   // enough to inline into callers even when the search plan grows.
   constexpr bool full(View s) const {
     return possible && s.size() == p.length &&
-           accepts(s, 0, std::make_index_sequence<p.length>{});
+           accepts(s, 0, base::MakeIndices<p.length>{});
   }
 
   constexpr size_t locate(View s, Mode mode, size_t start) const {
@@ -242,14 +243,14 @@ struct Fixed {
         (mode == Mode::full && s.size() != p.length))
       return View::npos;
     auto last = mode == Mode::search && !begin ? s.size() - p.length : 0;
-    if (end) start = std::max(start, s.size() - p.length);
+    if (end) start = base::max(start, s.size() - p.length);
     constexpr auto filter = fixed_filter(p);
     for (; start <= last; ++start) {
       if (mode == Mode::search && !begin && !end) {
 #if defined(REXC_DETAIL_NEON)
         // Fixed constraints bypass dynamic filter dispatch.
         if constexpr (filter.gap >= 3 && !filter.fold) {
-          if (!std::is_constant_evaluated()) {
+          if (!__builtin_is_constant_evaluated()) {
             auto hit =
                 scan_pair<false>(s, start + filter.offset, last + filter.offset,
                                  filter.byte, filter.second, filter.gap);
@@ -262,7 +263,7 @@ struct Fixed {
           start = filter.next(s, start, last);
         if (start == View::npos) return start;
       }
-      if (accepts(s, start, std::make_index_sequence<p.length>{})) return start;
+      if (accepts(s, start, base::MakeIndices<p.length>{})) return start;
     }
     return View::npos;
   }
@@ -314,7 +315,7 @@ struct RangePlusByte {
     if (all.lo == 256 || all.hi >= 0) return;
     for (int i = 255; i >= 0; --i)
       if (set.has(i)) {
-        set.words[i / 64] &= ~(std::uint64_t(1) << (i % 64));
+        set.words[i / 64] &= ~(uint64_t(1) << (i % 64));
         Interval rest(set);
         if (rest.hi >= 0) {
           lo = rest.lo;
@@ -329,7 +330,7 @@ struct RangePlusByte {
     if (start >= s.size()) return View::npos;
     if (s.size() >= 32) {
       for (;;) {
-        auto base = std::min(s.size() - 32, start);
+        auto base = base::min(s.size() - 32, start);
         auto x = _mm256_loadu_si256(
             reinterpret_cast<const __m256i*>(s.data() + base));
         auto biased = _mm256_add_epi8(x, _mm256_set1_epi8(char(128 - lo)));
@@ -338,7 +339,7 @@ struct RangePlusByte {
         auto one = _mm256_cmpeq_epi8(x, _mm256_set1_epi8(char(extra)));
         auto mask = unsigned(_mm256_movemask_epi8(_mm256_or_si256(range, one))) &
                     (~0u << (start - base));
-        if (mask) return base + std::countr_zero(mask);
+        if (mask) return base + base::countr_zero(mask);
         start = base + 32;
         if (start == s.size()) return View::npos;
       }
@@ -355,7 +356,7 @@ struct RangePlusByte {
 // 32-byte band. Out-of-band NEON table indices produce zero.
 struct NarrowClass {
   int lo = 256;
-  std::uint8_t values[32]{};
+  uint8_t values[32]{};
 
   consteval explicit NarrowClass(const Bits& set) {
     for (int c = 0; c < 256; ++c)
@@ -373,7 +374,7 @@ struct NarrowClass {
     if (i >= s.size()) return View::npos;
     auto table = vld1q_u8_x2(values);
     auto test = [&](size_t pos) {
-      auto v = vld1q_u8(reinterpret_cast<const std::uint8_t*>(s.data() + pos));
+      auto v = vld1q_u8(reinterpret_cast<const uint8_t*>(s.data() + pos));
       return vqtbl2q_u8(table, vsubq_u8(v, vdupq_n_u8(lo)));
     };
     for (; s.size() - i >= 64; i += 64) {
@@ -384,7 +385,7 @@ struct NarrowClass {
     for (; s.size() - i >= 16; i += 16) {
       auto bits = vget_lane_u64(
           vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(test(i)), 4)), 0);
-      if (bits) return i + std::countr_zero(bits) / 4;
+      if (bits) return i + base::countr_zero(bits) / 4;
     }
     for (; i < s.size(); ++i) {
       auto index = unsigned(static_cast<unsigned char>(s[i]) - lo);
@@ -401,7 +402,7 @@ alignas(32) inline constexpr RunTable<P> run_table{};
 template <auto P>
 alignas(table_alignment) inline constexpr auto suffix_table = [] {
   constexpr Suffix suffix(program<P>);
-  std::array<unsigned char, 256> result{};
+  base::Array<unsigned char, 256> result{};
   suffix.classify(program<P>, result.data());
   return result;
 }();

@@ -1,6 +1,5 @@
 #pragma once
-#include <cstring>
-
+#include "../base/util.hh"
 #include "byte_heads.hh"
 #include "scan_class.hh"
 #include "scan_literal.hh"
@@ -52,7 +51,7 @@ inline bool for_each_literal(View pattern, auto append) {
     if (endings.has(static_cast<unsigned char>(text[i + gap])) &&
         verify(text.substr(i, width)))
       return text.substr(i, width);
-    if (std::is_constant_evaluated())
+    if (__builtin_is_constant_evaluated())
       i = text.find(first, i + 1);
     else
       i = marker.next_with(text, i + 1, end, endings, int(gap));
@@ -96,15 +95,15 @@ struct Alternatives {
         if (count + pending + 1 >= capacity ||
             !collect(p, n.a, captured, first, pending + 1, capacity))
           return false;
-        if (prefix > std::size(bytes) - used) return false;
-        if (prefix) std::copy_n(bytes + first, prefix, bytes + used);
+        if (prefix > base::size(bytes) - used) return false;
+        if (prefix) base::copy_n(bytes + first, prefix, bytes + used);
         first = used;
         used += prefix;
         pc = n.b;
         continue;
       }
       if (captured && n.op == Op::save && n.a == 3 && !n.b) break;
-      if (n.op != Op::byte || used >= std::size(bytes)) return false;
+      if (n.op != Op::byte || used >= base::size(bytes)) return false;
       auto branch = p.code[n.b];
       if (branch.op == Op::alt && branch.b == 0) {
         auto loop = p.code[branch.a];
@@ -125,7 +124,7 @@ struct Alternatives {
   }
 
   constexpr bool append(size_t first, bool has_tail) {
-    if (size_t(count) >= std::size(lengths) || used - first > UINT8_MAX ||
+    if (size_t(count) >= base::size(lengths) || used - first > UINT8_MAX ||
         used == first || (count && extended != has_tail))
       return false;
     extended = has_tail;
@@ -133,20 +132,20 @@ struct Alternatives {
     first_bytes.set(static_cast<unsigned char>(bytes[first]));
     suffix = bytes[used - 1];
     lengths[count++] = static_cast<unsigned char>(used - first);
-    longest = std::max(longest, used - first);
+    longest = base::max(longest, used - first);
     return true;
   }
 
   // Each bit represents one branch, in source order. Intersecting all
   // four tables identifies exact pairs of bytes, including binary data.
   struct PrefixFilter {
-    std::uint8_t low[2][16]{}, high[2][16]{}, offsets[buckets]{};
+    uint8_t low[2][16]{}, high[2][16]{}, offsets[buckets]{};
 #ifdef REXC_DETAIL_NEON
-    std::uint8_t initial[64]{};
-    std::uint8_t third[16]{};
+    uint8_t initial[64]{};
+    uint8_t third[16]{};
     bool wide = false;
 #else
-    std::uint8_t initial[16]{};
+    uint8_t initial[16]{};
 #endif
     int base = -1;
     bool ready = false, capitals = false;
@@ -168,7 +167,7 @@ struct Alternatives {
 #endif
 
     constexpr void build(const Alternatives& a) {
-      if (size_t(a.count) > std::size(offsets)) return;
+      if (size_t(a.count) > base::size(offsets)) return;
       // If every branch starts with two scalars of the same UTF-8
       // width, their final bytes discriminate better than lead bytes.
       size_t step = 0;
@@ -207,10 +206,10 @@ struct Alternatives {
         int first = 255, last = 0;
         for (int i = 0; i < a.count; ++i) {
           int c = a.bytes[offsets[i]];
-          first = std::min(first, c);
-          last = std::max(last, c);
+          first = base::min(first, c);
+          last = base::max(last, c);
         }
-        if (size_t(last - first) < std::size(initial) && last - first < 32) {
+        if (size_t(last - first) < base::size(initial) && last - first < 32) {
 #ifdef REXC_DETAIL_NEON
           wide = last - first >= 16;
 #endif
@@ -252,7 +251,7 @@ struct Alternatives {
     static size_t skip_lower([[maybe_unused]] View text, size_t start) {
 #if defined(REXC_DETAIL_NEON)
       for (; text.size() - start >= 64; start += 64) {
-        auto p = reinterpret_cast<const std::uint8_t*>(text.data() + start);
+        auto p = reinterpret_cast<const uint8_t*>(text.data() + start);
         auto a = vandq_u8(vld1q_u8(p), vld1q_u8(p + 16));
         auto b = vandq_u8(vld1q_u8(p + 32), vld1q_u8(p + 48));
         if (!vminvq_u8(vandq_u8(vandq_u8(a, b), vdupq_n_u8(32)))) break;
@@ -274,7 +273,7 @@ struct Alternatives {
     template <bool Multi = false>
     size_t skip_pairs([[maybe_unused]] View text, size_t start) const {
 #if defined(REXC_DETAIL_NEON)
-      auto possible = [&](const std::uint8_t* p) {
+      auto possible = [&](const uint8_t* p) {
         auto x = vsubq_u8(vld1q_u8(p), vdupq_n_u8(base));
 
         auto next = vld1q_u8(p + gap);
@@ -296,14 +295,14 @@ struct Alternatives {
                           : vqtbl1q_u8(vld1q_u8(initial), x);
         return vandq_u8(heads, vqtbl1q_u8(vld1q_u8(low[1]), y));
       };
-      auto lookahead = Multi ? std::max(size_t(5), offset + gap) : gap;
+      auto lookahead = Multi ? base::max(size_t(5), offset + gap) : gap;
       for (; text.size() - start >= 32 + lookahead; start += 32) {
-        auto p = reinterpret_cast<const std::uint8_t*>(text.data() + start +
-                                                       (Multi ? offset : 0));
+        auto p = reinterpret_cast<const uint8_t*>(text.data() + start +
+                                                  (Multi ? offset : 0));
         if (vmaxvq_u8(vorrq_u8(possible(p), possible(p + 16)))) break;
       }
 #elif defined(REXC_DETAIL_AVX2)
-      auto table = [](const std::uint8_t* t) {
+      auto table = [](const uint8_t* t) {
         return _mm256_broadcastsi128_si256(
             _mm_loadu_si128(reinterpret_cast<const __m128i*>(t)));
       };
@@ -329,10 +328,10 @@ struct Alternatives {
     }
 
     // Both loads are in bounds when there are at least width + gap bytes.
-    auto candidates(const char* p, std::uint8_t* bits, size_t gap = 1) const {
+    auto candidates(const char* p, uint8_t* bits, size_t gap = 1) const {
 #ifdef REXC_DETAIL_NEON
       auto lookup = [&](int j) {
-        auto x = vld1q_u8(reinterpret_cast<const std::uint8_t*>(p + j * gap));
+        auto x = vld1q_u8(reinterpret_cast<const uint8_t*>(p + j * gap));
         auto l = vqtbl1q_u8(vld1q_u8(low[j]), vandq_u8(x, vdupq_n_u8(15)));
         auto h = vqtbl1q_u8(vld1q_u8(high[j]), vshrq_n_u8(x, 4));
         return vandq_u8(l, h);
@@ -359,7 +358,7 @@ struct Alternatives {
           wasm_i8x16_bitmask(wasm_i8x16_ne(hits, wasm_i8x16_splat(0)));
       if (mask) wasm_v128_store(bits, hits);
 #elif defined(REXC_DETAIL_AVX2)
-      auto table = [](const std::uint8_t* t) {
+      auto table = [](const uint8_t* t) {
         return _mm256_broadcastsi128_si256(
             _mm_loadu_si128(reinterpret_cast<const __m128i*>(t)));
       };
@@ -465,7 +464,7 @@ struct Alternatives {
   static bool candidate(View s) {
     return s.size() >= 5 && s.size() <= limit &&
            (ordinary_byte[static_cast<unsigned char>(s.front())] ||
-            s.front() == '(') &&
+            s.starts_with("(?:")) &&
            s.find('|') != View::npos;
   }
 
@@ -475,10 +474,10 @@ struct Alternatives {
     size_t minimum = View::npos;
     if (!for_each_literal(s, [&](View part) {
           size_t first = used;
-          if (part.size() > std::size(bytes) - used) return false;
-          std::copy(part.begin(), part.end(), bytes + used);
+          if (part.size() > base::size(bytes) - used) return false;
+          base::copy(part.begin(), part.end(), bytes + used);
           used += part.size();
-          minimum = std::min(minimum, part.size());
+          minimum = base::min(minimum, part.size());
           return append(first, false);
         }))
       return 0;
@@ -506,7 +505,7 @@ struct Alternatives {
 
   constexpr void build(const auto& p, int entry, bool captured) {
     if (p.code[entry].op != Op::alt && (captured || !can_expand(p))) return;
-    size_t capacity = std::size(lengths);
+    size_t capacity = base::size(lengths);
     if (!collect(p, entry, captured, 0, 0, capacity) || count < 2) {
       count = 0;
       return;
@@ -522,7 +521,7 @@ struct Alternatives {
                          used == longest * count && size_t(count) <= buckets;
     unsigned width = common || uniform ? unsigned(longest) : 8;
     for (int i = 0; i < count; ++i)
-      width = std::min(width, unsigned(lengths[i]));
+      width = base::min(width, unsigned(lengths[i]));
     if (width < 2) return;
     projected.gap = width - 1;
     projected.extra = width > 2 ? width / 2 : 0;
@@ -567,7 +566,7 @@ struct Alternatives {
       }
     }
     if (common && count == 2)
-      for (size_t i = 0; i < std::min(lengths[0], lengths[1]); ++i)
+      for (size_t i = 0; i < base::min(lengths[0], lengths[1]); ++i)
         distant.observe(i, bytes[i], bytes[i + lengths[0]]);
     if (count && !common) {
       starts = Starts(first_bytes);
@@ -597,7 +596,7 @@ struct Alternatives {
   [[gnu::always_inline]] View verify_selected(View text, size_t pos,
                                               unsigned arms) const {
     for (; arms; arms &= arms - 1) {
-      auto i = std::countr_zero(arms);
+      auto i = base::countr_zero(arms);
       auto hit = verify(text.substr(pos), i, filter.offsets[i]);
       if (!hit.empty()) return hit;
     }
@@ -622,13 +621,13 @@ struct Alternatives {
     while (start < text.size()) {
 #if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_WASM) || \
     defined(REXC_DETAIL_SSSE3)
-      if (!std::is_constant_evaluated() && text.size() - start >= 32 &&
+      if (!__builtin_is_constant_evaluated() && text.size() - start >= 32 &&
           rejected.vector_test(text.substr(start, 32))) {
         start += 32;
         continue;
       }
 #endif
-      auto last = start + std::min<size_t>(32, text.size() - start);
+      auto last = start + base::min<size_t>(32, text.size() - start);
       for (; start < last; ++start) {
         if (!first_bytes.has(static_cast<unsigned char>(text[start]))) continue;
         if (auto hit = verify_all(text.substr(start)); !hit.empty()) return hit;
@@ -661,9 +660,9 @@ struct Alternatives {
         return unsigned(_mm256_movemask_epi8(
             _mm256_blendv_epi8(e, o, _mm256_set1_epi16(-256))));
       };
-      auto mask = lanes(e0, o0) | (std::uint64_t(lanes(e1, o1)) << 32);
+      auto mask = lanes(e0, o0) | (uint64_t(lanes(e1, o1)) << 32);
       while (mask) {
-        auto pos = start + std::countr_zero(mask);
+        auto pos = start + base::countr_zero(mask);
         auto hit = verify_distinct(text.substr(pos));
         if (!hit.empty()) return hit;
         mask &= mask - 1;
@@ -675,7 +674,7 @@ struct Alternatives {
 
 #ifdef REXC_DETAIL_NEON
   View two_prefixes(View text, size_t start) const {
-    const auto gap = unsigned(std::min(lengths[0], lengths[1])) - 1;
+    const auto gap = unsigned(base::min(lengths[0], lengths[1])) - 1;
     // Lowercase initials are frequent in prose. Check a third byte
     // when possible to avoid repeatedly verifying partial hits.
     auto lower = [](char c) { return c >= 'a' && c <= 'z'; };
@@ -709,11 +708,11 @@ struct Alternatives {
         start = filter.skip_pairs<Multi>(text, start);
         if (text.size() - start < width + filter.offset + filter.gap) break;
       }
-      std::uint8_t bits[width]{};
+      uint8_t bits[width]{};
       auto mask = filter.candidates(text.data() + start + filter.offset, bits,
                                     filter.gap);
       while (mask) {
-        auto lane = std::countr_zero(mask);
+        auto lane = base::countr_zero(mask);
 #ifdef REXC_DETAIL_NEON
         lane /= 4;
 #endif
@@ -731,7 +730,7 @@ struct Alternatives {
       return search_fixed_words(
           text, word_initial(text, start, bytes[0]), longest, bytes[0], trailing,
           [&](View word) { return word.starts_with(View(bytes, longest - 1)); });
-    if (!std::is_constant_evaluated() && distant.gap) {
+    if (!__builtin_is_constant_evaluated() && distant.gap) {
       for (auto pos = distant.next(text, start); pos != View::npos;
            pos = distant.next(text, pos + 1))
         if (auto hit = verify_all(text.substr(pos)); !hit.empty()) return hit;
@@ -742,7 +741,7 @@ struct Alternatives {
       // An iterator that has already found a match often advances
       // less than a vector at a time. Prefer exact ready prefixes
       // there, retaining the projection for larger dictionaries.
-      if (!std::is_constant_evaluated() && projected.gap &&
+      if (!__builtin_is_constant_evaluated() && projected.gap &&
           (!start || !filter.ready)) {
         View result;
         projected.next(
@@ -754,7 +753,7 @@ struct Alternatives {
             starts.b < 0 ? starts.a : -1);
         return result;
       }
-      if (!std::is_constant_evaluated() && starts.a >= 0) {
+      if (!__builtin_is_constant_evaluated() && starts.a >= 0) {
 #if defined(REXC_DETAIL_AVX2) || defined(REXC_DETAIL_NEON)
         if (starts.b >= 0 && lengths[0] >= 2 && lengths[1] >= 2 &&
             text.size() - start > 64)
@@ -773,7 +772,7 @@ struct Alternatives {
       }
 #if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_SSSE3) || \
     defined(REXC_DETAIL_WASM)
-      if (!std::is_constant_evaluated() && filter.ready) {
+      if (!__builtin_is_constant_evaluated() && filter.ready) {
 #ifdef REXC_DETAIL_NEON
         if (filter.offset) return filtered<true>(text, start);
 #endif

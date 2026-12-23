@@ -1,9 +1,14 @@
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
+#include <algorithm>
+#include <array>
 #include <cassert>
 #include <random>
 #include <rexc/bytes.hh>
+#include <string>
+#include <string_view>
+#include <vector>
 
 #include "../bench/rebar/lines.hh"
 
@@ -1554,7 +1559,7 @@ void prefixed_loops() {
   for (View pattern :
        {R"(\b\w+zz\b)", R"(\b\w+\s+Oak\s+\w+\b)", R"(\b\w{3,}\b)"}) {
     Compiled c(pattern, true);
-    assert(c.edge.complete() && c.program.rows.empty());
+    assert(c.edge && c.edge->complete() && c.program.rows.empty());
     auto re = rexc::bytes::compile(pattern);
     assert(re);
     for (View s : {"zz", "zzzz", " fizzz!", "one Oak two", "--_9zz", "tail."}) {

@@ -1,6 +1,5 @@
 #pragma once
-#include <memory>
-
+#include "../base/storage.hh"
 #include "../compiler/compiler.hh"
 #include "../scan/simd.hh"
 
@@ -28,7 +27,7 @@ struct State {
       auto mask = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(
                                     vreinterpretq_u16_u8(vmvnq_u8(ok)), 4)),
                                 0);
-      if (mask) return i + std::countr_zero(mask) / 4;
+      if (mask) return i + base::countr_zero(mask) / 4;
 #elif defined(REXC_DETAIL_SSSE3)
       auto load = [](const void* p) {
         return _mm_loadu_si128((const __m128i*)p);
@@ -42,7 +41,7 @@ struct State {
           load(bits), _mm_and_si128(_mm_srli_epi16(v, 4), _mm_set1_epi8(15)));
       unsigned mask = _mm_movemask_epi8(
           _mm_cmpeq_epi8(_mm_and_si128(m, b), _mm_setzero_si128()));
-      if (mask) return i + std::countr_zero(mask);
+      if (mask) return i + base::countr_zero(mask);
 #else
       break;
 #endif
@@ -54,13 +53,13 @@ struct State {
 
 struct Lazy {
   Compiler c;
-  std::vector<std::unique_ptr<State>> states;
+  base::Vec<base::Box<State>> states;
 
   int intern(Bits raw, bool left) {
     for (size_t i = 1; i < states.size(); ++i)
       if (states[i]->raw == raw && states[i]->left == left) return int(i);
     c.check(states.size() < 512, "state limit");
-    auto& s = *states.emplace_back(std::make_unique<State>());
+    auto& s = *states.emplace_back(base::make_box<State>());
     s.raw = raw;
     s.left = left;
     return int(states.size() - 1);

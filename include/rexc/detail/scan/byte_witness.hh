@@ -1,4 +1,5 @@
 #pragma once
+#include "../base/util.hh"
 #include "../engine/run.hh"
 #include "byte_heads.hh"
 #include "scan_literal.hh"
@@ -14,7 +15,7 @@ struct ByteWitness {
   unsigned skip = 0;
   int byte = -1, second = -1;
   int before = -1;
-  std::uint8_t ids[8]{};
+  uint8_t ids[8]{};
   unsigned gap = 0, count = 0;
   Bits choices, alphabet, final;
   Starts penultimate;
@@ -32,7 +33,7 @@ struct ByteWitness {
   // prefix is useful only if its entire class excludes the marker.
   struct Continuation {
     struct Path {
-      std::uint8_t ids[8]{};
+      uint8_t ids[8]{};
       unsigned char length = 0, end = 0;
 
       bool possible(const Program& p, View text, size_t pos) const {
@@ -63,12 +64,12 @@ struct ByteWitness {
       // Both limits apply while expanding, including shared suffixes.
       unsigned budget = 64;
       auto visit = [&](auto&& self, int pc, Path path) -> bool {
-        while (pc && path.length < std::size(path.ids)) {
+        while (pc && path.length < base::size(path.ids)) {
           if (!budget) return false;
           --budget;
           auto n = p.code[pc];
           if (n.op == Op::byte)
-            path.ids[path.length++] = static_cast<std::uint8_t>(n.a);
+            path.ids[path.length++] = static_cast<uint8_t>(n.a);
           else if (n.op == Op::end) {
             path.end = n.a ? 2 : 1;
             break;
@@ -80,7 +81,7 @@ struct ByteWitness {
           }
           pc = n.b;
         }
-        if (path.length < 2 || count == std::size(paths)) return false;
+        if (path.length < 2 || count == base::size(paths)) return false;
         paths[count++] = path;
         return true;
       };
@@ -117,7 +118,7 @@ struct ByteWitness {
 
   static bool narrow(const Bits& set) {
     unsigned count = 0;
-    for (auto bits : set.words) count += std::popcount(bits);
+    for (auto bits : set.words) count += base::popcount(bits);
     return count && count <= 8;
   }
 
@@ -289,9 +290,9 @@ struct ByteWitness {
         distance[j] = length(n.b) + (n.op == Op::byte);
         shortest[j] = n.b >= marker ? shortest[n.b] + (n.op == Op::byte) : 0;
         if (n.op == Op::alt || n.op == Op::lazy) {
-          distance[j] = std::max(distance[j], length(n.a));
+          distance[j] = base::max(distance[j], length(n.a));
           if (n.a >= marker && n.a < j)
-            shortest[j] = std::min(shortest[j], shortest[n.a]);
+            shortest[j] = base::min(shortest[j], shortest[n.a]);
         }
       }
       if (distance[previous] <= 8) {
@@ -321,11 +322,11 @@ struct ByteWitness {
     }
     if (mixed || reaches[p.entry]) before = -1;
     pc = p.code[marker].b;
-    while (pc && count < std::size(ids)) {
+    while (pc && count < base::size(ids)) {
       auto n = p.code[pc];
       if (n.op == Op::alt || n.op == Op::lazy) break;
       if (n.op == Op::byte) {
-        ids[count++] = static_cast<std::uint8_t>(n.a);
+        ids[count++] = static_cast<uint8_t>(n.a);
         Interval r(p.sets[n.a]);
         if (r.lo == r.hi &&
             (second < 0 || letter_rank(r.lo) < letter_rank(second))) {
@@ -398,13 +399,13 @@ struct ByteWitness {
     // overlap between successive 64-byte packets needs to be reloaded.
     for (; tail.size() - i >= 64; i += 64 - spacing) {
       const char* p = tail.data() + i;
-      std::uint64_t hits = ByteMask::equal(p, byte) |
-                           (std::uint64_t{ByteMask::equal(p + 32, byte)} << 32);
+      uint64_t hits = ByteMask::equal(p, byte) |
+                      (uint64_t{ByteMask::equal(p + 32, byte)} << 32);
       if (!(hits & (hits - 1))) continue;
-      std::uint64_t ends = 0;
+      uint64_t ends = 0;
       for (auto d = nearest; d <= spacing; ++d) ends |= hits << d;
       if (auto pairs = hits & ends)
-        return start + rewind(tail, i + std::countr_zero(pairs), false);
+        return start + rewind(tail, i + base::countr_zero(pairs), false);
     }
 #endif
     for (auto j = i + nearest; j < tail.size(); ++j) {
@@ -444,7 +445,7 @@ struct ByteWitness {
 #else
         auto mask = ByteMask{choices}.mask(ptr) & ByteMask{final}.mask(ptr + 1);
 #endif
-        if (mask) return rewind(text, i + std::countr_zero(mask), existence);
+        if (mask) return rewind(text, i + base::countr_zero(mask), existence);
       }
       for (; text.size() - i >= 2; ++i)
         if (choices.has(static_cast<unsigned char>(text[i])) &&
@@ -454,7 +455,7 @@ struct ByteWitness {
     }
     if (byte < 0) return 0;
     if (spacing && !unbounded) return separated(text, 0);
-    size_t end = text.size() - std::min(text.size(), size_t(count + branch));
+    size_t end = text.size() - base::min(text.size(), size_t(count + branch));
     auto keys = text.substr(0, end);
     size_t i = before >= 0;
     // An unbounded prefix needs only one initial seek. For short,

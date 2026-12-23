@@ -1,7 +1,13 @@
 # Compilation and memory
 
-Static and dynamic patterns share [syntax handling](../../include/rexc/detail/compiler/compiler.hh).
-Both use the same [program representation](../../include/rexc/detail/compiler/program.hh).
+All headers use the same [borrowed view](../../include/rexc/detail/base/view.hh)
+and [storage primitives](../../include/rexc/detail/base/storage.hh). The byte
+and Unicode compilers share a [parser](../../include/rexc/detail/core/parser.hh).
+Runtime errors carry the offset and reason back to `compile()` without unwinding.
+Static patterns use transient C++20 allocations during constant evaluation.
+
+The static and dynamic compilers in `rexc::bytes` use a common
+[program representation](../../include/rexc/detail/compiler/program.hh).
 The [static plan](../../include/rexc/detail/compiler/static_plan.hh) uses C++20 constant
 evaluation to build the program once per pattern in a translation unit.
 A bounded intermediate holds the result after the compiler's temporary vectors

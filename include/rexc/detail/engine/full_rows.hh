@@ -1,4 +1,5 @@
 #pragma once
+#include "../base/storage.hh"
 #include "../compiler/program.hh"
 
 namespace rexc::detail {
@@ -11,15 +12,14 @@ class FullRows {
   // Rows are pre-scaled. Values below one stride are reserved for
   // missing and terminal edges and can be checked with one compare.
   static constexpr unsigned stride = 256;
-  std::vector<std::uint16_t> steps;
+  base::Vec<uint16_t> steps;
 
  public:
   // Missing transitions resume on the same scalar in the ordinary DFA.
   // The caller holds its lease while reading or growing this table.
-  [[gnu::noinline]] std::optional<bool> run(View s, size_t& resume,
-                                            unsigned& row, int width,
-                                            auto& table, size_t states,
-                                            auto dest) {
+  [[gnu::noinline]] base::Option<bool> run(View s, size_t& resume, unsigned& row,
+                                           int width, auto& table, size_t states,
+                                           auto dest) {
     if (states > cap) return {};
     if (steps.size() != states * stride) {
       steps.resize(states * stride);
@@ -38,7 +38,7 @@ class FullRows {
     unsigned id = (row / width) * stride;
     const unsigned char* data = reinterpret_cast<const unsigned char*>(s.data());
     const auto* pages = steps.data();
-    if constexpr (std::endian::native == std::endian::little) {
+    if constexpr (base::little_endian) {
       if (table.wide_only && s.size() >= 4) {
         auto limit = s.size() - 3;
         while (pos < limit) {

@@ -1,34 +1,99 @@
 #pragma once
-#include <cstring>
-#include <iterator>
-#include <optional>
-
+#include "../base/util.hh"
 #include "../compiler/program.hh"
 
 namespace rexc::detail {
 
-// A successful match borrows its subject. Avoid subtracting null pointers
-// when the subject is a default-constructed string_view.
-constexpr size_t match_end(View text, View hit) {
-  return text.empty() ? 0 : size_t(hit.data() - text.data()) + hit.size();
-}
+struct RangeEnd {};
 
-// Report a terminal empty match once. Otherwise advance at least one byte.
-// The engine rounds the next offset to a scalar boundary when required.
-constexpr size_t next_offset(View text, View hit) {
-  auto end = match_end(text, hit);
-  if (!hit.empty()) return end;
-  return end == text.size() ? View::npos : end + 1;
-}
+// A null buffer is never a subject, including for a nullable pattern.
+// search(text, start) retains its original meaning. Supply all three
+// arguments for a counted subject, or use search({data, size}).
+template <class Derived>
+class BufferInput {
+  constexpr const Derived& self() const {
+    return static_cast<const Derived&>(*this);
+  }
+
+ public:
+  // A pointer argument is a C string. Avoid reading through null even
+  // when an empty match is possible. Braced views still bind to View.
+  template <CString P>
+  constexpr auto match(P p) const {
+    return match(p, View(p).size());
+  }
+
+  template <CString P>
+  constexpr auto prefix(P p) const {
+    return prefix(p, View(p).size());
+  }
+
+  template <CString P>
+  constexpr auto search(P p, size_t start = 0) const {
+    return search(p, View(p).size(), start);
+  }
+
+  template <CString P>
+  constexpr auto find_all(P p) const {
+    return find_all(p, View(p).size());
+  }
+
+  template <CString P>
+  constexpr bool test(P p) const {
+    return p != nullptr && self().test(View(p));
+  }
+
+  template <CString P>
+  constexpr bool contains(P p) const {
+    return p != nullptr && self().contains(View(p));
+  }
+
+  template <CString P>
+  constexpr bool operator()(P p) const {
+    return test(p);
+  }
+
+  constexpr auto match(const char* data, size_t size) const {
+    using M = decltype(self().match(View{}));
+    return data ? self().match(View{data, size}) : M{};
+  }
+
+  constexpr auto prefix(const char* data, size_t size) const {
+    using M = decltype(self().prefix(View{}));
+    return data ? self().prefix(View{data, size}) : M{};
+  }
+
+  constexpr auto search(const char* data, size_t size, size_t start) const {
+    using M = decltype(self().search(View{}, start));
+    return data ? self().search(View{data, size}, start) : M{};
+  }
+
+  constexpr auto find_all(const char* data, size_t size) const {
+    using R = decltype(self().find_all(View{}));
+    return data ? self().find_all(View{data, size}) : R{};
+  }
+
+  constexpr bool test(const char* data, size_t size) const {
+    return data && self().test(View{data, size});
+  }
+
+  constexpr bool contains(const char* data, size_t size) const {
+    return data && self().contains(View{data, size});
+  }
+
+  constexpr bool operator()(const char* data, size_t size) const {
+    return test(data, size);
+  }
+};
 
 // A bounded scanner returns false when it needs the ordinary iterator.
 // Discard partial totals on fallback. Nullable matches need next_offset()
 // and must never re-enter this loop at the same position.
-inline std::optional<size_t> count_nonempty(View text, size_t minimum,
-                                            auto search) {
+inline base::Option<size_t> count_nonempty(View text, size_t minimum,
+                                           auto search) {
   size_t total = 0, pos = 0;
   while (pos < text.size() && text.size() - pos >= minimum) {
-    std::optional<View> hit;
+    Capture hit;
     if (!search(pos, hit)) return {};
     if (!hit) break;
     if (hit->empty()) return {};
@@ -38,14 +103,13 @@ inline std::optional<size_t> count_nonempty(View text, size_t minimum,
   return total;
 }
 
-// A complete scanner reports absence with nullopt and never needs a
+// A complete scanner returns an absent capture and never needs a
 // lookahead budget. Share the progress checks with bounded scanners.
-inline std::optional<size_t> count_spans(View text, size_t minimum, auto scan) {
-  return count_nonempty(text, minimum,
-                        [&](size_t pos, std::optional<View>& hit) {
-                          hit = scan(pos);
-                          return true;
-                        });
+inline base::Option<size_t> count_spans(View text, size_t minimum, auto scan) {
+  return count_nonempty(text, minimum, [&](size_t pos, Capture& hit) {
+    hit = scan(pos);
+    return true;
+  });
 }
 
 // Adjacent copies of a verified, fixed-width match have the same endpoint
@@ -67,7 +131,7 @@ inline size_t count_fixed(View text, size_t minimum, auto search) {
         copies = (text.size() - pos) / width;
         bytes = copies * width;
       }
-      if (std::memcmp(hit->data(), text.data() + pos, bytes)) break;
+      if (__builtin_memcmp(hit->data(), text.data() + pos, bytes)) break;
       total += copies;
       pos += bytes;
       copies *= 2;
@@ -84,6 +148,7 @@ template <class Regex>
 struct Range {
  private:
   friend Regex;
+  friend class BufferInput<Regex>;
   constexpr Range() = default;
 
   constexpr Range(const Regex& re, View s) : text(s), regex(re) {}
@@ -94,20 +159,19 @@ struct Range {
 
   static constexpr bool resolved = requires { Regex::singleton(View{}); };
   View text;
-  std::optional<Regex> regex;
+  base::Option<Regex> regex;
 
  public:
   struct Iterator {
     using value_type = decltype(regex->match(text));
-    using difference_type = std::ptrdiff_t;
-    using iterator_concept = std::input_iterator_tag;
+    using difference_type = ptrdiff_t;
 
    private:
     friend struct Range;
 
     const Range* range;
     [[no_unique_address]] RangeCursor<Regex> cursor{};
-    std::optional<value_type> current;
+    base::Option<value_type> current;
 
     // Construct the first match in its final storage, even when the
     // engine needs to initialize a cursor before returning the match.
@@ -126,9 +190,7 @@ struct Range {
    public:
     constexpr const value_type& operator*() const { return *current; }
 
-    constexpr bool operator==(std::default_sentinel_t) const {
-      return !current || !*current;
-    }
+    constexpr bool operator==(RangeEnd) const { return !current || !*current; }
 
     [[gnu::always_inline]] constexpr Iterator& operator++() {
       if constexpr (requires { cursor.drain(current); })
@@ -192,7 +254,7 @@ struct Range {
   }
 
  public:
-  constexpr std::default_sentinel_t end() const { return {}; }
+  constexpr RangeEnd end() const { return {}; }
 };
 
 }  // namespace rexc::detail

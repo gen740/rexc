@@ -1,4 +1,5 @@
 #pragma once
+#include "../base/util.hh"
 #include "../compiler/lower_static.hh"
 #include "../engine/threads.hh"
 #include "../scan/keywords.hh"
@@ -17,7 +18,7 @@ constexpr auto compile_scalars() {
   Alphabet a;
   Compiler c{P.view(), true};
   c.parse(&a);
-  return std::pair{std::move(c.p), std::move(a)};
+  return base::Pair{base::move(c.p), base::move(a)};
 }
 
 template <Literal P>
@@ -30,13 +31,13 @@ consteval ScalarShape scalar_shape() {
 
 template <ScalarShape S>
 struct ScalarGraph {
-  std::array<detail::Node, S.code> code;
-  std::array<detail::Name, S.names> names;
-  std::array<Interval, S.intervals> ranges;
-  std::array<size_t, S.sets + 1> offsets{};
+  base::Array<detail::Node, S.code> code;
+  base::Array<detail::Name, S.names> names;
+  base::Array<Interval, S.intervals> ranges;
+  base::Array<size_t, S.sets + 1> offsets{};
   bool mixed;
-  std::array<bool, S.sets> raw{};
-  std::array<detail::Bits, S.sets> ascii{};
+  base::Array<bool, S.sets> raw{};
+  base::Array<detail::Bits, S.sets> ascii{};
   int entry;
   size_t minimum;
   size_t lanes = 1;
@@ -67,17 +68,17 @@ struct ScalarGraph {
           else
             ++other;
         }
-      lanes = std::max(
-          size_t{1},
-          other + *std::max_element(std::begin(frequency), std::end(frequency)));
+      lanes =
+          base::max(size_t{1}, other + *base::max_element(base::begin(frequency),
+                                                          base::end(frequency)));
     }
-    std::copy(p.code.begin(), p.code.end(), code.begin());
+    base::copy(p.code.begin(), p.code.end(), code.begin());
     for (size_t i = 0; i < S.names; ++i) names[i] = p.names[i];
     for (size_t i = 0; i < S.sets; ++i) {
       raw[i] = a.sets[i].raw;
       ascii[i] = a.sets[i].ascii;
       auto& r = a.sets[i].spans;
-      std::copy(r.begin(), r.end(), ranges.begin() + offsets[i]);
+      base::copy(r.begin(), r.end(), ranges.begin() + offsets[i]);
       offsets[i + 1] = offsets[i] + r.size();
     }
   }
@@ -87,14 +88,6 @@ template <Literal P>
 inline constexpr auto graph = []() consteval {
   auto [p, a] = compile_scalars<P>();
   return ScalarGraph<scalar_shape<P>()>{p, a};
-}();
-
-inline constexpr auto word_ranges = []() consteval {
-  constexpr auto prop = lookup_property("word", 0);
-  std::array<Interval, prop->count> out;
-  auto values = decode_property(prop);
-  std::copy(values.begin(), values.end(), out.begin());
-  return out;
 }();
 
 template <Literal P>
@@ -140,9 +133,9 @@ template <Literal P>
 struct ScalarBits {
   static constexpr auto& g = graph<P>;
   static constexpr size_t width = g.minimum;
-  using Mask = std::array<std::uint64_t, (width + 63) / 64>;
-  std::array<Mask, 128> masks{};
-  std::array<int, width> ids{};
+  using Mask = base::Array<uint64_t, (width + 63) / 64>;
+  base::Array<Mask, 128> masks{};
+  base::Array<int, width> ids{};
 
   constexpr ScalarBits() {
     int pc = g.entry;
@@ -152,8 +145,8 @@ struct ScalarBits {
       auto b = g.ascii[n.a];
       for (int j = 0; j < 2; ++j)
         for (auto x = b.words[j]; x; x &= x - 1)
-          masks[j * 64 + std::countr_zero(x)][i / 64] |= std::uint64_t{1}
-                                                         << (i % 64);
+          masks[j * 64 + base::countr_zero(x)][i / 64] |= uint64_t{1}
+                                                          << (i % 64);
       pc = n.b;
     }
   }
@@ -172,7 +165,7 @@ struct ScalarBits {
         state = {};
         continue;
       }
-      std::uint64_t carry = 1;
+      uint64_t carry = 1;
       for (size_t i = 0; i < state.size(); ++i) {
         auto next = (state[i] << 1) | carry;
         carry = state[i] >> 63;
@@ -181,13 +174,13 @@ struct ScalarBits {
         else {
           state[i] = 0;
           for (auto x = next; x; x &= x - 1) {
-            auto k = i * 64 + std::countr_zero(x);
+            auto k = i * 64 + base::countr_zero(x);
             if (k < width && ScalarCursor<P>{pos, c}.accepts(ids[k]))
               state[i] |= x & -x;
           }
         }
       }
-      if (state.back() & (std::uint64_t{1} << ((width - 1) % 64))) {
+      if (state.back() & (uint64_t{1} << ((width - 1) % 64))) {
         auto begin = pos;
         for (size_t j = 0; j < width; ++j) {
           do {

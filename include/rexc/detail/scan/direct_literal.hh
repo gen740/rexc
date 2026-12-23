@@ -1,4 +1,5 @@
 #pragma once
+#include "../base/util.hh"
 #include "../engine/direct.hh"
 #include "../engine/run.hh"
 #include "scan_alternatives.hh"
@@ -59,7 +60,7 @@ struct DirectLiteral {
 #ifdef REXC_DETAIL_NEON
     auto half = [&](const char* base) {
       auto eq = [&](size_t j) {
-        auto v = vld1q_u8(reinterpret_cast<const std::uint8_t*>(base + j));
+        auto v = vld1q_u8(reinterpret_cast<const uint8_t*>(base + j));
         return vceqq_u8(vorrq_u8(v, vdupq_n_u8(fold)), vdupq_n_u8(needle[j]));
       };
       auto bits = eq(0);
@@ -82,7 +83,7 @@ struct DirectLiteral {
   }
 
   template <size_t Width>
-  std::optional<size_t> unique(View text, unsigned char fold = 0) const {
+  base::Option<size_t> unique(View text, unsigned char fold = 0) const {
     const auto count = text.size() - Width + 1;
 #ifdef REXC_DETAIL_AVX2
     if constexpr (Width == 3) {
@@ -103,7 +104,7 @@ struct DirectLiteral {
         const auto hits = mask(0) | (mask(tail) << tail);
         if (!hits) return View::npos;
         if (hits & (hits - 1)) return {};
-        return std::countr_zero(hits);
+        return base::countr_zero(hits);
       }
     }
 #endif
@@ -117,17 +118,17 @@ struct DirectLiteral {
   [[gnu::noinline]] static Capture refine(View s, size_t rejected, View word) {
     auto actual = s.substr(rejected, word.size());
     auto j =
-        size_t(std::mismatch(word.begin(), word.end(), actual.begin()).first -
+        size_t(base::mismatch(word.begin(), word.end(), actual.begin()).first -
                word.begin());
     if (j == word.size()) return actual;
-    const auto pivot = std::min(j ? j - 1 : 0, word.size() - 4);
+    const auto pivot = base::min(j ? j - 1 : 0, word.size() - 4);
     auto end = s.size() - word.size() + 1;
     auto pos = sparse_byte(s.substr(j, end), rejected + 1, word[j]);
     if (pos == View::npos) return {};
     for (; end - pos >= 32; pos += 32) {
       auto bits = candidates(s.data() + pos + pivot, word.data() + pivot, 4);
       for (; bits; bits &= bits - 1) {
-        auto i = pos + std::countr_zero(bits);
+        auto i = pos + base::countr_zero(bits);
         if (s.substr(i, word.size()) == word) return s.substr(i, word.size());
       }
     }
@@ -139,14 +140,14 @@ struct DirectLiteral {
   // A short sample avoids replacing the sparse pair scanner on long
   // inputs with few hits. Count lanes directly unless the word can
   // overlap itself. Then consume matching lanes in left-to-right order.
-  std::optional<size_t> dense_count(View s, size_t n, bool folded) const {
+  base::Option<size_t> dense_count(View s, size_t n, bool folded) const {
     if (n < 2 || n > 8 || s.size() < 256) return {};
     const auto fold = folded ? 32 : 0;
     auto block = [&](size_t i) {
       return candidates(s.data() + i, bytes, n, fold);
     };
-    auto samples = std::popcount(block(0)) + std::popcount(block(32)) +
-                   std::popcount(block(64)) + std::popcount(block(96));
+    auto samples = base::popcount(block(0)) + base::popcount(block(32)) +
+                   base::popcount(block(64)) + base::popcount(block(96));
     if (!samples ||
         (samples == 1 && !(block(128) | block(160) | block(192) | block(216))))
       return {};
@@ -170,7 +171,7 @@ struct DirectLiteral {
     for (; end - pos >= 32; pos += 32) {
       auto bits = block(pos);
       if (!overlap) {
-        total += std::popcount(bits);
+        total += base::popcount(bits);
       } else if (~bits == 0u) {
         auto hits = (32 - skip + n - 1) / n;
         total += hits;
@@ -181,8 +182,8 @@ struct DirectLiteral {
         size_t next = 0;
         while (bits) {
           ++total;
-          next = std::countr_zero(bits) + n;
-          bits &= std::uint32_t(~std::uint64_t{0} << next);
+          next = base::countr_zero(bits) + n;
+          bits &= uint32_t(~uint64_t{0} << next);
         }
         skip = next > 32 ? next - 32 : 0;
       }
@@ -202,8 +203,7 @@ struct DirectLiteral {
   size_t word_size = 0;
   bool trailing = false, word_prefix = false;
 
-  bool build_context(const Program& program, const Sequence& sequence,
-                     unsigned char* classes) {
+  bool build_context(const Program& program, const Sequence& sequence) {
     auto c = sequence.candidate;
     if (!sequence.valid || sequence.boundary || program.names.size() != 1 ||
         c.second < 0 || c.byte < 0)
@@ -228,9 +228,6 @@ struct DirectLiteral {
         return false;
       trailing = true;
     }
-    for (int i = 0; i < 256; ++i)
-      classes[i] =
-          program.sets[c.first].has(i) | (program.sets[c.second].has(i) << 1);
     // The two field classes are disjoint by construction.
     word_prefix =
         program.sets[c.first] == word_bytes &&
@@ -268,7 +265,7 @@ struct DirectLiteral {
       if (word_prefix) {
         while (first - start >= 32) {
           auto bits = WordRuns::mask(s.data() + first - 32);
-          first -= std::countl_one(bits);
+          first -= base::countl_one(bits);
           if (bits != ~0u) break;
         }
       }
@@ -319,16 +316,16 @@ struct DirectLiteral {
 #ifdef REXC_DETAIL_NEON
     if (direct.length >= 16 && bytes[0] == bytes[1]) {
       auto last = bytes + direct.length - 1;
-      unique_tail = std::find(bytes, last, *last) == last;
+      unique_tail = base::find(bytes, last, *last) == last;
     }
 #endif
     auto kind = ScanKind::plain;
     filter.prefer_rare(View(bytes, direct.length));
     rare = direct.length >= 4 && unsigned(letter_rank(bytes[0])) < 4;
     periodic = direct.length >= 7 && bytes[0] != bytes[1] &&
-               std::equal(bytes, bytes + 5, bytes + 2);
+               base::equal(bytes, bytes + 5, bytes + 2);
 #if defined(REXC_DETAIL_AVX2)
-    if (direct.length >= 25 && std::all_of(bytes + 1, bytes + 25, [&](char c) {
+    if (direct.length >= 25 && base::all_of(bytes + 1, bytes + 25, [&](char c) {
           return ((c ^ bytes[0]) & 0xe0) == 0;
         }))
       prefix_band = bytes[0] & 0xe0;
@@ -492,11 +489,11 @@ struct DirectLiteral {
       // third stream when one of the two-byte predicates survives.
       auto pair =
           vdupq_n_u16(unsigned(literal[0]) | (unsigned(literal[1]) << 8));
-      auto test = [&](const std::uint8_t* ptr) {
+      auto test = [&](const uint8_t* ptr) {
         return vceqq_u16(vreinterpretq_u16_u8(vld1q_u8(ptr)), pair);
       };
       for (; last - start >= 63; start += 64) {
-        auto p = reinterpret_cast<const std::uint8_t*>(s.data() + start);
+        auto p = reinterpret_cast<const uint8_t*>(s.data() + start);
         auto mask = [&](size_t i) {
           return vorrq_u16(test(p + i), test(p + i + 1));
         };
@@ -524,8 +521,8 @@ struct DirectLiteral {
       } else if (n >= 8 && n <= 16) {
         // Two overlapping loads cover the whole word without reading
         // outside the candidate or calling a variable-length comparator.
-        if (!std::memcmp(candidate.data(), literal, 8) &&
-            !std::memcmp(candidate.data() + n - 8, literal + n - 8, 8))
+        if (!__builtin_memcmp(candidate.data(), literal, 8) &&
+            !__builtin_memcmp(candidate.data() + n - 8, literal + n - 8, 8))
           return candidate;
       } else if (candidate == needle)
         return candidate;
@@ -556,7 +553,7 @@ struct DirectLiteral {
             _mm_set1_epi8(literal[0]))));
       };
       auto hits = scan(start) | (scan(s.size() - 16) << (len - 16));
-      if (hits) return s.substr(start + std::countr_zero(hits), 1);
+      if (hits) return s.substr(start + base::countr_zero(hits), 1);
       return {};
     }
 #endif
@@ -576,17 +573,16 @@ struct DirectLiteral {
           _mm256_set1_epi8(literal[0]))));
     };
     if (n == 1) {
-      if (auto lo = scan(0)) return s.substr(start + std::countr_zero(lo), 1);
+      if (auto lo = scan(0)) return s.substr(start + base::countr_zero(lo), 1);
       if (auto hi = scan(len - 32))
-        return s.substr(s.size() - 32 + std::countr_zero(hi), 1);
+        return s.substr(s.size() - 32 + base::countr_zero(hi), 1);
       return {};
     }
     // The final vector ends exactly at the boundary. OR removes
     // duplicate candidate positions in the overlapping lanes.
-    auto bits =
-        std::uint64_t(scan(0)) | (std::uint64_t(scan(len - 32)) << (len - 32));
+    auto bits = uint64_t(scan(0)) | (uint64_t(scan(len - 32)) << (len - 32));
     while (bits) {
-      size_t i = std::countr_zero(bits);
+      size_t i = base::countr_zero(bits);
 
       if (i > len - n) break;
       if (n >= 16) {
@@ -608,11 +604,11 @@ struct DirectLiteral {
   // Both windows stay within the candidate. Their union covers all
   // bytes of a 16–32 byte literal, even when the windows overlap.
   bool equal_long(const char* candidate, size_t n) const {
-    if (n > 32) return std::memcmp(candidate, bytes, n) == 0;
+    if (n > 32) return __builtin_memcmp(candidate, bytes, n) == 0;
     auto difference = [&](size_t offset) {
       return veorq_u8(
-          vld1q_u8(reinterpret_cast<const std::uint8_t*>(candidate + offset)),
-          vld1q_u8(reinterpret_cast<const std::uint8_t*>(bytes + offset)));
+          vld1q_u8(reinterpret_cast<const uint8_t*>(candidate + offset)),
+          vld1q_u8(reinterpret_cast<const uint8_t*>(bytes + offset)));
     };
     return !vmaxvq_u8(vorrq_u8(difference(0), difference(n - 16)));
   }
@@ -625,15 +621,14 @@ struct DirectLiteral {
     // Filter by the final byte, then verify each bounded candidate.
     auto c = vdupq_n_u8(literal[n - 1]);
     while (start <= last && last - start >= 15) {
-      auto v =
-          vld1q_u8(reinterpret_cast<const std::uint8_t*>(p + start + n - 1));
+      auto v = vld1q_u8(reinterpret_cast<const uint8_t*>(p + start + n - 1));
       auto eq = vceqq_u8(v, c);
       auto bits =
           vget_lane_u64(
               vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(eq), 4)), 0) &
           0x1111111111111111ULL;
       while (bits) {
-        size_t i = start + std::countr_zero(bits) / 4;
+        size_t i = start + base::countr_zero(bits) / 4;
         if (equal_long(p + i, n)) return s.substr(i, n);
         bits &= bits - 1;
       }

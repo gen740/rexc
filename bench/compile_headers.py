@@ -18,7 +18,9 @@ def main():
         parser.error("--rounds must be positive")
 
     root = Path(__file__).resolve().parent.parent
-    headers = ("static", "dynamic", "rexc", "bytes_static", "bytes_dynamic", "bytes")
+    headers = (
+        "static", "dynamic", "rexc", "bytes_static", "bytes_dynamic", "bytes"
+    )
     results = {name: [] for name in headers}
     order = list(headers)
     rng = random.Random(740)

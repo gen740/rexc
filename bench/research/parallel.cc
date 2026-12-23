@@ -1,5 +1,9 @@
+#include <algorithm>
 #include <random>
 #include <rexc/experimental/engines.hh>
+#include <string>
+#include <string_view>
+#include <vector>
 
 #include "time.hh"
 using View = std::string_view;

@@ -1,6 +1,5 @@
 #pragma once
-#include <utility>
-
+#include "../base/storage.hh"
 #include "../engine/sequence.hh"
 #include "jit_kernel.hh"
 
@@ -10,11 +9,11 @@ namespace rexc::detail {
 // disjoint exit. Tags are written directly at the transition boundary.
 struct Tagged {
   Kernel k;
-  std::unique_ptr<unsigned char[]> storage;
+  base::Box<unsigned char[]> storage;
   const unsigned char* tables = nullptr;
 
   // Validate the chain before allocating the native code and class tables.
-  static std::unique_ptr<Tagged> anchored(const Program& p, bool allow_prefix) {
+  static base::Box<Tagged> anchored(const Program& p, bool allow_prefix) {
     if (p.code.empty() || p.code.size() > limit ||
         p.names.size() > Names::compact)
       return {};
@@ -52,7 +51,7 @@ struct Tagged {
       return {};
     for (size_t i = 2; i < 2 * p.names.size(); ++i)
       if (!saved[i]) return {};
-    auto kernel = std::make_unique<Tagged>();
+    auto kernel = base::make_box<Tagged>();
     if (!kernel->emit(p, prefix, true)) return {};
     return kernel;
   }
@@ -108,7 +107,7 @@ struct Tagged {
         out.repeat_byte(byte, true);
       } else {
 #if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_AVX2)
-        packed = std::max(packed, table + 1);
+        packed = base::max(packed, table + 1);
         out.skip_set(table);
 #endif
         out.repeat_set(table);
@@ -125,7 +124,7 @@ struct Tagged {
     // At most one input guard and one mismatch branch per byte.
     // Every patch offset is bounded by KernelCode::max_bytes.
     static_assert(KernelCode::max_bytes < UINT16_MAX);
-    std::uint16_t failures[2 * limit];
+    uint16_t failures[2 * limit];
     size_t count = 0;
     TargetCode out;
     out.begin();
@@ -148,12 +147,12 @@ struct Tagged {
       previous = branch ? -1 : n.a;
       // A negated singleton run stops at its delimiter or EOF. Saves
       // preserve this fact. The bounds check is still required.
-      int delimiter = std::exchange(stop_byte, -1);
+      int delimiter = base::exchange(stop_byte, -1);
       if (!branch) {
         // Hoist the length check over consecutive mandatory bytes.
         if (!checked) {
           for (int i = pc; p.code[i].op == Op::byte; i = p.code[i].b) ++checked;
-          failures[count++] = static_cast<std::uint16_t>(
+          failures[count++] = static_cast<uint16_t>(
               checked == 1 ? out.end_check() : out.need(checked));
         }
         --checked;
@@ -166,7 +165,7 @@ struct Tagged {
       if (test.indirect()) {
         while (test.table < used && sets[test.table] != n.a) ++test.table;
         if (test.table == used) {
-          if (size_t(used) >= std::size(sets)) return false;
+          if (size_t(used) >= base::size(sets)) return false;
           sets[used++] = n.a;
         }
       }
@@ -183,7 +182,7 @@ struct Tagged {
         mismatch = test.mismatch(out);
         out.increment();
         if (!branch) {
-          failures[count++] = static_cast<std::uint16_t>(mismatch);
+          failures[count++] = static_cast<uint16_t>(mismatch);
           continue;
         }
       }
@@ -218,11 +217,10 @@ struct Tagged {
       // The table register points at scalar row zero. Vector lookups use
       // negative offsets into the adjacent packed class bitsets.
       static_assert(sizeof(Bits) == 32);
-      storage = std::make_unique_for_overwrite<unsigned char[]>(32 * packed +
-                                                                256 * used);
+      storage = base::uninitialized<unsigned char[]>(32 * packed + 256 * used);
       auto base = storage.get() + 32 * packed;
       for (int i = 0; i < packed; ++i)
-        std::memcpy(base - 32 * (i + 1), p.sets[sets[i]].words, 32);
+        __builtin_memcpy(base - 32 * (i + 1), p.sets[sets[i]].words, 32);
       for (int i = 0; i < used; ++i) p.sets[sets[i]].expand(base + 256 * i);
       tables = base;
     }

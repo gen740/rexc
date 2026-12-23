@@ -1,7 +1,5 @@
 #pragma once
-#include <array>
-#include <vector>
-
+#include "../base/storage.hh"
 #include "../engine/run.hh"
 
 namespace rexc::detail {
@@ -9,18 +7,18 @@ namespace rexc::detail {
 // Runtime matches own their slots unless the byte caller supplies a buffer.
 // Slot zero is the whole match. Each slot uses two tags in the verifier.
 struct CaptureSlots {
-  std::array<Capture, inline_slots> small{};
+  base::Array<Capture, inline_slots> small{};
   // Zero selects regular slots. A keyword hit sets its group index or
   // npos for an alternative without a capture.
   size_t single = 0;
-  std::vector<Capture> large;
+  base::Vec<Capture> large;
   // Assertion-free scans can replay captures on the winning interval.
   bool deferred = false;
 
-  Capture* prepare(size_t count, std::vector<Capture>* reuse = nullptr) {
+  Capture* prepare(size_t count, base::Vec<Capture>* reuse = nullptr) {
     if (count <= small.size()) return small.data();
     auto& slots = reuse ? *reuse : large;
-    slots.assign(count, std::nullopt);
+    slots.assign(count, Capture{});
     return slots.data();
   }
 

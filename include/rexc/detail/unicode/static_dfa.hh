@@ -1,4 +1,5 @@
 #pragma once
+#include "../base/util.hh"
 #include "static_run.hh"
 
 namespace rexc::unicode::impl {
@@ -17,7 +18,7 @@ struct StaticDfa {
   static constexpr unsigned sets = g.ascii.size();
   static constexpr size_t capacity = 48;
   static_assert(can_freeze(g));
-  using Mask = std::uint64_t;
+  using Mask = uint64_t;
   static constexpr int columns = 1 << sets;
 
   struct State {
@@ -111,7 +112,7 @@ struct StaticDfa {
         if (!used[col]) continue;
         Mask next = 0, bits = states[i] & predicates[col];
         if (bits & (bits - 1)) graph.countable = false;
-        for (; bits; bits &= bits - 1) next |= tails[std::countr_zero(bits)];
+        for (; bits; bits &= bits - 1) next |= tails[base::countr_zero(bits)];
         unsigned id = 0;
         while (id < graph.size && states[id] != next) ++id;
         if (id == capacity) return {};
@@ -127,7 +128,7 @@ struct StaticDfa {
 
   static constexpr auto raw = expand();
   static constexpr auto table = [] {
-    std::array<State, raw.size> result{};
+    base::Array<State, raw.size> result{};
     for (size_t i = 0; i < result.size(); ++i) result[i] = raw.states[i];
     return result;
   }();
@@ -144,11 +145,11 @@ struct StaticDfa {
   // Collapse all tests on Latin, Greek and Cyrillic two-byte scalars
   // into one column load. Larger code points use the compact set pages.
   static constexpr auto narrow = [] {
-    std::array<unsigned char, 2048> pages{};
+    base::Array<unsigned char, 2048> pages{};
     for (unsigned i = 0; i < sets; ++i) {
       for (auto [lo, hi] : g.intervals(i)) {
         if (lo >= 2048) break;
-        for (int c = std::max(128, lo); c < 2048 && c <= hi; ++c)
+        for (int c = base::max(128, lo); c < 2048 && c <= hi; ++c)
           pages[c] |= 1u << i;
       }
     }
@@ -169,7 +170,7 @@ struct StaticDfa {
 
   struct Wide {
     unsigned char pages[256]{};
-    std::array<std::array<unsigned char, 256>, wide_pages + columns> detail{};
+    base::Array<base::Array<unsigned char, 256>, wide_pages + columns> detail{};
   };
 
   static constexpr auto wide = [] {
@@ -180,10 +181,10 @@ struct StaticDfa {
       for (unsigned i = 0; i < sets; ++i) {
         for (auto [lo, hi] : g.intervals(i)) {
           if (lo >= 65536) break;
-          for (int page = lo >> 8; page <= std::min(255, hi >> 8); ++page) {
+          for (int page = lo >> 8; page <= base::min(255, hi >> 8); ++page) {
             auto& id = t.pages[page];
-            auto start = std::max(0, lo - 256 * page),
-                 last = std::min(255, hi - 256 * page);
+            auto start = base::max(0, lo - 256 * page),
+                 last = base::min(255, hi - 256 * page);
             if (id < columns && !start && last == 255) {
               id |= 1u << i;
               continue;
@@ -209,9 +210,9 @@ struct StaticDfa {
     }
     if constexpr (sets > 1)
       if (cp < 2048) return 128 + narrow.data()[cp];
-    return 128 + [&]<size_t... I>(std::index_sequence<I...>) {
+    return 128 + [&]<size_t... I>(base::Indices<I...>) {
       return (bit<I>(cp) | ...);
-    }(std::make_index_sequence<sets>{});
+    }(base::MakeIndices<sets>{});
   }
 
   static constexpr int uniform = [] {
@@ -289,7 +290,7 @@ struct StaticDfa {
         if (g.ascii[i].has(c)) m |= 1u << i;
       unsigned j = 0;
       while (j < result.count && result.samples[j] != m) ++j;
-      if (j == std::size(result.samples)) return Pairs{};
+      if (j == base::size(result.samples)) return Pairs{};
       if (j == result.count) result.samples[result.count++] = m;
       result.ids[c] = j;
     }
@@ -303,7 +304,7 @@ struct StaticDfa {
   static_assert(capacity * stride <= 65535);
 
   static constexpr auto pairs = [] {
-    std::array<std::uint16_t, stride * table.size()> next{};
+    base::Array<uint16_t, stride * table.size()> next{};
     for (size_t i = 0; i < table.size(); ++i) {
       auto dst = next.data() + i * stride;
       for (unsigned c = 0; c < pair_base; ++c)
@@ -324,10 +325,10 @@ struct StaticDfa {
   // with one column per scalar for that distribution.
   static bool sparse_pairs(View s) {
     if (s.size() < 64) return false;
-    std::uint64_t ascii[2];
-    std::memcpy(ascii, s.data(), sizeof ascii);
-    auto pairs = [](std::uint64_t word) {
-      return std::popcount(~(word | (word >> 8)) & 0x0080808080808080ULL);
+    uint64_t ascii[2];
+    __builtin_memcpy(ascii, s.data(), sizeof ascii);
+    auto pairs = [](uint64_t word) {
+      return base::popcount(~(word | (word >> 8)) & 0x0080808080808080ULL);
     };
     return pairs(ascii[0]) + pairs(ascii[1]) <= 3;
   }
@@ -360,8 +361,8 @@ struct StaticDfa {
     unsigned row = state * stride;
     if (sparse_pairs(s.substr(pos))) return scalars(s, pos, row);
     while (pos + 1 < s.size()) {
-      std::uint16_t bytes;
-      std::memcpy(&bytes, data + pos, 2);
+      uint16_t bytes;
+      __builtin_memcpy(&bytes, data + pos, 2);
       if (!(bytes & 0x8080)) {
         unsigned both = classes.base[bytes & 127] + classes.ids[bytes >> 8];
         row = next[row + both];
@@ -390,7 +391,7 @@ struct StaticDfa {
   }
 
   static constexpr auto compact = [] {
-    std::array<std::uint16_t, columns * table.size()> result{};
+    base::Array<uint16_t, columns * table.size()> result{};
     for (size_t i = 0; i < table.size(); ++i)
       for (int j = 0; j < columns; ++j)
         result[columns * i + j] = table[i].edges[128 + j] * columns;
@@ -398,16 +399,16 @@ struct StaticDfa {
   }();
 
   static bool match(View s) {
-    constexpr bool combine = std::endian::native == std::endian::little &&
-                             sets >= 2 && uniform < 0 && classes.count > 1;
+    constexpr bool combine =
+        base::little_endian && sets >= 2 && uniform < 0 && classes.count > 1;
     size_t id = 1, pos = 0, limit = s.size() >= 160 ? 16 : s.size();
     auto data = reinterpret_cast<const unsigned char*>(s.data());
     if constexpr (combine)
       if (s.size() >= 32 && s.size() < 160 && data[0] < 128)
         return paired(s, 0, 1);
     while (pos < s.size()) {
-      if constexpr (wide_pages && std::endian::native == std::endian::little) {
-        auto end = std::min(limit, s.size() > 3 ? s.size() - 3 : 0);
+      if constexpr (wide_pages && base::little_endian) {
+        auto end = base::min(limit, s.size() > 3 ? s.size() - 3 : 0);
         unsigned row = id * columns;
         while (pos < end) {
           auto cp = utf8::impl::three(s.data() + pos);

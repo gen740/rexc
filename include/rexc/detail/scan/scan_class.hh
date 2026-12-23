@@ -1,4 +1,5 @@
 #pragma once
+#include "../base/util.hh"
 #include "scan.hh"
 
 namespace rexc::detail {
@@ -13,15 +14,15 @@ inline size_t count_runs(View s, const Bits& first, const Bits& repeat) {
   if (&first == &repeat) {
     for (; s.size() - i >= 32; i += 32) {
       auto bits = ByteMask{first}.mask(s.data() + i);
-      total += std::popcount(bits & ~((bits << 1) | active));
+      total += base::popcount(bits & ~((bits << 1) | active));
       active = bits >> 31;
     }
   } else {
     for (; s.size() - i >= 32; i += 32) {
       auto x = ByteMask{first}.mask(s.data() + i);
       auto y = ByteMask{repeat}.mask(s.data() + i);
-      auto sum = std::uint64_t(x) + (x | y) + active;
-      total += std::popcount(x & ~(y & unsigned(sum)));
+      auto sum = uint64_t(x) + (x | y) + active;
+      total += base::popcount(x & ~(y & unsigned(sum)));
       active = sum >> 32;
     }
   }
@@ -39,7 +40,7 @@ inline size_t count_runs(View s, const Bits& first, const Bits& repeat) {
 // The upper half of the high-nibble table is zero to reject non-ASCII.
 struct ClassRun {
   int head = -1, tail = -1;
-  std::uint8_t masks[16]{};
+  uint8_t masks[16]{};
   Starts starts;
 
   ClassRun() = default;
@@ -72,7 +73,7 @@ struct ClassRun {
   static constexpr bool simd = true;
 
   bool vector_test(View s) const {
-    const auto* data = reinterpret_cast<const std::uint8_t*>(s.data());
+    const auto* data = reinterpret_cast<const uint8_t*>(s.data());
     const auto* end = data + s.size();
     const uint8x16_t bits = {1, 2, 4, 8, 16, 32, 64, 128};
     auto table = vld1q_u8(masks);
@@ -100,7 +101,7 @@ struct ClassRun {
   bool vector_test(View s) const {
     const auto* data = s.data();
     const auto* end = data + s.size();
-    const std::uint8_t bits[16] = {1, 2, 4, 8, 16, 32, 64, 128};
+    const uint8_t bits[16] = {1, 2, 4, 8, 16, 32, 64, 128};
 #ifdef REXC_DETAIL_WASM
     auto valid = [&](const char* p) {
       auto v = wasm_v128_load(p);
@@ -159,7 +160,7 @@ struct ClassRun {
   size_t skip_blocks([[maybe_unused]] View s, size_t start) const {
 #ifdef REXC_DETAIL_NEON
     while (start < s.size() && s.size() - start >= 64) {
-      auto ptr = reinterpret_cast<const std::uint8_t*>(s.data() + start);
+      auto ptr = reinterpret_cast<const uint8_t*>(s.data() + start);
       auto table = vld1q_u8(masks);
       const uint8x16_t bits = {1, 2, 4, 8, 16, 32, 64, 128};
       auto reject = [&](size_t i) {
@@ -189,18 +190,19 @@ struct ClassRun {
   }
 
   constexpr size_t locate(const auto& p, View s, size_t start) const {
-    if (!std::is_constant_evaluated() && starts.a >= 0)
+    if (!__builtin_is_constant_evaluated() && starts.a >= 0)
       return starts.next(s, start);
 #if defined(REXC_DETAIL_AVX2)
-    if (!std::is_constant_evaluated() && start < s.size() && s.size() >= 32) {
+    if (!__builtin_is_constant_evaluated() && start < s.size() &&
+        s.size() >= 32) {
       for (;;) {
         // Overlap the last load and mask off previously consumed lanes.
-        auto base = std::min(start, s.size() - 32);
+        auto base = base::min(start, s.size() - 32);
         unsigned candidates = _mm256_movemask_epi8(outside(s.data() + base));
         candidates &= ~0u << (start - base);
         // Non-ASCII lanes also reach this check.
         while (candidates) {
-          size_t i = base + std::countr_zero(candidates);
+          size_t i = base + base::countr_zero(candidates);
           if (p.sets[tail].has(static_cast<unsigned char>(s[i]))) return i;
           candidates &= candidates - 1;
         }
@@ -211,20 +213,20 @@ struct ClassRun {
 #endif
 #ifdef REXC_DETAIL_NEON
     // Frozen classes already fold the lookup tables into the short loop.
-    if (!std::is_constant_evaluated() &&
-        std::is_same_v<std::remove_cvref_t<decltype(p)>, Program>)
+    if (!__builtin_is_constant_evaluated() &&
+        base::is_same_v<base::remove_cvref_t<decltype(p)>, Program>)
       start = skip_blocks(s, start);
 #endif
     while (start < s.size()) {
 #if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_WASM) || \
     defined(REXC_DETAIL_SSSE3)
-      if (!std::is_constant_evaluated() && s.size() - start >= 16 &&
+      if (!__builtin_is_constant_evaluated() && s.size() - start >= 16 &&
           vector_test(s.substr(start, 16))) {
         start += 16;
         continue;
       }
 #endif
-      auto end = start + std::min<size_t>(16, s.size() - start);
+      auto end = start + base::min<size_t>(16, s.size() - start);
       for (; start < end; ++start)
         if (p.sets[tail].has(static_cast<unsigned char>(s[start]))) return start;
     }
@@ -236,11 +238,12 @@ struct ClassRun {
       return false;
     s.remove_prefix(1);
 #ifdef REXC_DETAIL_NEON
-    if (!std::is_constant_evaluated() && s.size() >= 8) return vector_test(s);
+    if (!__builtin_is_constant_evaluated() && s.size() >= 8)
+      return vector_test(s);
 #elif defined(REXC_DETAIL_SSSE3) || defined(REXC_DETAIL_WASM)
-    if (!std::is_constant_evaluated() && s.size() >= 16)
+    if (!__builtin_is_constant_evaluated() && s.size() >= 16)
       return vector_test<
-          !std::is_same_v<std::remove_cvref_t<decltype(p)>, Program> >(s);
+          !base::is_same_v<base::remove_cvref_t<decltype(p)>, Program> >(s);
 #endif
     for (unsigned char c : s)
       if (!p.sets[tail].has(c)) return false;

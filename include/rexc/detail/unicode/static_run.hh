@@ -1,4 +1,5 @@
 #pragma once
+#include "../base/util.hh"
 #include "../scan/scan_class.hh"
 #include "scalar_block.hh"
 #include "scalar_graph.hh"
@@ -10,9 +11,9 @@ namespace rexc::unicode::impl {
 // interval edges can introduce another bitmap.
 template <size_t Pages, size_t Partial>
 struct StaticIndex {
-  using Id = std::conditional_t<(Partial < 254), unsigned char, std::uint16_t>;
-  std::array<Id, Pages> pages{};
-  std::array<detail::Bits, 2 + Partial> bits{};
+  using Id = base::conditional_t<(Partial < 254), unsigned char, uint16_t>;
+  base::Array<Id, Pages> pages{};
+  base::Array<detail::Bits, 2 + Partial> bits{};
 
   constexpr explicit StaticIndex(Spans ranges) {
     bits[1].invert();
@@ -20,8 +21,8 @@ struct StaticIndex {
     for (auto [lo, hi] : ranges) {
       for (int page = lo >> 8; page <= hi >> 8; ++page) {
         auto& id = pages[page];
-        int first = std::max(0, lo - 256 * page),
-            last = std::min(255, hi - 256 * page);
+        int first = base::max(0, lo - 256 * page),
+            last = base::min(255, hi - 256 * page);
         if (!first && last == 255)
           id = 1;
         else {
@@ -65,8 +66,8 @@ constexpr size_t partial_pages(Spans spans) {
   auto cp = utf8::impl::read(s, at);
   if (cp < 0) return pos;
   if (cp >= 128) {
-    auto range = std::lower_bound(spans.begin(), spans.end(), cp,
-                                  [](Interval r, int c) { return r.hi < c; });
+    auto range = base::lower_bound(spans.begin(), spans.end(), cp,
+                                   [](Interval r, int c) { return r.hi < c; });
     if (range == spans.end() || range->lo > cp) return pos;
     ScalarBlock block(*range, cp);
     auto end = block.skip(s, pos);
@@ -163,7 +164,7 @@ struct StaticRun {
   }
 
   [[gnu::always_inline]] static int read(View s, size_t& pos) {
-    if constexpr (std::endian::native == std::endian::little && !spans.empty() &&
+    if constexpr (base::little_endian && !spans.empty() &&
                   spans.front().lo >= 2048) {
       if (s.size() - pos >= 4) {
         auto cp = utf8::impl::three(s.data() + pos);

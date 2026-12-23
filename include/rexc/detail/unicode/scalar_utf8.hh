@@ -21,7 +21,7 @@ struct Utf8Run {
     auto prev = vdupq_n_u8(0);
     for (; text.size() - pos >= 16; pos += 16) {
       auto q = text.data() + pos;
-      auto x = vld1q_u8(reinterpret_cast<const std::uint8_t*>(q));
+      auto x = vld1q_u8(reinterpret_cast<const uint8_t*>(q));
       auto p = vextq_u8(prev, x, 15);
       auto expect = vcgeq_u8(p, vdupq_n_u8(192)) |
                     vcgeq_u8(vextq_u8(prev, x, 14), vdupq_n_u8(224)) |
@@ -57,9 +57,8 @@ struct Utf8Run {
       auto invalid = _mm256_or_si256(
           _mm256_or_si256(bad(224, lo), bad(237, _mm256_xor_si256(lo, ones))),
           _mm256_or_si256(bad(240, hi), bad(244, _mm256_xor_si256(hi, ones))));
-      auto expect = carry | (std::uint64_t(lead(192)) << 1) |
-                    (std::uint64_t(lead(224)) << 2) |
-                    (std::uint64_t(lead(240)) << 3);
+      auto expect = carry | (uint64_t(lead(192)) << 1) |
+                    (uint64_t(lead(224)) << 2) | (uint64_t(lead(240)) << 3);
       auto actual = unsigned(_mm256_movemask_epi8(lt(p, 192)));
       if (unsigned(expect) != actual || _mm256_movemask_epi8(invalid) ||
           detail::ByteMask{reject}.mask(q))

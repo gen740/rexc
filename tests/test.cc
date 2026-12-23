@@ -6,6 +6,9 @@
 #include <ranges>
 #include <regex>
 #include <rexc/bytes.hh>
+#include <rexc/tuple.hh>
+#include <string>
+#include <string_view>
 
 using namespace std::literals;
 constexpr auto date =
@@ -173,6 +176,34 @@ void check_byte_ranges() {
 }
 
 int main() {
+  static_assert(sizeof(rexc::Capture) == sizeof(std::string_view));
+  constexpr rexc::Capture empty{std::string_view{}};
+  static_assert(empty && empty->empty() && empty->data() != nullptr);
+  static_assert(!rexc::Capture{} && rexc::Capture{}.length == 0);
+  constexpr const char* null = nullptr;
+  static_assert(!rexc::Capture{null});
+  static_assert(!rexc::Capture{nullptr});
+  static_assert(nullptr == rexc::Capture{} && empty != nullptr);
+  static_assert(!rexc::Capture{nullptr, 0});
+  static_assert(!rexc::Capture{nullptr, 3});
+  static_assert(rexc::Capture{"", 0});
+  static_assert(noexcept(empty.value()));
+  static_assert(rexc::Capture{}.value().empty());
+  static_assert(rexc::Capture{} != "" && empty == "");
+  static_assert(rexc::Capture{} != "x" && empty != "x");
+  static_assert(empty != rexc::Capture{});
+  static_assert(rexc::Capture{"a"} == rexc::Capture{"a"});
+  rexc::Capture converted = empty;
+  assert(converted && converted.value().empty());
+  converted.reset();
+  assert(!converted && converted.value_or("fallback") == "fallback");
+  assert(!converted.pointer && !converted.length);
+  auto nullable = rexc::bytes::regex<"(a)?">.match(std::string_view{});
+  assert(nullable && nullable[0] && nullable[0]->empty() && !nullable[1]);
+  auto dynamic_nullable =
+      rexc::bytes::compile("(a)?")->match(std::string_view{});
+  assert(dynamic_nullable && dynamic_nullable[0] &&
+         dynamic_nullable[0]->empty() && !dynamic_nullable[1]);
   // Exercise nested concatenations, empty branches and capture priority
   // with enough nodes to grow the shared parser stack several times.
   {

@@ -27,9 +27,9 @@ constexpr auto entry = rexc::regex<
 int main() {
   auto line = "09:42 WARN Timeout";
   if (auto m = entry.prefix(line)) {
-    auto [full, time, level] = m;
+    auto level = m.group<"level">();
     std::cout << level << " at "
-              << time << '\n';
+              << m.group<"time">() << '\n';
   }
 }
 ```

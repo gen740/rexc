@@ -1,13 +1,18 @@
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
+#include <algorithm>
 #include <array>
 #include <cassert>
+#include <cstdint>
 #include <cstdlib>
+#include <iterator>
 #include <rexc/bytes.hh>
 #include <rexc/diagnostics.hh>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <vector>
 #if defined(__APPLE__) || defined(__linux__)
 #include <sys/mman.h>
 #include <unistd.h>
@@ -642,7 +647,7 @@ int main() {
   ++it;
   assert((*it).view() == "ab://c");
   ++it;
-  assert(it == std::default_sentinel);
+  assert(it == links.end());
   auto portable = rexc::bytes::compile("[0-9]{2}", rexc::no_jit);
   assert(portable && (portable->jit_status() != rexc::JitStatus::ready) &&
          portable->test("23") && !portable->test("a2"));

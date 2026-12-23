@@ -20,9 +20,15 @@ ctest --test-dir build --output-on-failure
 
 ### External tests and WebAssembly
 
+Run `bash tests/headers.sh` to verify header isolation. It also builds
+[static and runtime examples](../tests/nostd.cc) for both alphabets without
+C++ library headers, exceptions or RTTI and links them with the C driver.
+Set `REXC_REQUIRE_JIT=1` to require a native verifier in that executable.
+
 The [differential test](../tests/differential.cc) checks match spans and
 capture offsets against the ordered NFA, including SIMD boundaries,
-nonzero start offsets and 1,200 generated alternations.
+nonzero start offsets, missing and empty groups in counted buffers, and
+1,200 generated alternations.
 The native [hardening test](../tests/hardening.cc) exercises both machine
 code emitters, parser limits and generated patterns. To replay a seed,
 run `build/rexc_hardening 740`.
@@ -61,8 +67,8 @@ groups. This is a subset of the upstream repository's tests.
 With the fixture generated and `em++` and Node.js on PATH, run
 `tests/wasm.sh` to execute the core, search and Fowler tests twice, once with
 scalar code and once with `-msimd128`. Wasm uses the portable backend.
-For standalone Emscripten builds use `-fexceptions` and link with
-`-sSTACK_SIZE=2097152`, as in the test script.
+The script also links and runs both variants with `-nostdinc++ -nostdlib++
+-fno-exceptions -fno-rtti`. The hosted tests use exceptions for their oracles.
 
 ## Run benchmarks
 

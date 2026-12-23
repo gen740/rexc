@@ -9,6 +9,8 @@
 #include <iostream>
 #include <memory>
 #include <random>
+#include <string>
+#include <string_view>
 #ifdef REXC_EDGE_STATIC
 #include <rexc/static.hh>
 #else

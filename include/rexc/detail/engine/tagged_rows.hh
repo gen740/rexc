@@ -1,8 +1,7 @@
 #pragma once
-#include <memory>
-#include <mutex>
-
 #include "../api/range.hh"
+#include "../base/atomic.hh"
+#include "../base/storage.hh"
 #include "lazy_rows.hh"
 #include "run.hh"
 #include "tagged_loops.hh"
@@ -13,17 +12,17 @@ namespace rexc::detail {
 // capture boundaries. All saves on one edge see the same input offset.
 // Keep old offsets in place and allocate at most one register per edge.
 class TaggedRows : private LazyRows {
-  using Mask = std::uint64_t;
+  using Mask = uint64_t;
   static constexpr Id saved = 64, absent = 0, here = 1, first = 2;
   static constexpr Row row_mask = 0xffff, write_shift = 16;
   static constexpr int columns = 65, max_states = 256;
   static_assert(columns * max_states <= row_mask);
   static constexpr size_t max_tags = 8;
-  using Tags = std::array<Id, max_tags>;
-  std::atomic_flag busy = ATOMIC_FLAG_INIT;
+  using Tags = base::Array<Id, max_tags>;
+  base::Flag busy{};
   Dfa rows;
   Row starts[3]{};
-  std::vector<Id> key;
+  base::Vec<Id> key;
   size_t tags = 0;
   int entry = 0;
   bool anchored = false, exhausted = false;
@@ -43,7 +42,7 @@ class TaggedRows : private LazyRows {
   };
 
   unsigned char ascii[128], loop_ids[max_states]{};
-  std::vector<Loop> loops;
+  base::Vec<Loop> loops;
 
   [[gnu::noinline]] size_t skip_loop(View s, size_t pos, Row row, size_t* regs,
                                      auto& table) {
@@ -161,7 +160,7 @@ class TaggedRows : private LazyRows {
     };
     for (size_t i = 1; i < active.size() && !stopped; i += tags + 1) {
       Tags regs{};
-      std::copy_n(active.data() + i + 1, tags, regs.begin());
+      base::copy_n(active.data() + i + 1, tags, regs.begin());
       visit(visit, active[i], regs);
     }
     if (mode == Mode::search && !stopped) {
@@ -179,7 +178,7 @@ class TaggedRows : private LazyRows {
         if (key[j] == here) {
           if (write == here) {
             if (live == ~Mask{}) return 0;
-            write = std::countr_one(live);
+            write = base::countr_one(live);
           }
           key[j] = Id(write);
         }
@@ -199,9 +198,9 @@ class TaggedRows : private LazyRows {
     static constexpr unsigned short done = 0x8000, success = 0x4000,
                                     wrote = 0x2000;
     static constexpr unsigned capacity = 512;
-    std::atomic<unsigned short> cells[capacity]{};
+    base::Atomic<unsigned short> cells[capacity]{};
 
-    std::atomic<unsigned short> search_start{};
+    base::Atomic<unsigned short> search_start{};
 
     // A search can have several competing starts. Preserve the identities
     // of the live offsets instead of treating the last start as the winner.
@@ -221,19 +220,19 @@ class TaggedRows : private LazyRows {
           word |= success | (reg(ids[0]) << 3) | reg(ids[1]);
         }
       }
-      cells[pos].store(word, std::memory_order_relaxed);
+      cells[pos].store(word, base::relaxed);
     }
 
     template <class Table>
     [[gnu::always_inline]] bool search(View s, Capture& hit,
                                        const Table& table) const {
-      unsigned row = search_start.load(std::memory_order_relaxed);
+      unsigned row = search_start.load(base::relaxed);
       if (!row) return false;
       size_t regs[8], pos = 0;
       while (pos < 64) {
         auto start = pos;
         auto col = pos == s.size() ? 0 : table.next(s, pos);
-        auto edge = cells[row + col].load(std::memory_order_relaxed);
+        auto edge = cells[row + col].load(base::relaxed);
         if (!edge) return false;
         if (edge & done) {
           if (edge & success) {
@@ -257,21 +256,21 @@ class TaggedRows : private LazyRows {
           edge & terminal ? done | ((edge & accept) ? success : 0) : dest;
       if (mode == Mode::prefix && ((edge >> write_shift) & 63) != here)
         word |= wrote;
-      cells[pos].store(word, std::memory_order_relaxed);
+      cells[pos].store(word, base::relaxed);
     }
 
     void enable(Mode mode, Row initial, int width) {
       // Row zero is reserved, leaving two cells for the initial offsets.
       if (initial + width <= capacity) {
         auto& cell = mode == Mode::search ? search_start : cells[unsigned(mode)];
-        cell.store(initial, std::memory_order_relaxed);
+        cell.store(initial, base::relaxed);
       }
     }
 
     template <class Table>
     [[gnu::always_inline]] bool probe(View s, Mode mode, Capture& hit,
                                       const Table& table) const {
-      unsigned row = cells[unsigned(mode)].load(std::memory_order_relaxed);
+      unsigned row = cells[unsigned(mode)].load(base::relaxed);
       size_t pos = 0, end = 0;
       while (row) {
         // Longer walks benefit from the block skippers. A prefix can
@@ -279,7 +278,7 @@ class TaggedRows : private LazyRows {
         if (mode == Mode::prefix && pos >= 192) return false;
         auto at = pos;
         auto col = pos == s.size() ? 0 : table.next(s, pos);
-        row = cells[row + col].load(std::memory_order_relaxed);
+        row = cells[row + col].load(base::relaxed);
         if (mode == Mode::prefix && (row & wrote)) {
           end = at;
           row &= ~wrote;
@@ -411,16 +410,15 @@ class TaggedRows : private LazyRows {
       if (pos) return true;
       mode = Mode::prefix;
     }
-    if (busy.test_and_set(std::memory_order_acquire)) return false;
+    if (busy.test_and_set(base::acquire)) return false;
     Lease lease{busy};
     if (exhausted) return false;
     return walk(p, s, mode, pos, out, table);
   }
 
   template <class Next>
-  std::optional<size_t> count(const Program& p, View s, Next& table) {
-    if (tags != 2 || anchored || busy.test_and_set(std::memory_order_acquire))
-      return {};
+  base::Option<size_t> count(const Program& p, View s, Next& table) {
+    if (tags != 2 || anchored || busy.test_and_set(base::acquire)) return {};
     Lease lease{busy};
     if (exhausted) return {};
     if (auto n = prefix_period(s)) return dense_count<true>(p, s, table, n);
@@ -429,8 +427,8 @@ class TaggedRows : private LazyRows {
 
  private:
   template <bool Periodic, class Next>
-  std::optional<size_t> dense_count(const Program& p, View s, Next& table,
-                                    size_t period) {
+  base::Option<size_t> dense_count(const Program& p, View s, Next& table,
+                                   size_t period) {
     // For dense matches the terminal edge often sees the first scalar
     // of the next search. Reuse its column, without rebuilding a span.
     constexpr auto mode = Mode::search;
@@ -603,11 +601,10 @@ struct ByteRows : TaggedRows {
 
   bool build(const Program& p) {
     for (unsigned c = 0; c < 256; ++c) {
-      std::uint64_t mask = 0;
+      uint64_t mask = 0;
       for (size_t i = 1; i < p.code.size(); ++i) {
         auto n = p.code[i];
-        if (n.op == Op::byte && p.sets[n.a].has(c))
-          mask |= std::uint64_t{1} << i;
+        if (n.op == Op::byte && p.sets[n.a].has(c)) mask |= uint64_t{1} << i;
       }
       auto id = column(mask);
       if (!id) return false;
@@ -623,28 +620,27 @@ struct ByteRows : TaggedRows {
 
 template <class Table>
 struct DeferredRows {
-  mutable std::atomic_flag sampled = ATOMIC_FLAG_INIT;
-  mutable std::atomic<Table*> direct{nullptr};
-  mutable std::once_flag once;
-  mutable std::unique_ptr<Table> cache;
+  mutable base::Flag sampled{};
+  mutable base::Atomic<Table*> direct{nullptr};
+  mutable base::Once once;
+  mutable base::Box<Table> cache;
 
-  Table* loaded() const { return direct.load(std::memory_order_acquire); }
+  Table* loaded() const { return direct.load(base::acquire); }
 
   Table* get(const Program& p, size_t bytes, const auto&... args) const {
     if (auto table = loaded()) return table;
     // Avoid building a table for a single short call.
-    if (!sampled.test(std::memory_order_relaxed) &&
-        !sampled.test_and_set(std::memory_order_relaxed) && bytes < 512)
+    if (!sampled.test(base::relaxed) && !sampled.test_and_set(base::relaxed) &&
+        bytes < 512)
       return nullptr;
-    std::call_once(once, [&] {
+    once.run([&] {
       if (!TaggedRows::supports(p)) return;
-      auto table = std::make_unique<Table>(p);
+      auto table = base::make_box<Table>(p);
       if (!table->build(p, args...)) return;
       table->prepare(p,
                      [&](View text, size_t& i) { return table->next(text, i); });
-      cache = std::move(table);
-      if (!p.names.captures())
-        direct.store(cache.get(), std::memory_order_release);
+      cache = base::move(table);
+      if (!p.names.captures()) direct.store(cache.get(), base::release);
     });
     return cache.get();
   }
@@ -655,8 +651,8 @@ struct DeferredRows {
     return table && table->run(p, s, mode, pos, out, *table);
   }
 
-  std::optional<size_t> count(const Program& p, View s,
-                              const auto&... args) const {
+  base::Option<size_t> count(const Program& p, View s,
+                             const auto&... args) const {
     auto table = get(p, s.size(), args...);
     if (!table) return {};
     return table->count(p, s, *table);

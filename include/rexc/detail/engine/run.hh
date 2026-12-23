@@ -1,25 +1,22 @@
 #pragma once
-#include <algorithm>
-#include <optional>
-
+#include "../base/util.hh"
+#include "../core/straight.hh"
 #include "lazy.hh"
 #include "sequence.hh"
 
 namespace rexc::detail {
 
-enum class Mode { full, prefix, search };
-using Capture = std::optional<View>;
-
 // A sample is only a hint. Every jump below checks the actual input and
 // the machine state at both ends of a complete period.
 inline size_t sample_period(View s) {
   if (s.size() < 16) return 0;
-  if (s[0] == s[1] && s[0] == s[15] && !std::memcmp(s.data(), s.data() + 1, 15))
+  if (s[0] == s[1] && s[0] == s[15] &&
+      !__builtin_memcmp(s.data(), s.data() + 1, 15))
     return 1;
   if (s.size() < 64) return 0;
   auto ptr = s.data() + s.size() / 2;
   for (size_t i = 1; i <= 16; ++i)
-    if (*ptr == ptr[i] && !std::memcmp(ptr, ptr + i, 16)) return i;
+    if (*ptr == ptr[i] && !__builtin_memcmp(ptr, ptr + i, 16)) return i;
   return 0;
 }
 
@@ -30,11 +27,11 @@ inline size_t prefix_period(View s, size_t probe = 16) {
   auto ptr = s.data();
   size_t period = 1;
   while (period <= 64) {
-    auto found =
-        static_cast<const char*>(std::memchr(ptr + period, *ptr, 65 - period));
+    auto found = static_cast<const char*>(
+        __builtin_memchr(ptr + period, *ptr, 65 - period));
     if (!found) return 0;
     period = size_t(found - ptr);
-    if (!std::memcmp(ptr, found, probe)) break;
+    if (!__builtin_memcmp(ptr, found, probe)) break;
     ++period;
   }
   if (period > 64) return 0;
@@ -69,7 +66,7 @@ inline int run_state(const auto& p, View text, size_t period) {
 }
 
 constexpr int test_state(const auto& p, View text) {
-  if (!std::is_constant_evaluated())
+  if (!__builtin_is_constant_evaluated())
     if (auto period = repeated_period(p, text))
       return run_state(p, text, period);
   int state = 0;
@@ -107,52 +104,12 @@ constexpr bool reject_captures(const auto& p, View s, int required, auto test) {
   return required < 0 && s.size() <= 64 && !p.rows.empty() && !test();
 }
 
-// A single path has fixed width. Capture offsets are independent of input,
-// so materialize the views only after verifying a window.
 constexpr void straight_match(const auto& p, View text, Mode mode, size_t start,
                               Capture* out, Filter filter) {
-  if (text.size() < p.length || (mode == Mode::full && text.size() != p.length))
-    return;
-  auto last = mode == Mode::search ? text.size() - p.length : 0;
-  for (size_t i = start; i <= last; ++i) {
-    if (mode == Mode::search) {
-      i = filter.next(text, i, last);
-      if (i == View::npos) return;
-    }
-    size_t pos = i;
-    int pc = p.entry;
-    while (pc) {
-      auto n = p.code[pc];
-      if (n.op == Op::byte &&
-          !p.sets[n.a].has(static_cast<unsigned char>(text[pos++])))
-        break;
-      if ((n.op == Op::begin && pos != 0) ||
-          (n.op == Op::end && pos != text.size()))
-        break;
-      pc = n.b;
-    }
-    if (pc) continue;
-    out[0] = text.substr(i, p.length);
-    if (p.names.size() > 1) {
-      size_t opens[Names::compact]{};
-      pos = i;
-      for (int j = p.entry; j; j = p.code[j].b) {
-        auto n = p.code[j];
-        if (n.op == Op::byte) ++pos;
-        if (n.op == Op::save) {
-          if (!valid_tag(n.a, p.names.size()) ||
-              size_t(n.a) / 2 >= std::size(opens))
-            throw Error{0, "invalid straight tag"};
-          auto id = n.a / 2;
-          if (n.a % 2 == 0)
-            opens[id] = pos;
-          else
-            out[id] = text.substr(opens[id], pos - opens[id]);
-        }
-      }
-    }
-    return;
-  }
+  verify_straight<Names::compact>(
+      p, text, mode, start, out,
+      [&](size_t at, size_t last) { return filter.next(text, at, last); },
+      [](const char* why) { ::rexc::detail::invalid({0, why}); });
 }
 
 // A single repeated class can be scanned in runs without a thread list.
@@ -210,7 +167,7 @@ struct Runner {
         output(out),
         stride(TrackCaptures ? 2 * p.names.size() : 2),
         pos(start) {
-    std::fill_n(visited, p.code.size(), size_t{0});
+    base::fill_n(visited, p.code.size(), size_t{0});
   }
 
   constexpr bool visit(int pc, size_t* regs) {
@@ -247,7 +204,8 @@ struct Runner {
         return visit(n.a, regs) || visit(n.b, regs);
       case Op::save: {
         if constexpr (!TrackCaptures) return visit(n.b, regs);
-        if (!valid_tag(n.a, p.names.size())) throw Error{0, "invalid NFA tag"};
+        if (!valid_tag(n.a, p.names.size()))
+          ::rexc::detail::invalid({0, "invalid NFA tag"});
         auto old = regs[n.a];
         regs[n.a] = pos;
         bool stop = visit(n.b, regs);
@@ -258,9 +216,9 @@ struct Runner {
         if (pos < text.size() &&
             p.sets[n.a].has(static_cast<unsigned char>(text[pos]))) {
           if (size_t(count) >= bank_size())
-            throw Error{0, "pending thread limit exceeded"};
-          std::copy_n(regs, stride,
-                      banks + ((1 - bank) * bank_size() + count) * stride);
+            ::rexc::detail::invalid({0, "pending thread limit exceeded"});
+          base::copy_n(regs, stride,
+                       banks + ((1 - bank) * bank_size() + count) * stride);
           pending[1 - bank][count++] = n.b;
         }
         return false;
@@ -276,7 +234,7 @@ struct Runner {
   // deltas by induction. Never skip an assertion at a run boundary.
   struct Drift {
     bool known = false;
-    std::uint64_t moving = 0;
+    uint64_t moving = 0;
   };
 
   // One extra phase for periodic runs. At least four slots per
@@ -295,16 +253,16 @@ struct Runner {
     previous.known = false;
     for (int i = 0; i < count; ++i)
       if (pcs[i] != pending[1 - bank][i]) return;
-    std::uint64_t moving = 0;
+    uint64_t moving = 0;
     for (size_t i = 0; i < count * stride; ++i) {
       if (src[i] == dst[i]) continue;
       if (src[i] == View::npos || dst[i] != src[i] + period) return;
-      moving |= std::uint64_t{1} << i;
+      moving |= uint64_t{1} << i;
     }
     previous = {true, moving};
     if (!last.known || last.moving != moving) return;
     auto skip = repeated_bytes(text.substr(pos + 1 - period), period) - period;
-    for (; moving; moving &= moving - 1) dst[std::countr_zero(moving)] += skip;
+    for (; moving; moving &= moving - 1) dst[base::countr_zero(moving)] += skip;
     pos += skip;
     previous.known = false;
   }
@@ -325,8 +283,8 @@ struct Runner {
     if (text.size() - pos <= period || count > 16 || count * stride > 64 ||
         (phase.pos != View::npos && pos - phase.pos < period) ||
         pos + 1 < period || text[pos] != text[pos + period] ||
-        std::memcmp(text.data() + pos + 1 - period, text.data() + pos + 1,
-                    period))
+        __builtin_memcmp(text.data() + pos + 1 - period, text.data() + pos + 1,
+                         period))
       return;
     auto dst = banks + (1 - bank) * bank_size() * stride;
     if (phase.pos != View::npos && phase.pos == pos - period &&
@@ -336,20 +294,20 @@ struct Runner {
       phase.drift.known = false;
     phase.pos = pos;
     phase.count = count;
-    std::copy_n(pending[1 - bank], count, phase.pc);
-    std::copy_n(dst, count * stride, phase.tags);
+    base::copy_n(pending[1 - bank], count, phase.pc);
+    base::copy_n(dst, count * stride, phase.tags);
   }
 
   template <bool Jump = false, class Filter = Candidate>
   constexpr void run(Filter candidate) {
-    constexpr bool scheduled = !std::is_same_v<Filter, Candidate>;
+    constexpr bool scheduled = !base::is_same_v<Filter, Candidate>;
     static_assert(!scheduled || !Jump);
     size_t next_start = pos;
     [[maybe_unused]] Drift drift;
     [[maybe_unused]] Phase phase;
-    if constexpr (Jump) phase.period = std::max<size_t>(2, sample_period(text));
+    if constexpr (Jump) phase.period = base::max<size_t>(2, sample_period(text));
     size_t initial[2 * Groups];
-    std::fill_n(initial, stride, View::npos);
+    base::fill_n(initial, stride, View::npos);
     for (;; ++pos) {
       if constexpr (scheduled) {
         // Earlier threads retain priority. Schedule each subsequent
@@ -388,7 +346,8 @@ struct Runner {
 // Boolean fallback for compact programs without a full DFA. Save edges
 // are epsilon transitions here. Only the whole-match span has storage.
 [[gnu::noinline]] inline bool test_threads(const Program& p, View text) {
-  if (p.code.size() > limit) throw Error{0, "invalid small program"};
+  if (p.code.size() > limit)
+    ::rexc::detail::invalid({0, "invalid small program"});
   size_t scratch[4 * limit];
   Capture hit;
   Runner<Program, limit, 1, 0, false> runner{p,       text, Mode::full,
@@ -404,14 +363,14 @@ constexpr void execute(const P& p, View text, Mode mode, size_t start,
   if (start > text.size()) return;
   if (!p.names.size() || p.names.size() > Names::compact ||
       p.code.size() > limit)
-    throw Error{0, "invalid small program"};
+    ::rexc::detail::invalid({0, "invalid small program"});
   Runner<P> runner{p, text, mode, scratch, out, start};
   if (resume && resume->pos != View::npos) {
     // Only capture-free searches enter the lazy cache. Restore the
     // higher-priority threads and keep any lower-priority accepted span.
-    if (p.names.size() != 1 || size_t(resume->count) > std::size(resume->pc) ||
+    if (p.names.size() != 1 || size_t(resume->count) > base::size(resume->pc) ||
         size_t(resume->count) > p.code.size() || resume->pos > text.size())
-      throw Error{0, "invalid NFA resume"};
+      ::rexc::detail::invalid({0, "invalid NFA resume"});
     runner.pos = resume->pos;
     runner.count = resume->count;
     for (int i = 0; i < resume->count; ++i) {
@@ -425,7 +384,7 @@ constexpr void execute(const P& p, View text, Mode mode, size_t start,
     }
   }
   if constexpr (Accelerate) {
-    if (!std::is_constant_evaluated() && mode == Mode::full &&
+    if (!__builtin_is_constant_evaluated() && mode == Mode::full &&
         text.size() >= 8 && p.names.size() > 1)
       return runner.template run<true>(candidate);
   }
@@ -440,7 +399,7 @@ template <size_t N>
   size_t scratch[N];
   // Prefer existing literal filters. Short searches seldom amortize the
   // subset cache. Constant evaluation continues to use the ordered runner.
-  if (!std::is_constant_evaluated() && mode == Mode::search &&
+  if (!__builtin_is_constant_evaluated() && mode == Mode::search &&
       start < text.size() && text.size() - start >= 512 && !candidate.anchored &&
       candidate.byte < 0 && p.names.size() == 1) {
     LazySearch::Resume resume;
@@ -450,14 +409,6 @@ template <size_t N>
     return;
   }
   execute<true>(p, text, mode, start, scratch, out, candidate);
-}
-
-constexpr size_t lookup(View pattern, const auto& names, View name) {
-  for (size_t i = 1; i < names.size(); ++i) {
-    auto n = names[i];
-    if (n.length && pattern.substr(n.offset, n.length) == name) return i;
-  }
-  return names.size();
 }
 
 }  // namespace rexc::detail

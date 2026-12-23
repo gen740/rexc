@@ -1,9 +1,5 @@
 #pragma once
-#include <array>
-#include <optional>
-#include <string_view>
-#include <utility>
-
+#include "../base/view.hh"
 #include "../engine/chain.hh"
 #include "../engine/span.hh"
 #include "../engine/static_loop.hh"
@@ -35,20 +31,25 @@ template <Literal P>
 using StaticMatch = detail::StaticMatch<P, detail::program<P>, StaticRegex<P>>;
 
 template <Literal P>
-struct StaticRegex {
-  constexpr StaticMatch<P> match(std::string_view text) const;
-  constexpr StaticMatch<P> prefix(std::string_view text) const;
-  constexpr StaticMatch<P> search(std::string_view text,
-                                  std::size_t start = 0) const;
-  constexpr detail::Range<StaticRegex> find_all(std::string_view text) const;
-  constexpr bool test(std::string_view text) const;
+struct StaticRegex : public detail::BufferInput<StaticRegex<P>> {
+  using detail::BufferInput<StaticRegex>::match;
+  using detail::BufferInput<StaticRegex>::prefix;
+  using detail::BufferInput<StaticRegex>::search;
+  using detail::BufferInput<StaticRegex>::test;
+  using detail::BufferInput<StaticRegex>::contains;
+  using detail::BufferInput<StaticRegex>::operator();
+  using detail::BufferInput<StaticRegex>::find_all;
 
-  constexpr bool contains(std::string_view text) const {
-    return bool(search(text));
-  }
+  constexpr StaticMatch<P> match(rexc::View text) const;
+  constexpr StaticMatch<P> prefix(rexc::View text) const;
+  constexpr StaticMatch<P> search(rexc::View text, size_t start = 0) const;
+  constexpr detail::Range<StaticRegex> find_all(rexc::View text) const;
+  constexpr bool test(rexc::View text) const;
 
-  constexpr bool operator()(std::string_view text) const;
-  static constexpr std::size_t capture_count();
+  constexpr bool contains(rexc::View text) const { return bool(search(text)); }
+
+  constexpr bool operator()(rexc::View text) const;
+  static constexpr size_t capture_count();
 
  private:
   friend struct detail::Range<StaticRegex>;
@@ -60,33 +61,33 @@ struct StaticRegex {
   static constexpr detail::RunChoices runs{program};
   static constexpr auto choices = [] {
     detail::ChoiceWindow plan{};
-    if (plan.build(program)) return std::optional{plan};
-    return std::optional<detail::ChoiceWindow>{};
+    if (plan.build(program)) return base::Option{plan};
+    return base::Option<detail::ChoiceWindow>{};
   }();
   static constexpr auto branches = [] {
     int pc = program.entry;
     while (program.code[pc].op == detail::Op::save && !(program.code[pc].a & 1))
       pc = program.code[pc].b;
     detail::BranchFilter plan{};
-    if (plan.build(program, pc)) return std::optional{plan};
-    return std::optional<detail::BranchFilter>{};
+    if (plan.build(program, pc)) return base::Option{plan};
+    return base::Option<detail::BranchFilter>{};
   }();
   static constexpr auto universal = detail::SpanPlan::universal(program);
   static constexpr auto chain = [] {
     detail::BasicChain<true> plan{};
-    if (plan.build(program)) return std::optional{plan};
-    return std::optional<detail::BasicChain<true>>{};
+    if (plan.build(program)) return base::Option{plan};
+    return base::Option<detail::BasicChain<true>>{};
   }();
   // An acyclic program cannot consume more bytes than it has byte
   // instructions. Only reject excess input if all paths require EOF.
   static constexpr bool bounded = [] {
     if (!anchored || program.code[1].op != detail::Op::end || program.code[1].a)
       return false;
-    for (std::size_t i = 2; i < program.code.size(); ++i) {
+    for (size_t i = 2; i < program.code.size(); ++i) {
       auto n = program.code[i];
-      if (!n.b || std::size_t(n.b) >= i) return false;
+      if (!n.b || size_t(n.b) >= i) return false;
       if ((n.op == detail::Op::alt || n.op == detail::Op::lazy) &&
-          (!n.a || std::size_t(n.a) >= i))
+          (!n.a || size_t(n.a) >= i))
         return false;
     }
     return true;
@@ -133,19 +134,17 @@ struct StaticRegex {
   static constexpr bool threads =
       !specialize && !history_only && program.rows.empty();
 
-  static constexpr void simulate_threads(std::string_view s, detail::Mode mode,
-                                         std::size_t start,
-                                         detail::Capture* out) {
+  static constexpr void simulate_threads(rexc::View s, detail::Mode mode,
+                                         size_t start, detail::Capture* out) {
     if (start > s.size() || s.size() - start < program.min_bytes) return;
     constexpr auto count = program.code.size();
-    std::size_t
-        scratch[detail::bank_words(program.bank_size, program.names.size())];
-    detail::Runner<std::remove_cvref_t<decltype(program)>, count,
+    size_t scratch[detail::bank_words(program.bank_size, program.names.size())];
+    detail::Runner<base::remove_cvref_t<decltype(program)>, count,
                    program.names.size(), program.bank_size>
         runner{program, s, mode, scratch, out, start};
     constexpr detail::DualPrefix prefix(program);
     if constexpr (prefix.keys.ready) {
-      if (!std::is_constant_evaluated() && mode == detail::Mode::search) {
+      if (!__builtin_is_constant_evaluated() && mode == detail::Mode::search) {
         runner.run(prefix);
         return;
       }
@@ -157,7 +156,7 @@ struct StaticRegex {
       runner.run({});
   }
 
-  static constexpr std::optional<std::size_t> bulk_count(std::string_view s) {
+  static constexpr base::Option<size_t> bulk_count(rexc::View s) {
     if constexpr (program.empty_after)
       if (s.size() < program.empty_after) return s.size() + 1;
     if constexpr (optional_run.set >= 0)
@@ -168,7 +167,7 @@ struct StaticRegex {
   }
 
   [[gnu::always_inline]] constexpr void advance(
-      std::string_view s, size_t start, StaticMatch<P>& m,
+      rexc::View s, size_t start, StaticMatch<P>& m,
       detail::LiteralCursor& cursor) const {
     if constexpr (optional_run.set >= 0) {
       m.values[0] = optional_run.next(s, start, program.sets[optional_run.set],
@@ -190,7 +189,7 @@ struct StaticRegex {
 #if defined(REXC_DETAIL_AVX2)
       if constexpr (program.run_set >= 0 && program.minimum == 1) {
         if constexpr (detail::run_table<P>.ascii) {
-          if (!std::is_constant_evaluated()) {
+          if (!__builtin_is_constant_evaluated()) {
             auto hit = cursor.run(s, start, detail::run_table<P>);
             if (hit.empty())
               m.values[0].reset();
@@ -202,7 +201,7 @@ struct StaticRegex {
       }
 #endif
       if constexpr (suffix.length == 3 && suffix.head < 0) {
-        if (!std::is_constant_evaluated()) {
+        if (!__builtin_is_constant_evaluated()) {
           constexpr auto& table = detail::suffix_table<P>;
           m.values[0] = suffix.ending(s, start, cursor, table.data());
           return;
@@ -213,7 +212,7 @@ struct StaticRegex {
         constexpr auto f = detail::fixed_filter(program);
         if constexpr (f.gap == 2 && f.middle >= 0 && !detail::fixed<P>.begin &&
                       !detail::fixed<P>.end) {
-          if (!std::is_constant_evaluated()) {
+          if (!__builtin_is_constant_evaluated()) {
             constexpr char word[] = {char(f.byte), char(f.middle),
                                      char(f.second)};
             auto pos = cursor.next(s, start, word);
@@ -229,8 +228,7 @@ struct StaticRegex {
     }
   }
 
-  constexpr StaticMatch<P> run(std::string_view, detail::Mode,
-                               std::size_t) const;
+  constexpr StaticMatch<P> run(rexc::View, detail::Mode, size_t) const;
 };
 
 // A stateless expression with compile-time syntax and capture checks.
@@ -238,7 +236,7 @@ template <Literal Pattern>
 inline constexpr StaticRegex<Pattern> regex{};
 
 template <Literal P>
-constexpr StaticMatch<P> StaticRegex<P>::match(std::string_view text) const {
+constexpr StaticMatch<P> StaticRegex<P>::match(rexc::View text) const {
   if constexpr (cycle.has_value()) {
     if (cycle->match(text)) {
       StaticMatch<P> m;
@@ -256,19 +254,19 @@ constexpr StaticMatch<P> StaticRegex<P>::match(std::string_view text) const {
 }
 
 template <Literal P>
-constexpr StaticMatch<P> StaticRegex<P>::prefix(std::string_view text) const {
+constexpr StaticMatch<P> StaticRegex<P>::prefix(rexc::View text) const {
   return run(text, detail::Mode::prefix, 0);
 }
 
 template <Literal P>
-constexpr StaticMatch<P> StaticRegex<P>::search(std::string_view text,
-                                                std::size_t start) const {
+constexpr StaticMatch<P> StaticRegex<P>::search(rexc::View text,
+                                                size_t start) const {
   return run(text, detail::Mode::search, start);
 }
 
 template <Literal P>
 constexpr detail::Range<StaticRegex<P>> StaticRegex<P>::find_all(
-    std::string_view text) const {
+    rexc::View text) const {
   // Reject impossible lengths before constructing an iterator or entering
   // the capture matcher. Both ends are absolute for a bounded program.
   if constexpr (bounded) {
@@ -279,17 +277,17 @@ constexpr detail::Range<StaticRegex<P>> StaticRegex<P>::find_all(
 }
 
 template <Literal P>
-constexpr bool StaticRegex<P>::operator()(std::string_view text) const {
+constexpr bool StaticRegex<P>::operator()(rexc::View text) const {
   return test(text);
 }
 
 template <Literal P>
-constexpr std::size_t StaticRegex<P>::capture_count() {
+constexpr size_t StaticRegex<P>::capture_count() {
   return program.names.size() - 1;
 }
 
 template <Literal P>
-constexpr bool StaticRegex<P>::test(std::string_view s) const {
+constexpr bool StaticRegex<P>::test(rexc::View s) const {
   if constexpr (threads)
     return bool(run(s, detail::Mode::full, 0));
   else if constexpr (universal.has_value())
@@ -305,9 +303,8 @@ constexpr bool StaticRegex<P>::test(std::string_view s) const {
 }
 
 template <Literal P>
-constexpr StaticMatch<P> StaticRegex<P>::run(std::string_view s,
-                                             detail::Mode mode,
-                                             std::size_t start) const {
+constexpr StaticMatch<P> StaticRegex<P>::run(rexc::View s, detail::Mode mode,
+                                             size_t start) const {
   StaticMatch<P> m;
   if constexpr (optional_run.set >= 0) {
     if (start > s.size()) return m;
@@ -344,7 +341,7 @@ constexpr StaticMatch<P> StaticRegex<P>::run(std::string_view s,
   }
   if constexpr (anchored && !program.straight && !chain.has_value() &&
                 detail::RecordPaths::eligible(program)) {
-    if (mode == detail::Mode::search && !std::is_constant_evaluated() &&
+    if (mode == detail::Mode::search && !__builtin_is_constant_evaluated() &&
         s.size() <= 512 &&
         detail::RecordPaths::search(program, s, m.values.data()))
       return m;
@@ -360,7 +357,7 @@ constexpr StaticMatch<P> StaticRegex<P>::run(std::string_view s,
     return m;
   }
   if constexpr (required.byte >= 0) {
-    if (!std::is_constant_evaluated() && mode == detail::Mode::search &&
+    if (!__builtin_is_constant_evaluated() && mode == detail::Mode::search &&
         !required.possible(s, start))
       return m;
   }
@@ -378,7 +375,7 @@ constexpr StaticMatch<P> StaticRegex<P>::run(std::string_view s,
   }
   if constexpr (word_edge.kind == detail::EdgeScan::word_run &&
                 program.min_bytes == word_edge.length && word_edge.length >= 8) {
-    if (!std::is_constant_evaluated() && mode == detail::Mode::search &&
+    if (!__builtin_is_constant_evaluated() && mode == detail::Mode::search &&
         !start) {
       detail::WordRuns::each(s, word_edge.length, [&](size_t i, size_t n) {
         m.values[0] = s.substr(i, n);
@@ -391,7 +388,7 @@ constexpr StaticMatch<P> StaticRegex<P>::run(std::string_view s,
                  program.min_bytes == word_edge.length) ||
                 word_edge.kind == detail::EdgeScan::word_suffix ||
                 word_edge.kind == detail::EdgeScan::between_words) {
-    if (!std::is_constant_evaluated() && mode == detail::Mode::search &&
+    if (!__builtin_is_constant_evaluated() && mode == detail::Mode::search &&
         start <= s.size()) {
       m.values[0] = word_edge.search(program, s, start);
       return m;
@@ -408,7 +405,7 @@ constexpr StaticMatch<P> StaticRegex<P>::run(std::string_view s,
     if constexpr (anchored && program.names.size() == 1) {
       constexpr detail::AnchoredTail check(program);
       if constexpr (check.loop >= 0) {
-        if (!std::is_constant_evaluated()) {
+        if (!__builtin_is_constant_evaluated()) {
           if (check.accepts(program, s)) m.values[0] = s;
           return m;
         }
@@ -421,7 +418,7 @@ constexpr StaticMatch<P> StaticRegex<P>::run(std::string_view s,
         return m;
       }
     }
-    if (mode == detail::Mode::search && !std::is_constant_evaluated()) {
+    if (mode == detail::Mode::search && !__builtin_is_constant_evaluated()) {
       // Literal SIMD and fixed-window verification outrank more general
       // branch scans. Literal search is independent of the eager DFA.
       if constexpr (threads && program.names.size() == 1 &&
@@ -460,7 +457,7 @@ constexpr StaticMatch<P> StaticRegex<P>::run(std::string_view s,
   }
   if constexpr (program.names.size() > 1 && !chain.has_value() &&
                 detail::StaticLoop<detail::program<P>>::enabled) {
-    if (!std::is_constant_evaluated() && start <= s.size() &&
+    if (!__builtin_is_constant_evaluated() && start <= s.size() &&
         s.size() - start >= 256 &&
         detail::StaticLoop<detail::program<P>>::run(s, mode, start,
                                                     m.values.data()))
@@ -498,7 +495,7 @@ constexpr StaticMatch<P> StaticRegex<P>::run(std::string_view s,
 #if defined(REXC_DETAIL_AVX2)
         constexpr detail::RangePlusByte split(program.sets[class_run.tail]);
         if constexpr (split.extra >= 0 && class_run.starts.a < 0) {
-          if (!std::is_constant_evaluated()) {
+          if (!__builtin_is_constant_evaluated()) {
             plan.capture(s, split.locate(s, start), m.values.data());
             return m;
           }
@@ -506,7 +503,7 @@ constexpr StaticMatch<P> StaticRegex<P>::run(std::string_view s,
 #elif defined(REXC_DETAIL_NEON)
         constexpr detail::NarrowClass narrow(program.sets[class_run.tail]);
         if constexpr (narrow.lo < 256 && class_run.starts.a < 0) {
-          if (!std::is_constant_evaluated()) {
+          if (!__builtin_is_constant_evaluated()) {
             plan.capture(s, narrow.locate(s, start), m.values.data());
             return m;
           }

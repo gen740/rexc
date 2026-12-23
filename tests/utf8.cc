@@ -4,6 +4,8 @@
 #include <cassert>
 #include <cstdlib>
 #include <rexc/diagnostics.hh>
+#include <string>
+#include <string_view>
 
 #include "support/utf8_lowering.hh"
 using namespace std::literals;

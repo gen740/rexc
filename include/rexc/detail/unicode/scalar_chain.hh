@@ -1,4 +1,5 @@
 #pragma once
+#include "../base/storage.hh"
 #include "scalar_words.hh"
 #include "unicode_set.hh"
 
@@ -46,13 +47,13 @@ struct ScalarChain {
 
   // Two-byte UTF-8 sequences cover the first 2,048 scalar values.
   // Use a compact bitmap there, retaining interval lookup for the rest.
-  using Page = std::array<std::uint64_t, 32>;
+  using Page = base::Array<uint64_t, 32>;
 
   struct Class : Page {
     unsigned char ascii[256]{};
   };
 
-  std::vector<Class> pages;
+  base::Vec<Class> pages;
 
   // Each action describes either a tag/assertion or a required
   // run followed by an optional greedy loop over the same predicate.
@@ -62,12 +63,12 @@ struct ScalarChain {
     unsigned minimum = 0;
     bool loop = false, printable = false;
     unsigned char capture = 0;
-    std::uint32_t complete = 0;
+    uint32_t complete = 0;
   };
 
-  std::vector<Action> actions;
+  base::Vec<Action> actions;
   bool named = false;
-  std::uint64_t excluded = 0;
+  uint64_t excluded = 0;
   detail::Bits heads;
 
   // The first eight bytes of eight mandatory scalars cannot contain
@@ -77,8 +78,8 @@ struct ScalarChain {
         !heads.has(static_cast<unsigned char>(s.front())))
       return true;
     if (!excluded || s.size() < 8) return false;
-    std::uint64_t v;
-    std::memcpy(&v, s.data(), 8);
+    uint64_t v;
+    __builtin_memcpy(&v, s.data(), 8);
     v ^= excluded;
     return (v - 0x0101010101010101ULL) & ~v & 0x8080808080808080ULL;
   }
@@ -88,7 +89,7 @@ struct ScalarChain {
     using detail::Op;
     // Most short chains need one action per instruction at most.
     // Long sequences often collapse to just a few runs.
-    actions.reserve(std::min<size_t>(p.code.size(), 32));
+    actions.reserve(base::min<size_t>(p.code.size(), 32));
     for (size_t i = 1; i < p.names.size(); ++i) named |= p.names[i].length != 0;
     for (int pc = entry < 0 ? p.code[p.entry].b : entry; pc;) {
       auto n = p.code[pc];
@@ -137,7 +138,7 @@ struct ScalarChain {
     for (auto action : actions) {
       if (action.op == Op::save) continue;
       if (action.op == Op::byte && action.minimum >= 8) {
-        for (unsigned c : {' ', '\t', ',', ';', ':', '/'})
+        for (unsigned c : base::Array{' ', '\t', ',', ';', ':', '/'})
           if (!a.sets[action.id].ascii.has(c)) {
             excluded = c * 0x0101010101010101ULL;
             break;
@@ -150,12 +151,11 @@ struct ScalarChain {
       for (int c = 0; c < 128; ++c) page.ascii[c] = a.sets[i].ascii.has(c);
       for (auto span : a.sets[i].spans) {
         if (span.lo >= 2048) break;
-        int last = std::min(span.hi, 2047);
+        int last = base::min(span.hi, 2047);
         for (int j = span.lo / 64; j <= last / 64; ++j) {
-          int lo = std::max(0, span.lo - j * 64);
-          int hi = std::min(63, last - j * 64);
-          page[j] |=
-              (~std::uint64_t(0) << lo) & (~std::uint64_t(0) >> (63 - hi));
+          int lo = base::max(0, span.lo - j * 64);
+          int hi = base::min(63, last - j * 64);
+          page[j] |= (~uint64_t(0) << lo) & (~uint64_t(0) >> (63 - hi));
         }
       }
     }
@@ -165,12 +165,11 @@ struct ScalarChain {
         continue;
       if (!run.loop && run.minimum >= 8)
         run.printable =
-            std::all_of(pages[run.id].ascii + 33, pages[run.id].ascii + 128,
-                        [](unsigned char c) { return c != 0; });
+            base::all_of(pages[run.id].ascii + 33, pages[run.id].ascii + 128,
+                         [](unsigned char c) { return c != 0; });
       const auto& page = pages[run.id];
       for (unsigned i = 2; i < 32; i += 2)
-        if ((page[i] & page[i + 1]) == ~std::uint64_t(0))
-          run.complete |= 3u << i;
+        if ((page[i] & page[i + 1]) == ~uint64_t(0)) run.complete |= 3u << i;
     }
   }
 
@@ -237,8 +236,8 @@ struct ScalarChain {
         const auto& page = pages[id];
         if (action.printable) {
           while (required >= 8 && s.size() - pos >= 8) {
-            std::uint64_t v;
-            std::memcpy(&v, s.data() + pos, 8);
+            uint64_t v;
+            __builtin_memcpy(&v, s.data() + pos, 8);
             if ((v | (v - 0x2121212121212121ULL)) & 0x8080808080808080ULL) break;
             pos += 8;
             required -= 8;
@@ -260,7 +259,7 @@ struct ScalarChain {
             while (pos < s.size() &&
                    page.ascii[static_cast<unsigned char>(s[pos])])
               ++pos;
-            required -= std::min<size_t>(required, pos - begin_run);
+            required -= base::min<size_t>(required, pos - begin_run);
             if (pos < s.size() && static_cast<unsigned char>(s[pos]) >= 128)
               continue;
             if (required) return false;
@@ -271,32 +270,32 @@ struct ScalarChain {
           if (action.complete && lead >= 194 && lead < 224 &&
               (action.complete >> (lead - 192) & 1)) {
             auto begin_run = pos;
-            auto end = loop ? s.size() : std::min(s.size(), pos + 2 * required);
+            auto end = loop ? s.size() : base::min(s.size(), pos + 2 * required);
             // Four adjacent two-byte scalars with the same lead pair
             // can share a single check of all eight byte ranges.
-            if constexpr (std::endian::native == std::endian::little) {
+            if constexpr (base::little_endian) {
               constexpr auto lanes = 0x0001000100010001ULL;
               auto expected = (0x8000u | (lead & ~1u)) * lanes;
               while (end - pos >= 8) {
-                std::uint64_t bytes;
-                std::memcpy(&bytes, s.data() + pos, sizeof(bytes));
+                uint64_t bytes;
+                __builtin_memcpy(&bytes, s.data() + pos, sizeof(bytes));
                 if (auto different = (bytes & (0xc0feu * lanes)) ^ expected) {
-                  pos += (std::countr_zero(different) / 16) * 2;
+                  pos += (base::countr_zero(different) / 16) * 2;
                   break;
                 }
                 pos += 8;
               }
             }
             while (end - pos >= 2) {
-              std::uint16_t pair;
-              std::memcpy(&pair, s.data() + pos, sizeof(pair));
-              if constexpr (std::endian::native == std::endian::big)
+              uint16_t pair;
+              __builtin_memcpy(&pair, s.data() + pos, sizeof(pair));
+              if constexpr (!base::little_endian)
                 pair = (pair >> 8) | (pair << 8);
               if ((pair & 0xc0feu) != (0x8000u | (lead & ~1u))) break;
               pos += 2;
             }
             if (pos != begin_run) {
-              required -= std::min<size_t>(required, (pos - begin_run) / 2);
+              required -= base::min<size_t>(required, (pos - begin_run) / 2);
               if (pos < s.size() && static_cast<unsigned char>(s[pos]) < 128 &&
                   !page.ascii[unsigned(s[pos])]) {
                 if (required) return false;

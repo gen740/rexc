@@ -1,4 +1,5 @@
 #pragma once
+#include "../base/util.hh"
 #include "../scan/edge_scan.hh"
 #include "../scan/word_runs.hh"
 #include "chain.hh"
@@ -41,7 +42,7 @@ struct WordChoices {
     auto tail = p.code[t.b];
     if (tail.op != Op::boundary || tail.a || tail.b) return false;
     if (!group[width]) group[width] = n.a / 2;
-    minimum = std::min(minimum, width);
+    minimum = base::min(minimum, width);
     return true;
   }
 };

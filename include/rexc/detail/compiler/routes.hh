@@ -1,6 +1,4 @@
 #pragma once
-#include <cstddef>
-#include <cstdint>
 
 namespace rexc::detail {
 
@@ -55,9 +53,9 @@ struct EntryPlan {
   constexpr bool guard_heads() const { return filter == Filter::guarded; }
 
   // Zero disables the optional last-byte check for a leading run.
-  std::uint8_t leading_end = 0;
+  uint8_t leading_end = 0;
   // Keep the two predicate IDs next to the dispatch tags.
-  std::uint16_t leading_skip = 0, leading_need = 0;
+  uint16_t leading_skip = 0, leading_need = 0;
 };
 
 // A byte witness supplies only a lower bound, never a match. Separate the
@@ -76,12 +74,11 @@ struct WitnessFacts {
 // Candidate selection must never advance beyond the first admissible
 // start. At a nonzero offset only the restartable head filter is legal.
 struct SearchPolicy {
-  static constexpr std::size_t witness_min = 256;
-  static constexpr std::size_t rows_min = 512;
-  static constexpr std::size_t short_range_max = 96;
+  static constexpr size_t witness_min = 256;
+  static constexpr size_t rows_min = 512;
+  static constexpr size_t short_range_max = 96;
 
-  static constexpr bool use_span_rows(WitnessFacts facts,
-                                      std::size_t remaining) {
+  static constexpr bool use_span_rows(WitnessFacts facts, size_t remaining) {
     return facts.permits_span_rows() && remaining >= rows_min &&
            facts.unbounded && (!facts.hot_loop || facts.leading_run) &&
            !facts.deterministic_delimiter;
@@ -89,8 +86,8 @@ struct SearchPolicy {
 
   enum class FilterStep { skip, heads, witness };
 
-  static constexpr FilterStep filter(EntryPlan::Filter available,
-                                     std::size_t size, std::size_t start) {
+  static constexpr FilterStep filter(EntryPlan::Filter available, size_t size,
+                                     size_t start) {
     if (available == EntryPlan::Filter::none) return FilterStep::skip;
     if (start == 0 && size >= witness_min) return FilterStep::witness;
     return available == EntryPlan::Filter::guarded ? FilterStep::heads

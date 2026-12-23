@@ -1,10 +1,11 @@
 #pragma once
+#include "../base/util.hh"
+#include "../compiler/static_plan.hh"
 #include "../scan/branch_filter.hh"
 #include "../scan/choice_window.hh"
 #include "../scan/edge_scan.hh"
 #include "../scan/keywords.hh"
 #include "../scan/required.hh"
-#include "../compiler/static_plan.hh"
 #include "../scan/word_runs.hh"
 
 namespace rexc::detail {
@@ -50,7 +51,7 @@ struct UniformRepeat {
       if (s.size() - pos < width - count) break;
 #if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_SSSE3) || \
     defined(REXC_DETAIL_WASM)
-      if (!std::is_constant_evaluated() && width - count >= 32 &&
+      if (!__builtin_is_constant_evaluated() && width - count >= 32 &&
           table.vector_test(s.substr(pos, 32))) {
         pos += 32;
         count += 32;
@@ -190,8 +191,8 @@ struct WordIndex {
         auto& item = items[k];
         if (item.length > s.size() - i || (item.left && !boundary(i))) continue;
         if (item.length > 1 &&
-            std::memcmp(s.data() + i + 1, bytes + item.offset + 1,
-                        item.length - 1))
+            __builtin_memcmp(s.data() + i + 1, bytes + item.offset + 1,
+                             item.length - 1))
           continue;
         auto end = i + item.length;
         if (item.right && !boundary(end)) continue;
@@ -244,7 +245,7 @@ struct AnchoredTail {
         return false;
       s.remove_prefix(1);
     }
-    if (std::memcmp(s.data(), text, size)) return false;
+    if (__builtin_memcmp(s.data(), text, size)) return false;
     for (size_t i = size; i < s.size(); ++i)
       if (!p.sets[loop].has(static_cast<unsigned char>(s[i]))) return false;
     return true;
@@ -287,7 +288,7 @@ struct RunChoices {
       by_length[i] = {static_cast<unsigned short>(length),
                       static_cast<unsigned short>(group)};
     }
-    maximum = std::max(maximum, size_t(length));
+    maximum = base::max(maximum, size_t(length));
     return true;
   }
 

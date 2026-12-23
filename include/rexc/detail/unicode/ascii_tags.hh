@@ -1,9 +1,6 @@
 #pragma once
-#include <array>
-#include <bit>
-#include <limits>
-#include <mutex>
-
+#include "../base/atomic.hh"
+#include "../base/storage.hh"
 #include "../scan/fixed_mask.hh"
 #include "../scan/ordered_scan.hh"
 
@@ -12,20 +9,20 @@ namespace rexc::detail {
 // Precompute ordered epsilon closures for short ASCII subjects. Each edge
 // consumes one byte or accepts, with all intervening saves at one offset.
 class AsciiTags {
-  static constexpr std::uint16_t miss = 65535, accept = miss - 1;
+  static constexpr uint16_t miss = 65535, accept = miss - 1;
 
   struct Edge {
-    std::uint16_t next = miss, other = 0;
-    std::uint32_t saves = 0;
+    uint16_t next = miss, other = 0;
+    uint32_t saves = 0;
   };
 
-  std::vector<Edge> table;
-  std::once_flag ready;
+  base::Vec<Edge> table;
+  base::Once ready;
   static constexpr unsigned stride = 129;
   static_assert(limit * stride < accept);
 
   void build(const Program& p, const OrderedScan& plan) {
-    std::vector<Edge> rows(p.code.size() * stride);
+    base::Vec<Edge> rows(p.code.size() * stride);
     for (int pc = 1; pc < int(p.code.size()); ++pc) {
       auto n = p.code[pc];
       if (n.op != Op::byte && n.op != Op::save && n.op != Op::alt &&
@@ -47,18 +44,18 @@ class AsciiTags {
           auto n = p.code[i];
           if (n.op == Op::save) return self(self, n.b, saves | (1u << n.a));
           if (n.op == Op::alt || n.op == Op::lazy) {
-            if (n.op == Op::lazy) std::swap(n.a, n.b);
+            if (n.op == Op::lazy) base::swap(n.a, n.b);
             return self(self, n.a, saves) && self(self, n.b, saves);
           }
           if (i && (c == 128 || !plan.first[i].bytes.has(c))) return true;
           if (rows[tail].next != miss) {
             if (rows.size() >= 65536) return false;
-            rows[tail].other = std::uint16_t(rows.size());
+            rows[tail].other = uint16_t(rows.size());
             tail = rows.size();
             rows.emplace_back();
           }
           rows[tail].saves = saves;
-          rows[tail].next = std::uint16_t(i ? n.b * stride : accept);
+          rows[tail].next = uint16_t(i ? n.b * stride : accept);
           return true;
         };
         if (!visit(visit, pc, 0)) return;
@@ -69,22 +66,22 @@ class AsciiTags {
 
  public:
   // One mask bit per boundary. 255 is reserved for absent captures.
-  static constexpr size_t slots = std::numeric_limits<std::uint32_t>::digits / 2;
+  static constexpr size_t slots = sizeof(uint32_t) * 4;
   static constexpr unsigned char absent = 255;
-  using Offsets = std::array<unsigned char, 2 * slots>;
+  using Offsets = base::Array<unsigned char, 2 * slots>;
 
   static bool eligible(View s) {
     if (s.size() >= absent) return false;
     if (s.size() < 32)
-      return std::all_of(s.begin(), s.end(),
-                         [](unsigned char c) { return c < 128; });
+      return base::all_of(s.begin(), s.end(),
+                          [](unsigned char c) { return c < 128; });
     for (size_t i = 0; i + 32 < s.size(); i += 32)
       if (!FixedMask::ascii_block(s.data() + i)) return false;
     return FixedMask::ascii_block(s.data() + s.size() - 32);
   }
 
   bool prepare(const Program& p, const OrderedScan& plan) {
-    std::call_once(ready, [&] { build(p, plan); });
+    ready.run([&] { build(p, plan); });
     return !table.empty();
   }
 
@@ -113,7 +110,7 @@ class AsciiTags {
         if (e.next < accept) {
           auto next = e.next + byte(i + 1);
           if (e.other) {
-            if (top == std::size(stack)) return false;
+            if (top == base::size(stack)) return false;
             stack[top++] = {e.other, i, used};
           }
           if (e.saves) trail[used++] = {e.saves, i};
@@ -170,7 +167,7 @@ class AsciiTags {
           regs.fill(absent);
           for (unsigned j = 0; j < used; ++j)
             for (auto bits = trail[j].mask; bits; bits &= bits - 1)
-              regs[std::countr_zero(bits)] =
+              regs[base::countr_zero(bits)] =
                   static_cast<unsigned char>(trail[j].pos);
         }
 #endif

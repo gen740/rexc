@@ -1,10 +1,10 @@
 #pragma once
+#include "../base/storage.hh"
 #include "../compiler/compiler.hh"
 
 namespace rexc::utf8::impl {
 
 using detail::View;
-using std::size_t;
 
 // Decode a scalar, rejecting overlong sequences, surrogates and truncation.
 constexpr int scalar(View s, size_t& pos) {
@@ -28,8 +28,8 @@ constexpr int scalar(View s, size_t& pos) {
 // The caller has four readable bytes. This common case validates
 // three bytes together, leaving the fourth byte untouched.
 [[gnu::always_inline]] inline int three(const char* p) {
-  std::uint32_t v;
-  std::memcpy(&v, p, sizeof(v));
+  uint32_t v;
+  __builtin_memcpy(&v, p, sizeof(v));
   if ((v & 0xc0c0f0u) != 0x8080e0u) return -1;
   unsigned cp = ((v & 15) << 12) | ((v >> 2) & 0xfc0) | ((v >> 16) & 63);
   return cp < 2048 || cp - 0xd800 < 0x800 ? -1 : int(cp);
@@ -167,11 +167,11 @@ constexpr CompilePath compile_path(View pattern,
 inline constexpr size_t expansion_limit = 16384;
 
 struct DynamicBytes {
-  std::vector<char> bytes{};
+  base::Vec<char> bytes{};
 
   constexpr void append(char c, size_t origin) {
     if (bytes.size() >= expansion_limit)
-      throw Error{origin, "UTF-8 expansion too large"};
+      ::rexc::detail::invalid({origin, "UTF-8 expansion too large"});
     bytes.push_back(c);
   }
 
@@ -211,7 +211,7 @@ struct Lower : Output {
   constexpr int read() {
     auto at = pos;
     int c = scalar(source, pos);
-    if (c < 0) throw Error{at, "invalid UTF-8 pattern"};
+    if (c < 0) ::rexc::detail::invalid({at, "invalid UTF-8 pattern"});
     return c;
   }
 
@@ -229,7 +229,7 @@ struct Lower : Output {
     constexpr int lead[] = {0, 192, 224, 240};
     constexpr int minimum[] = {0, 194, 224, 240};
     for (int n = 0; n < 4 && lo <= hi; ++n) {
-      int last = std::min(hi, ends[n]);
+      int last = base::min(hi, ends[n]);
       if (lo > last) continue;
       if (n && lo == (n == 1 ? 128 : ends[n - 1] + 1) && last == ends[n]) {
         branch();
@@ -245,7 +245,7 @@ struct Lower : Output {
           ++k;
         int step = 1 << (6 * k);
         int count = (last - lo + 1) / step;
-        if (k < n) count = std::min(count, 64 - ((lo / step) & 63));
+        if (k < n) count = base::min(count, 64 - ((lo / step) & 63));
         branch();
         for (int j = n; j >= 0; --j) {
           int b =
@@ -261,16 +261,18 @@ struct Lower : Output {
   }
 
   constexpr int character() {
-    if (pos == source.size()) throw Error{origin, "incomplete character class"};
+    if (pos == source.size())
+      ::rexc::detail::invalid({origin, "incomplete character class"});
     if (source[pos] != '\\') return read();
     if (pos + 1 < source.size() &&
         static_cast<unsigned char>(source[pos + 1]) >= 128)
-      throw Error{pos, "unsupported UTF-8 escape"};
+      ::rexc::detail::invalid({pos, "unsupported UTF-8 escape"});
     detail::Compiler c{source};
     c.pos = pos;
     detail::Bits set;
     auto value = c.character(set);
-    if (value < 0) throw Error{pos, "set escape inside UTF-8 class"};
+    if (value < 0)
+      ::rexc::detail::invalid({pos, "set escape inside UTF-8 class"});
     pos = c.pos;
     return value;
   }
@@ -278,10 +280,10 @@ struct Lower : Output {
   constexpr void bracket() {
     bool negate = pos < source.size() && source[pos] == '^';
     if (negate) ++pos;
-    std::vector<std::pair<int, int>> ranges;
+    base::Vec<base::Pair<int, int>> ranges;
     while (pos < source.size() && (ranges.empty() || source[pos] != ']')) {
       if (source.substr(pos, 2) == "[:")
-        throw Error{pos, "unsupported UTF-8 named class"};
+        ::rexc::detail::invalid({pos, "unsupported UTF-8 named class"});
       if (pos + 1 < source.size() && source[pos] == '\\' &&
           View("dDsSwW").find(source[pos + 1]) != View::npos) {
         detail::Compiler c{source};
@@ -290,7 +292,7 @@ struct Lower : Output {
         c.character(bits);
         pos = c.pos;
         if (source.substr(pos, 1) == "-" && source.substr(pos, 2) != "-]")
-          throw Error{pos, "set as range endpoint"};
+          ::rexc::detail::invalid({pos, "set as range endpoint"});
         for (int i = 0; i < 128;) {
           if (!bits.has(i)) {
             ++i;
@@ -301,7 +303,8 @@ struct Lower : Output {
           ranges.emplace_back(start, i - 1);
         }
         if (bits.has(128)) ranges.emplace_back(128, 0x10ffff);
-        if (ranges.size() > 256) throw Error{origin, "too many UTF-8 ranges"};
+        if (ranges.size() > 256)
+          ::rexc::detail::invalid({origin, "too many UTF-8 ranges"});
         continue;
       }
       int a = character(), b = a;
@@ -309,21 +312,23 @@ struct Lower : Output {
           source[pos + 1] != ']') {
         ++pos;
         b = character();
-        if (b < a) throw Error{pos, "invalid range"};
+        if (b < a) ::rexc::detail::invalid({pos, "invalid range"});
       }
-      if (ranges.size() == 256) throw Error{origin, "too many UTF-8 ranges"};
+      if (ranges.size() == 256)
+        ::rexc::detail::invalid({origin, "too many UTF-8 ranges"});
       ranges.emplace_back(a, b);
     }
-    if (pos == source.size()) throw Error{origin, "unclosed UTF-8 class"};
+    if (pos == source.size())
+      ::rexc::detail::invalid({origin, "unclosed UTF-8 class"});
     ++pos;
-    std::sort(ranges.begin(), ranges.end());
+    base::sort(ranges.begin(), ranges.end());
     int cursor = 0;
     for (auto [a, b] : ranges) {
       if (negate)
         range(cursor, a - 1);
       else
-        range(std::max(cursor, a), b);
-      cursor = std::max(cursor, b + 1);
+        range(base::max(cursor, a), b);
+      cursor = base::max(cursor, b + 1);
     }
     if (negate) range(cursor, 0x10ffff);
     if (first) emit(R"([^\x00-\xff])");
@@ -331,7 +336,7 @@ struct Lower : Output {
 
   constexpr void build() {
     bool dot_all = false;
-    std::vector<unsigned char> scopes;
+    base::Vec<unsigned char> scopes;
     while (pos < source.size()) {
       origin = pos;
       unsigned char c = source[pos];
@@ -340,7 +345,7 @@ struct Lower : Output {
             View("ismx").find(source[pos + 2]) != View::npos) {
           auto end = source.find_first_not_of("sm", pos + 2);
           if (end == View::npos || (source[end] != ':' && source[end] != ')'))
-            throw Error{pos, "use Unicode mode for inline flags"};
+            ::rexc::detail::invalid({pos, "use Unicode mode for inline flags"});
           if (source[end] == ':') scopes.push_back(dot_all);
           dot_all |= source.substr(pos, end - pos).find('s') != View::npos;
           emit(source.substr(pos, end + 1 - pos));
@@ -354,7 +359,8 @@ struct Lower : Output {
       }
       if (c == '\\') {
         ++pos;
-        if (pos == source.size()) throw Error{origin, "trailing escape"};
+        if (pos == source.size())
+          ::rexc::detail::invalid({origin, "trailing escape"});
         char e = source[pos++];
         if (e == 'x') {
           pos = origin;
@@ -373,7 +379,7 @@ struct Lower : Output {
           put(')');
         } else {
           if (static_cast<unsigned char>(e) >= 128 || e == 'p' || e == 'P')
-            throw Error{origin, "unsupported UTF-8 escape"};
+            ::rexc::detail::invalid({origin, "unsupported UTF-8 escape"});
           put('\\');
           put(e);
         }

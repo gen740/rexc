@@ -1,6 +1,5 @@
 #pragma once
-#include <cstring>
-
+#include "../base/util.hh"
 #include "../scan/scan.hh"
 
 namespace rexc::detail {
@@ -27,7 +26,7 @@ inline size_t repeated_bytes(View s, size_t period) {
 #elif defined(REXC_DETAIL_NEON)
     auto byte = vdupq_n_u8(s.front());
     for (; s.size() - n >= 128; n += 128) {
-      auto p = reinterpret_cast<const std::uint8_t*>(s.data() + n);
+      auto p = reinterpret_cast<const uint8_t*>(s.data() + n);
       auto diff = [&](int i) { return veorq_u8(byte, vld1q_u8(p + 16 * i)); };
       auto lo = (diff(0) | diff(1)) | (diff(2) | diff(3));
       auto hi = (diff(4) | diff(5)) | (diff(6) | diff(7));
@@ -36,7 +35,7 @@ inline size_t repeated_bytes(View s, size_t period) {
 #endif
   }
   while (s.size() - n >= 32 &&
-         !std::memcmp(s.data() + n - period, s.data() + n, 32))
+         !__builtin_memcmp(s.data() + n - period, s.data() + n, 32))
     n += 32;
   while (n < s.size() && s[n] == s[n - period]) ++n;
   return n - n % period;
@@ -47,7 +46,7 @@ inline size_t repeated_bytes(View s, size_t period) {
 // preserves greedy and leftmost-first semantics when several starts merge.
 // The cache is private to one search, including for shared dynamic patterns.
 struct LazySearch {
-  using Byte = std::uint8_t;
+  using Byte = uint8_t;
   static constexpr int slots = 32, states = 48, edges = 256;
 
   struct State {
@@ -59,12 +58,12 @@ struct LazySearch {
   struct Edge {
     Byte origin[slots];
     Byte dest;
-    std::uint16_t row;
+    uint16_t row;
   };
 
   State state[states];
   Edge edge[edges];
-  std::uint16_t lookup[states * 64];
+  uint16_t lookup[states * 64];
   int used = 0, transitions = 0;
   Byte index[128]{};
 
@@ -91,22 +90,22 @@ struct LazySearch {
   int intern(const State& s, int width) {
     // The ordered PC list determines transition behavior. Hash the first
     // few instructions, then compare the complete frontier on collision.
-    std::uint64_t key;
+    uint64_t key;
     // close() fills a zero-initialized State, including the unused tail.
-    std::memcpy(&key, s.pc, sizeof(key));
+    __builtin_memcpy(&key, s.pc, sizeof(key));
     unsigned slot = ((key ^ s.count) * 0x9e3779b97f4a7c15ULL) >> 57;
     while (index[slot]) {
       int i = index[slot] - 1;
       const auto& t = state[i];
       if (t.count == s.count && t.locked == s.locked &&
-          std::equal(s.pc, s.pc + s.count, t.pc))
+          base::equal(s.pc, s.pc + s.count, t.pc))
         return i;
       slot = (slot + 1) & 127;
     }
     if (used >= states || width < 1 || width > 64) return -1;
     index[slot] = Byte(used + 1);
     state[used] = s;
-    std::fill_n(lookup + used * width, width, 0);
+    base::fill_n(lookup + used * width, width, 0);
     return used++;
   }
 
@@ -125,7 +124,7 @@ struct LazySearch {
     int next = intern(dst, p.width);
     if (next < 0) return false;
     e.dest = Byte(next);
-    e.row = std::uint16_t(next * p.width);
+    e.row = uint16_t(next * p.width);
     return true;
   }
 
@@ -149,7 +148,7 @@ struct LazySearch {
         return depth < 4 && inspect(p, n.b, range, depth + 1);
       if (!depth || r.lo != r.hi || (byte >= 0 && r.lo != byte)) return false;
       byte = r.lo;
-      width = std::max(width, depth);
+      width = base::max(width, depth);
       return true;
     }
 
@@ -179,7 +178,7 @@ struct LazySearch {
     int next = id, row = id * p.width;
     unsigned length = 0;
     do {
-      if (length >= std::size(path) || tail.size() < 4 * (length + 1)) return 0;
+      if (length >= base::size(path) || tail.size() < 4 * (length + 1)) return 0;
       auto cls = p.classes[Byte(tail[length])];
       if (cls >= p.width) return 0;
       auto ix = lookup[row + cls];
@@ -236,7 +235,7 @@ struct LazySearch {
     size_t offsets[slots];
   };
 
-  template <class Hot = std::nullptr_t>
+  template <class Hot = decltype(nullptr)>
   [[gnu::noinline]] static bool search(const auto& p, View s, size_t start,
                                        auto* out, Hot* hot = nullptr,
                                        Resume* resume = nullptr) {
@@ -265,7 +264,7 @@ struct LazySearch {
     if (id < 0) return false;
     unsigned row = id * p.width;
     size_t offsets[2][slots + 1];
-    std::fill_n(offsets[0], initial.count, start);
+    base::fill_n(offsets[0], initial.count, start);
     size_t bank = 0, begin = View::npos, end = 0;
     [[maybe_unused]] Byte visits[states]{};
     for (size_t pos = start;; ++pos) {
@@ -285,7 +284,7 @@ struct LazySearch {
         if (next == View::npos) break;
         if (next != pos) {
           pos = next;
-          std::fill_n(offsets[bank], initial.count, pos);
+          base::fill_n(offsets[bank], initial.count, pos);
         }
       }
       auto c = static_cast<Byte>(s[pos]);
@@ -298,11 +297,11 @@ struct LazySearch {
         if (cache.used == states || cache.transitions == edges) {
           auto saved = current;
           cache.used = cache.transitions = 0;
-          std::fill_n(cache.index, 128, 0);
+          base::fill_n(cache.index, 128, 0);
           cache.intern(initial, p.width);
           id = cache.intern(saved, p.width);
-          if constexpr (!std::is_same_v<Hot, std::nullptr_t>)
-            std::fill_n(visits, states, 0);
+          if constexpr (!base::is_same_v<Hot, decltype(nullptr)>)
+            base::fill_n(visits, states, 0);
           ix = cache.lookup + id * p.width + p.classes[c];
         }
         if (!cache.advance(p, id, c, cache.edge[cache.transitions])) {
@@ -314,12 +313,12 @@ struct LazySearch {
             // A terminal accept has already been recorded above.
             auto n = frontier.count - (frontier.pc[frontier.count - 1] == 0);
             resume->count = n;
-            std::copy_n(frontier.pc, n, resume->pc);
-            std::copy_n(offsets[bank], n, resume->offsets);
+            base::copy_n(frontier.pc, n, resume->pc);
+            base::copy_n(offsets[bank], n, resume->offsets);
           }
           return false;
         }
-        *ix = static_cast<std::uint16_t>(++cache.transitions);
+        *ix = static_cast<uint16_t>(++cache.transitions);
       }
       const auto& e = cache.edge[*ix - 1];
       row = e.row;
@@ -328,7 +327,7 @@ struct LazySearch {
       for (int j = 0; j < cache.state[id].count; ++j)
         offsets[1 - bank][j] = offsets[bank][e.origin[j]];
       bank = 1 - bank;
-      if constexpr (!std::is_same_v<Hot, std::nullptr_t>) {
+      if constexpr (!base::is_same_v<Hot, decltype(nullptr)>) {
         if (hot && !cache.state[id].locked && (++visits[id] & 7) == 0 &&
             s.size() - pos > 64)
           pos += cache.accelerate(p, id, s.substr(pos + 1), pos + 1,

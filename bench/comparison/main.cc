@@ -15,6 +15,7 @@
 #include <regex>
 #include <rexc/bytes.hh>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace {

@@ -1,4 +1,5 @@
 #pragma once
+#include "../base/util.hh"
 #include "../engine/run.hh"
 #include "scan_keys.hh"
 #include "triple_keys.hh"
@@ -17,20 +18,21 @@ struct KeyChoices {
     size_t prefix = 0, optional = 0, suffix = 0;
   };
 
-  Branch branches[8]{};
-  PairKeys keys;
+  static constexpr size_t capacity = 8;
+  Branch branches[capacity]{};
+  PairKeyTable<capacity> keys;
   size_t count = 0;
   TripleKeys triple;
   DistantKeys distant;
 #ifdef REXC_DETAIL_NEON
   // Four low nibbles survive ASCII folding. Intersect branch bits at
   // a common alignment, then let verify resolve any nibble collisions.
-  std::uint8_t nibbles[4][16]{};
+  uint8_t nibbles[4][16]{};
   bool fingerprint = false;
 
   size_t skip_prefixes(View s, size_t pos) const {
     while (s.size() - pos >= 19) {
-      auto p = reinterpret_cast<const std::uint8_t*>(s.data() + pos);
+      auto p = reinterpret_cast<const uint8_t*>(s.data() + pos);
       auto lookup = [&](int i) {
         return vqtbl1q_u8(vld1q_u8(nibbles[i]),
                           vandq_u8(vld1q_u8(p + i), vdupq_n_u8(15)));
@@ -41,7 +43,7 @@ struct KeyChoices {
         auto mask = vtstq_u8(hits, hits);
         auto packed = vshrn_n_u16(vreinterpretq_u16_u8(mask), 4);
         return pos +
-               std::countr_zero(vget_lane_u64(vreinterpret_u64_u8(packed), 0)) /
+               base::countr_zero(vget_lane_u64(vreinterpret_u64_u8(packed), 0)) /
                    4;
       }
       pos += 16;
@@ -51,8 +53,8 @@ struct KeyChoices {
 #endif
 
   bool collect(const Program& p, int pc, size_t depth = 0) {
-    if (depth == std::size(branches)) return false;
-    if (count == std::size(branches)) return false;
+    if (depth == base::size(branches)) return false;
+    if (count == base::size(branches)) return false;
     auto n = p.code[pc];
     if (n.op == Op::alt)
       return n.a < pc && n.b < pc && collect(p, n.a, depth + 1) &&
@@ -110,8 +112,8 @@ struct KeyChoices {
   }
 
   bool standalone() const {
-    return std::all_of(branches, branches + count,
-                       [](const auto& b) { return b.optional && b.suffix; });
+    return base::all_of(branches, branches + count,
+                        [](const auto& b) { return b.optional && b.suffix; });
   }
 
   void refine(const Program& p) {
@@ -128,10 +130,13 @@ struct KeyChoices {
           byte = static_cast<unsigned char>(x);
           pc = p.code[pc].b;
         }
-        std::memcpy(&b.key, key, 4);
+        __builtin_memcpy(&b.key, key, 4);
       }
     }
     refine_pairs(p);
+#ifdef REXC_DETAIL_AVX2
+    if (keys.fold && count >= 3) refine_folded(p);
+#endif
 #ifdef REXC_DETAIL_NEON
     if (count >= 3 && keys.fold) {
       for (size_t i = 0; i < count; ++i) {
@@ -145,7 +150,7 @@ struct KeyChoices {
     if (count != 2) return;
     if (!keys.fold) {
       auto a = branches[0].head, b = branches[1].head;
-      const auto length = std::min(branches[0].prefix, branches[1].prefix);
+      const auto length = base::min(branches[0].prefix, branches[1].prefix);
       for (size_t i = 0; i < length; ++i) {
         Interval x(p.sets[p.code[a].a]), y(p.sets[p.code[b].a]);
         if (x.lo == x.hi && y.lo == y.hi) distant.observe(i, x.lo, y.lo);
@@ -167,9 +172,33 @@ struct KeyChoices {
                    triple.add(p, branches[1].head, 1, 0, keys.fold);
   }
 
+#ifdef REXC_DETAIL_AVX2
+  // A third byte can reject common two-letter prefixes. Use the same
+  // displacement for every arm and keep verifying each candidate.
+  void refine_folded(const Program& p) {
+    decltype(keys) spaced;
+    int gain = 0;
+    for (size_t i = 0; i < count; ++i) {
+      if (branches[i].prefix < 3) return;
+      auto first = p.code[branches[i].head];
+      auto second = p.code[first.b];
+      auto third = p.code[second.b];
+      int a = folded_key(p.sets[first.a]);
+      int b = folded_key(p.sets[second.a]);
+      int c = folded_key(p.sets[third.a]);
+      if (c < 0 || !spaced.add(a, c)) return;
+      gain += letter_rank(b) - letter_rank(c);
+    }
+    if (gain > 0 && spaced.count >= keys.count) {
+      spaced.lut.gap = 2;
+      keys = spaced;
+    }
+  }
+#endif
+
   // Keep the folded filter unless every branch admits an exact pair.
   void refine_pairs(const Program& p) {
-    PairKeys exact;
+    decltype(keys) exact;
     exact.fold = false;
     for (size_t i = 0; i < count; ++i) {
       auto n = p.code[branches[i].head];
@@ -195,8 +224,8 @@ struct KeyChoices {
     // before walking either the head or the gap.
     if (b.tail_byte >= 0) {
       auto available = s.size() - pos - b.prefix - b.suffix;
-      if (!std::memchr(s.data() + pos + b.prefix, b.tail_byte,
-                       std::min(available, b.optional) + 1))
+      if (!__builtin_memchr(s.data() + pos + b.prefix, b.tail_byte,
+                            base::min(available, b.optional) + 1))
         return {};
     }
     if (!check(p, s, pos, b.head)) return {};
@@ -204,7 +233,7 @@ struct KeyChoices {
     if (b.body >= 0) {
       auto& set = p.sets[b.body];
       auto stop = s.size() - b.suffix;
-      if (b.optional) stop = first + std::min(stop - first, b.optional);
+      if (b.optional) stop = first + base::min(stop - first, b.optional);
       while (end < stop && set.has((unsigned char)s[end])) ++end;
     }
     for (;;) {
@@ -232,7 +261,10 @@ struct KeyChoices {
         pos = distant.next(s, pos);
       else if (triple.ready)
         pos = keys.fold ? triple.next<true>(s, pos) : triple.next(s, pos);
-#ifdef REXC_DETAIL_NEON
+#ifdef REXC_DETAIL_AVX2
+      else if (keys.lut.gap == 2)
+        pos = keys.next<2>(s, pos);
+#elif defined(REXC_DETAIL_NEON)
       else if (fingerprint)
         pos = skip_prefixes(s, pos);
 #endif
@@ -241,7 +273,7 @@ struct KeyChoices {
       if (pos == View::npos) break;
       if (count >= 2 && s.size() - pos >= 4) {
         uint32_t sample;
-        std::memcpy(&sample, s.data() + pos, 4);
+        __builtin_memcpy(&sample, s.data() + pos, 4);
         sample |= 0x20202020u;
         for (size_t i = 0; i < count; ++i) {
           const auto& b = branches[i];

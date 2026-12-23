@@ -28,6 +28,8 @@ bash bench/run.sh planner
 
 `compile_search_ns` and `compile_test_ns` each include compilation of a fresh
 expression plus its first successful operation. Both exclude destruction.
+The existing `new_calls` column counts allocations through both `REXC_MALLOC`
+and C++ `operator new` so it remains comparable across the allocator change.
 
 The planner checks 2–64 alternatives on three 4 KiB inputs. It times a
 miss with no matching initials, 512 near misses and a count of 512 hits.

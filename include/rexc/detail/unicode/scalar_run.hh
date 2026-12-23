@@ -1,7 +1,6 @@
 #pragma once
-#include <bit>
-#include <mutex>
-
+#include "../base/atomic.hh"
+#include "../base/storage.hh"
 #include "../scan/fixed_mask.hh"
 #include "scalar_window.hh"
 
@@ -10,11 +9,11 @@ namespace rexc::unicode::impl {
 // Membership pages for repeated scalar predicates. Dense pages share one
 // bitmap, so even a property spanning every plane needs only a small index.
 struct ScalarRun {
-  mutable std::once_flag ready;
+  mutable base::Once ready;
   mutable ScalarIndex members;
-  mutable std::unique_ptr<ScalarWindow> window;
+  mutable base::Box<ScalarWindow> window;
   unsigned char table[128]{};
-  std::vector<unsigned> groups;
+  base::Vec<unsigned> groups;
   size_t minimum = 0, maximum = 0;
   int set = -1;
   detail::ClassRun ascii;
@@ -61,13 +60,13 @@ struct ScalarRun {
         break;
     }
 #elif defined(REXC_DETAIL_NEON)
-    auto skip = [&](const std::uint8_t* p) {
+    auto skip = [&](const uint8_t* p) {
       auto x = vld1q_u8(p);
       auto cont = vceqq_u8(vandq_u8(x, vdupq_n_u8(192)), vdupq_n_u8(128));
       return vorrq_u8(cont, vcgtq_u8(x, vdupq_n_u8(last_lead)));
     };
     for (; s.size() - pos >= 64; pos += 64) {
-      auto p = reinterpret_cast<const std::uint8_t*>(s.data() + pos);
+      auto p = reinterpret_cast<const uint8_t*>(s.data() + pos);
       auto lo = vandq_u8(skip(p), skip(p + 16));
       auto hi = vandq_u8(skip(p + 32), skip(p + 48));
       if (!vminvq_u8(vandq_u8(lo, hi))) break;
@@ -76,7 +75,7 @@ struct ScalarRun {
 #if defined(REXC_DETAIL_NEON) || defined(REXC_DETAIL_SSSE3)
     for (; s.size() - pos >= 16; pos += 16) {
 #ifdef REXC_DETAIL_NEON
-      auto x = vld1q_u8(reinterpret_cast<const std::uint8_t*>(s.data() + pos));
+      auto x = vld1q_u8(reinterpret_cast<const uint8_t*>(s.data() + pos));
       auto lead = vcgeq_u8(x, vdupq_n_u8(192));
       if (vmaxvq_u8(
               vorrq_u8(vcltq_u8(x, vdupq_n_u8(128)),
@@ -102,7 +101,7 @@ struct ScalarRun {
                                (minimum >= 8 && maximum != View::npos));
     if (minimum >= 2 && maximum == View::npos && !s.ascii.words[0] &&
         !s.ascii.words[1]) {
-      window = std::make_unique<ScalarWindow>();
+      window = base::make_box<ScalarWindow>();
       window->build(s, nullptr);
     }
   }
@@ -114,8 +113,8 @@ struct ScalarRun {
     using detail::Op;
     const auto& tree = c.tree;
     if (tree[c.root].op != Op::alt) return false;
-    std::vector<int> todo{c.root};
-    std::vector<unsigned> ids;
+    base::Vec<int> todo = base::Vec<int>::one(c.root);
+    base::Vec<unsigned> ids;
     int id = -1;
     size_t width = 0;
     while (!todo.empty()) {
@@ -143,7 +142,7 @@ struct ScalarRun {
       ids.push_back(n.b);
     }
     set = id;
-    groups = std::move(ids);
+    groups = base::move(ids);
     maximum = width;
     minimum = width + 1 - groups.size();
     return true;
@@ -157,7 +156,7 @@ struct ScalarRun {
   // A positive unbounded run starts exactly when the predicate
   // changes from false to true. Reuse the rejecting scalar as a separator.
   size_t count_runs(const Set& s, View text) const {
-    std::call_once(ready, [&] { index(s); });
+    ready.run([&] { index(s); });
     size_t total = 0;
     bool inside = false;
     // A block of leading bytes above the class maximum and continuation
@@ -173,7 +172,7 @@ struct ScalarRun {
             if (i == text.size()) break;
           }
         }
-        const size_t stop = i + std::min<size_t>(32, text.size() - i);
+        const size_t stop = i + base::min<size_t>(32, text.size() - i);
         do {
           bool hit = has(utf8::impl::read(text, i));
           total += hit & !inside;
@@ -194,14 +193,14 @@ struct ScalarRun {
   // before the first nonmember, malformed sequence or wider scalar.
   [[gnu::always_inline]] void consume_pairs(View text, size_t& pos,
                                             size_t& count, size_t limit) const {
-    if constexpr (std::endian::native == std::endian::little) {
+    if constexpr (base::little_endian) {
       // Validate four complete two-byte scalars before indexing
       // their property pages. Adding 254 carries into bit 8
       // exactly when the lead payload is >= 2 (no C0/C1).
       constexpr auto lanes = 0x0001000100010001ULL;
       while (limit - count >= 4 && text.size() - pos >= 8) {
-        std::uint64_t w;
-        std::memcpy(&w, text.data() + pos, sizeof(w));
+        uint64_t w;
+        __builtin_memcpy(&w, text.data() + pos, sizeof(w));
         if ((w & (0xc0e0u * lanes)) != 0x80c0u * lanes ||
             (((w & (31 * lanes)) + 254 * lanes) & (256 * lanes)) != 256 * lanes)
           break;
@@ -220,7 +219,7 @@ struct ScalarRun {
       auto b = static_cast<unsigned char>(text[pos + 1]);
       if (a < 194 || a >= 224 || (b & 192) != 128 ||
           !(members.bits[2 + (a - 192) / 4].words[a & 3] &
-            (std::uint64_t(1) << (b & 63))))
+            (uint64_t(1) << (b & 63))))
         break;
       pos += 2;
       ++count;
@@ -232,21 +231,20 @@ struct ScalarRun {
   // continuation tag of each final byte needs checking. Leave incomplete
   // or malformed tails to the decoder.
   size_t same_prefix(View text, size_t first, unsigned c, size_t limit) const {
-    if constexpr (std::endian::native != std::endian::little) return 0;
-    if (members.bits[members.pages[c >> 8]].words[(c >> 6) & 3] !=
-        ~std::uint64_t{})
+    if constexpr (!base::little_endian) return 0;
+    if (members.bits[members.pages[c >> 8]].words[(c >> 6) & 3] != ~uint64_t{})
       return 0;
-    std::uint32_t prefix;
-    std::memcpy(&prefix, text.data() + first, 4);
-    constexpr std::uint32_t fixed = 0xc0ffffffu;
+    uint32_t prefix;
+    __builtin_memcpy(&prefix, text.data() + first, 4);
+    constexpr uint32_t fixed = 0xc0ffffffu;
     auto next = text.data() + first + 4;
-    limit = std::min(limit, (text.size() - first - 4) / 4);
+    limit = base::min(limit, (text.size() - first - 4) / 4);
     size_t n = 0;
 #ifdef REXC_DETAIL_NEON
     // The low six bits of the final byte select a member of the
     // proven block. Every other bit must match the validated scalar.
     auto different = [&](size_t i) {
-      auto p = reinterpret_cast<const std::uint8_t*>(next + 4 * i);
+      auto p = reinterpret_cast<const uint8_t*>(next + 4 * i);
       return veorq_u32(vreinterpretq_u32_u8(vld1q_u8(p)), vdupq_n_u32(prefix));
     };
     for (; limit - n >= 8; n += 8) {
@@ -254,25 +252,25 @@ struct ScalarRun {
       if (vmaxvq_u32(vandq_u32(diff, vdupq_n_u32(fixed)))) break;
     }
 #endif
-    constexpr std::uint64_t mask = std::uint64_t(fixed) * 0x100000001ULL;
-    auto key = std::uint64_t(prefix) * 0x100000001ULL;
+    constexpr uint64_t mask = uint64_t(fixed) * 0x100000001ULL;
+    auto key = uint64_t(prefix) * 0x100000001ULL;
     while (limit - n >= 2) {
-      std::uint64_t pair;
-      std::memcpy(&pair, next + 4 * n, 8);
+      uint64_t pair;
+      __builtin_memcpy(&pair, next + 4 * n, 8);
       if ((pair ^ key) & mask) break;
       n += 2;
     }
     // An odd final lane can finish the block before a new prefix.
     if (n < limit) {
-      std::uint32_t last;
-      std::memcpy(&last, next + n * 4, 4);
+      uint32_t last;
+      __builtin_memcpy(&last, next + n * 4, 4);
       if (!((last ^ prefix) & fixed)) ++n;
     }
     return n;
   }
 
   static bool covers_four(const Set& s) {
-    return std::endian::native == std::endian::little && !s.spans.empty() &&
+    return base::little_endian && !s.spans.empty() &&
            s.spans.back().lo <= 0x10000 && s.spans.back().hi == 0x10ffff;
   }
 
@@ -285,7 +283,7 @@ struct ScalarRun {
     // in the low half as a number in [0xf090, 0xf48f]. Check the high
     // two bits of all three continuations independently.
     auto invalid = [&](size_t at) {
-      auto p = reinterpret_cast<const std::uint8_t*>(text.data() + at);
+      auto p = reinterpret_cast<const uint8_t*>(text.data() + at);
       auto value = vreinterpretq_u32_u8(vrev16q_u8(vld1q_u8(p)));
       auto range = vsubq_u32(value, vdupq_n_u32(0xf090u));
       auto tags = veorq_u32(value, vdupq_n_u32(0x80800080u));
@@ -314,15 +312,15 @@ struct ScalarRun {
       pos += 32;
     }
 #endif
-    auto legal = [](std::uint32_t w) {
+    auto legal = [](uint32_t w) {
       unsigned prefix = (w & 255) * 256 + ((w >> 8) & 255);
       return prefix - 0xf090u < 0x400u;
     };
     while (text.size() - pos >= 8) {
-      std::uint64_t w;
-      std::memcpy(&w, text.data() + pos, 8);
+      uint64_t w;
+      __builtin_memcpy(&w, text.data() + pos, 8);
       if ((w & 0xc0c0c000c0c0c000ULL) != 0x8080800080808000ULL ||
-          !legal(std::uint32_t(w)) || !legal(w >> 32))
+          !legal(uint32_t(w)) || !legal(w >> 32))
         break;
       pos += 8;
     }
@@ -333,9 +331,9 @@ struct ScalarRun {
   // count can consume multiple hits without exposing individual spans.
   template <bool Count>
   auto scan_scalars(const Set& s, View text, size_t i) const
-      -> std::conditional_t<Count, size_t, detail::Capture> {
+      -> base::conditional_t<Count, size_t, detail::Capture> {
     size_t total = 0;
-    std::call_once(ready, [&] { index(s); });
+    ready.run([&] { index(s); });
     const bool supplementary = Count && covers_four(s);
     while (i < text.size()) {
 #if defined(REXC_DETAIL_AVX2)
@@ -354,7 +352,7 @@ struct ScalarRun {
           i += 32;
           continue;
         }
-        i += std::countr_zero(lanes);
+        i += base::countr_zero(lanes);
       }
 #elif defined(REXC_DETAIL_NEON)
       while (text.size() - i >= 32 && ascii.vector_test(text.substr(i, 32)))
@@ -372,7 +370,7 @@ struct ScalarRun {
 #endif
       auto block = i;
       bool negative = true;
-      const auto stop = i + std::min<size_t>(16, text.size() - i);
+      const auto stop = i + base::min<size_t>(16, text.size() - i);
       while (i < stop) {
         auto begin = i;
         int c = static_cast<unsigned char>(text[i]);
@@ -409,7 +407,7 @@ struct ScalarRun {
       // Reuse a rejected block only when both ends are scalar boundaries.
       if (negative && i - block == 16) {
         while (text.size() - i >= 16 &&
-               !std::memcmp(text.data() + block, text.data() + i, 16))
+               !__builtin_memcmp(text.data() + block, text.data() + i, 16))
           i += 16;
       }
     }
@@ -438,14 +436,14 @@ struct ScalarRun {
   detail::Capture scan(const Set& s, View text, size_t pos,
                        size_t& group) const {
     size_t start = pos, count = 0;
-    std::call_once(ready, [&] { index(s); });
+    ready.run([&] { index(s); });
     if (window && text.size() - pos >= 256) {
       // Both leading scalars must be present. Confirm complete encodings
       // before entering the normal greedy run at the first possible start.
       for (; text.size() - pos >= 32; pos += 27) {
         unsigned mask = window->candidates(text.data() + pos, false, true);
         for (; mask; mask &= mask - 1) {
-          auto at = pos + std::countr_zero(mask);
+          auto at = pos + base::countr_zero(mask);
           auto next = at;
           if (has(utf8::impl::read(text, next)) &&
               has(utf8::impl::read(text, next))) {
@@ -472,7 +470,7 @@ struct ScalarRun {
         // A predicate covering all ASCII only needs the high bits.
         // Otherwise use the shared class masks for complete blocks.
         auto first = pos;
-        if ((s.ascii.words[0] & s.ascii.words[1]) == ~std::uint64_t{}) {
+        if ((s.ascii.words[0] & s.ascii.words[1]) == ~uint64_t{}) {
           while (text.size() - pos >= 32 &&
                  detail::FixedMask::ascii_block(text.data() + pos))
             pos += 32;
@@ -497,13 +495,13 @@ struct ScalarRun {
         // contain the eight scalars required by LongBound.
         if (minimum <= 16 && text.size() - pos >= 16 &&
             static_cast<unsigned char>(text[pos]) >= 128) {
-          auto p = reinterpret_cast<const std::uint8_t*>(text.data() + pos);
+          auto p = reinterpret_cast<const uint8_t*>(text.data() + pos);
 #ifdef REXC_DETAIL_NEON
           auto i =
               detail::first_true_lane(vcltq_u8(vld1q_u8(p), vdupq_n_u8(128)));
 #else
           auto bytes = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
-          auto i = std::countr_one(unsigned(_mm_movemask_epi8(bytes)));
+          auto i = base::countr_one(unsigned(_mm_movemask_epi8(bytes)));
 #endif
           if (i < 16 && !table[p[i]]) {
             start = pos += i + 1;
@@ -525,7 +523,7 @@ struct ScalarRun {
           auto at = edge - 1;
           for (unsigned i = 0; i < 3 && (text[at] & 0xc0) == 0x80; ++i) --at;
           if (!has(utf8::impl::read(text, at))) {
-            start = pos = std::max(at, edge);
+            start = pos = base::max(at, edge);
             continue;
           }
         }
@@ -582,7 +580,7 @@ struct ScalarRun {
           // table. Consume consecutive members without repeated block
           // comparisons when the scalars differ.
           if (c >= 128 && c < 2048 && text.size() - pos >= 2 &&
-              std::memcmp(text.data() + before, text.data() + pos, 2)) {
+              __builtin_memcmp(text.data() + before, text.data() + pos, 2)) {
             consume_pairs(text, pos, count, maximum);
             if (count == maximum) return result(pos);
             continue;
@@ -597,8 +595,9 @@ struct ScalarRun {
           // A byte-identical block of complete copies of an accepted scalar
           // advances the count without decoding or probing its property again.
           size_t step = pos - before, copies = 1;
-          while (step <= text.size() - pos && copies <= maximum - count &&
-                 !std::memcmp(text.data() + before, text.data() + pos, step)) {
+          while (
+              step <= text.size() - pos && copies <= maximum - count &&
+              !__builtin_memcmp(text.data() + before, text.data() + pos, step)) {
             pos += step;
             count += copies;
             if (count == maximum) return result(pos);
@@ -615,7 +614,7 @@ struct ScalarRun {
             consume_pairs(text, pos, count, maximum);
             if (count == maximum) return result(pos);
           } else if (c < 128) {
-            auto stop = pos + std::min(maximum - count, text.size() - pos);
+            auto stop = pos + base::min(maximum - count, text.size() - pos);
             auto first = pos;
             while (pos < stop && static_cast<unsigned char>(text[pos]) < 128 &&
                    table[static_cast<unsigned char>(text[pos])])

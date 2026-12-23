@@ -1,4 +1,5 @@
 #pragma once
+#include "../base/util.hh"
 #include "../scan/scan_literal.hh"
 #include "scalar_block.hh"
 
@@ -9,7 +10,7 @@ namespace rexc::unicode::impl {
 // is accepted. The resulting masked comparison then proves membership
 // and valid UTF-8 at once. Only the two adjacent scalars need decoding.
 struct ScalarLiteral {
-  std::uint64_t value = 0, mask = 0;
+  uint64_t value = 0, mask = 0;
   size_t width = 0;
   detail::Filter pair;
   bool left = false, right = false;
@@ -26,7 +27,7 @@ struct ScalarLiteral {
       pc = p.code[pc].b;
     } else if (p.code[1].op != Op::boundary)
       return {};
-    std::array<unsigned char, 8> values{}, masks{};
+    base::Array<unsigned char, 8> values{}, masks{};
     while (pc && p.code[pc].op == Op::byte) {
       auto n = p.code[pc];
       pc = n.b;
@@ -45,7 +46,7 @@ struct ScalarLiteral {
           diff |= base ^ ScalarBlock::encode(c, len);
         }
       }
-      if (count != (1u << std::popcount(diff))) return {};
+      if (count != (1u << base::popcount(diff))) return {};
       for (size_t k = len; k; --k) {
         auto shift = 8 * (k - 1);
         values[lit.width] = (base & ~diff) >> shift;
@@ -62,8 +63,8 @@ struct ScalarLiteral {
     else if (pc)
       return {};
     if (!lit.width || !(lit.left || lit.right)) return {};
-    lit.value = std::bit_cast<std::uint64_t>(values);
-    lit.mask = std::bit_cast<std::uint64_t>(masks);
+    lit.value = base::bit_cast<uint64_t>(values);
+    lit.mask = base::bit_cast<uint64_t>(masks);
     if (lit.pair.fold) {
       lit.pair.byte |= 32;
       if (lit.pair.second < 0) lit.pair.second = lit.pair.byte;
@@ -80,8 +81,8 @@ struct ScalarLiteral {
         i = pair.next(s, i, last);
         if (i == View::npos) break;
       }
-      std::uint64_t bytes = 0;
-      std::memcpy(&bytes, s.data() + i, s.size() - i >= 8 ? 8 : width);
+      uint64_t bytes = 0;
+      __builtin_memcpy(&bytes, s.data() + i, s.size() - i >= 8 ? 8 : width);
       if ((bytes & mask) != value) continue;
       if (left && i && is_word(utf8::impl::previous(s, i).value)) continue;
       auto end = i + width;

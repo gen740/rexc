@@ -1,4 +1,5 @@
 #pragma once
+#include "../base/util.hh"
 #include "../scan/scan_keys.hh"
 #include "unicode_set.hh"
 
@@ -14,7 +15,7 @@ struct ScalarChoices {
 
   bool collect(const detail::Program& p, const Alphabet& a, int pc) {
     using namespace detail;
-    if (count == std::size(heads)) return false;
+    if (count == base::size(heads)) return false;
     auto n = p.code[pc];
     if (n.op == Op::alt)
       return n.a < pc && n.b < pc && collect(p, a, n.a) && collect(p, a, n.b);

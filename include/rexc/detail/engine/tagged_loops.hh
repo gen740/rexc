@@ -1,4 +1,5 @@
 #pragma once
+#include "../base/util.hh"
 #include "../scan/scan_class.hh"
 
 namespace rexc::detail {
@@ -7,7 +8,7 @@ namespace rexc::detail {
 // Character columns cover Unicode and raw bytes. Non-ASCII input always
 // stops a forward block and is always a possible reverse candidate.
 struct TaggedLoops {
-  using Mask = std::uint64_t;
+  using Mask = uint64_t;
   Mask greedy = 0, lazy = 0;
   ClassRun quiet;
   unsigned char reserve = 0;
@@ -60,11 +61,11 @@ struct TaggedLoops {
           return size_t(to) < pc ? int(width[to]) : 16;
         };
         if (greedy & (Mask{1} << pc))
-          reserve = std::max<int>(reserve, tail(n.b));
+          reserve = base::max<int>(reserve, tail(n.b));
         int remaining = tail(n.b) + (n.op == Op::byte);
         if (n.op == Op::alt || n.op == Op::lazy)
-          remaining = std::max(remaining, tail(n.a));
-        width[pc] = std::min(16, remaining);
+          remaining = base::max(remaining, tail(n.a));
+        width[pc] = base::min(16, remaining);
       }
     }
     if (lazy)
@@ -102,7 +103,7 @@ struct TaggedLoops {
   size_t greedy_end(View s, size_t at) const {
     static constexpr auto bytes = [] {
       ClassRun result;
-      std::fill_n(result.masks, 16, 255);
+      base::fill_n(result.masks, 16, 255);
       result.masks[10] &= ~1u;
       return result;
     }();
@@ -139,7 +140,7 @@ struct TaggedLoops {
       auto data = s.data() + n - 32;
       auto bits = ByteMask{tail}.mask(data);
       if (pair && bits) bits &= ByteMask{prior}.mask(data - 1);
-      if (bits) return n - std::countl_zero(bits);
+      if (bits) return n - base::countl_zero(bits);
       n -= 32;
     }
     while (n > size_t(pair)) {

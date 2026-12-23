@@ -4,6 +4,15 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build/headers
 
+# Compile both engines in isolation. The C driver links
+# only platform support, so a dependency on the C++ runtime fails here.
+flags=(-std=c++20 -Iinclude -nostdinc++ -fno-exceptions -fno-rtti)
+if [[ -n ${REXC_REQUIRE_JIT:-} ]]; then flags+=(-DREXC_TEST_NATIVE); fi
+"${CXX:-c++}" "${flags[@]}" \
+  -c tests/nostd.cc -o build/headers/nostd.o
+"${CC:-cc}" build/headers/nostd.o -o build/headers/nostd
+build/headers/nostd
+
 # Timed adapters must compile against the public API. Only the separate
 # pressure oracle and generated trace builds inspect engine internals.
 for source in bench/*/*.cc bench/*/*.hh; do
@@ -35,7 +44,7 @@ for header in static dynamic rexc bytes_static bytes_dynamic bytes diagnostics e
     fi
   } >"build/headers/$header.cc"
   deps="build/headers/$header.d"
-  "${CXX:-c++}" -std=c++20 -Iinclude -fsyntax-only -MMD -MF "$deps" "build/headers/$header.cc"
+  "${CXX:-c++}" "${flags[@]}" -fsyntax-only -MMD -MF "$deps" "build/headers/$header.cc"
   test -s "$deps"
   case $header in
     *static) forbidden='rexc/(dynamic|detail/(compiler/compiled|jit/[^/ ]*))\.hh' ;;

@@ -22,7 +22,9 @@ jobs:
       - name: Check standalone public headers
         env:
           CXX: ${{ matrix.cxx }}
-        run: bash tests/headers.sh
+        run: |
+          if [[ "${{ matrix.jit }}" == ON ]]; then export REXC_REQUIRE_JIT=1; fi
+          bash tests/headers.sh
       - name: Configure
         env:
           CXX: ${{ matrix.cxx }}

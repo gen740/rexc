@@ -1,10 +1,14 @@
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
+#include <algorithm>
 #include <cassert>
 #include <cstdlib>
 #include <random>
 #include <rexc/experimental/engines.hh>
+#include <string>
+#include <string_view>
+#include <vector>
 
 #include "../bench/edges/byte_sets.hh"
 
